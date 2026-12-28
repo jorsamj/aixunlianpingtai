@@ -281,12 +281,43 @@ def _assert_clear_authorization(options, actor, project):
         raise BatchRequestError('MATERIAL_CLEAR_NAME_CONFIRMATION_REQUIRED', '项目名称确认不一致', 409)
 
 
-def _general_delete_preview(project_id, materials, selection, options, repository, artifacts, actor, project, *, owner_task_id=None):
+def _public_pool_delete_snapshot(materials, scope, annotations):
+    from .negative_pool import MemberOperationConflict, NegativePool, open_negative_pool
+
+    if not isinstance(scope, dict) or set(scope) != {'filters', 'excluded_image_ids', 'revisions'}:
+        raise BatchRequestError('MATERIAL_POOL_DELETE_SCOPE_INVALID', '公共池筛选范围不完整', 422)
+    owner = open_negative_pool(materials)
+    if not isinstance(owner, NegativePool):
+        raise BatchRequestError('MATERIAL_POOL_DELETE_UNAVAILABLE', '当前素材目录暂不支持公共池筛选删除', 501)
+    try:
+        return owner.filtered_member_snapshot(scope['filters'], scope['excluded_image_ids'], scope['revisions'], annotations)
+    except MemberOperationConflict as error:
+        raise BatchRequestError('MATERIAL_INTEGRITY_PLAN_STALE', str(error), 409) from error
+
+
+def _assert_pool_delete_revisions(materials, annotations, scope):
+    if scope is None:
+        return
+    from .negative_pool import MemberOperationConflict, NegativePool
+
+    try:
+        NegativePool(materials).require_filtered_revisions(scope['revisions'], annotations)
+    except MemberOperationConflict as error:
+        raise BatchRequestError('MATERIAL_INTEGRITY_PLAN_STALE', str(error), 409) from error
+
+
+def _general_delete_preview(project_id, materials, selection, options, repository, artifacts, actor, project, *, owner_task_id=None, pool_snapshot=None):
     from .training_compatibility import _file_digest
     _assert_clear_authorization(options, actor, project)
     if options.get('clear_project') and (selection.scope is not SelectionScope.FILTERED or any(selection.filters.as_dict().values())):
         raise BatchRequestError('MATERIAL_CLEAR_SCOPE_INVALID', '清空项目必须选择未筛选的全部当前素材', 422)
     annotations = AnnotationRepository(materials.project_path)
+    request_selection = selection
+    pool_scope = None
+    if pool_snapshot is not None:
+        pool_scope = {key: value for key, value in pool_snapshot.items() if key != 'image_ids'}
+        selection = MaterialSelectionSpec(SelectionScope.SELECTED, image_ids=tuple(pool_snapshot['image_ids']),
+                                          repository_revision=request_selection.repository_revision)
     # Historical evidence is read-only and can involve old task trees. Never
     # hold a GT/material mutation fence while walking unrelated history.
     try:
@@ -296,6 +327,7 @@ def _general_delete_preview(project_id, materials, selection, options, repositor
     except (ValueError, OSError, sqlite3.Error, BatchRequestError):
         references = None
     with label_governance_fence(materials.project_path), material_annotation_lifecycle_fence(materials.project_path):
+        _assert_pool_delete_revisions(materials, annotations, pool_scope)
         if materials.current_revision() != selection.repository_revision:
             raise BatchRequestError('BATCH_SELECTION_STALE', '素材范围已变化，请重新预览', 409)
         with closing(materials._connect()) as database:
@@ -311,7 +343,7 @@ def _general_delete_preview(project_id, materials, selection, options, repositor
         records = {}
         for offset in range(0, len(rows), BATCH_SIZE):
             records.update(annotations.get_many([row['id'] for row in rows[offset:offset+BATCH_SIZE]]))
-        if selection.scope is SelectionScope.FILTERED:
+        if request_selection.scope is SelectionScope.FILTERED:
             with closing(materials._connect()) as database:
                 active_total = int(database.execute(
                     "SELECT COUNT(*) FROM materials m WHERE NOT EXISTS ("
@@ -324,13 +356,15 @@ def _general_delete_preview(project_id, materials, selection, options, repositor
                     409,
                 )
         frozen_ids = sorted(str(row['id']) for row in rows)
+        if pool_snapshot is not None and frozen_ids != pool_snapshot['image_ids']:
+            raise BatchRequestError('MATERIAL_INTEGRITY_PLAN_STALE', '素材删除范围与公共池快照不一致，请重新预览', 409)
         frozen_digest = hashlib.sha256("\n".join(frozen_ids).encode("utf-8")).hexdigest()
         plan_id, credential = uuid.uuid4().hex, secrets.token_urlsafe(32)
         owner_task_id = str(owner_task_id or plan_id)
         summary = {'plan_id':plan_id,'audit_task_id':owner_task_id,'project_id':str(project_id),
             'general_deletion':True,'actor_id':str((actor or {}).get('actor_id') or ''),
             'clear_project':bool(options.get('clear_project')),'project_name':str((project or {}).get('name') or ''),
-            'selection_spec':selection.as_dict(),'scope':selection.scope.value,'operation':'DELETE_INDEX',
+            'selection_spec':request_selection.as_dict(),'scope':request_selection.scope.value,'operation':'DELETE_INDEX',
             'material_revision':materials.current_revision(),'annotation_revision':annotations.current_revision(),
             'label_schema_digest':_file_digest(materials.project_path/'meta.json'),
             'selected_count':len(rows),'delete_count':len(rows),'included_groups':0,'kept_count':0,
@@ -344,6 +378,8 @@ def _general_delete_preview(project_id, materials, selection, options, repositor
             'physical_retained_count':len(rows),'reclaimed_bytes':0,'reclamation_state':'DEFERRED_SAFETY_UNVERIFIED',
             'created_at':utc_now(),'execution_task_id':None,
             'credential_sha256':hashlib.sha256(credential.encode()).hexdigest()}
+        if pool_scope is not None:
+            summary['negative_pool_scope'] = pool_scope
         # Unknown history must remain visibly unknown; never report zero.
         if references is None:
             summary.update(historical_reference_count=None, active_reference_count=None,
@@ -359,6 +395,7 @@ def _general_delete_preview(project_id, materials, selection, options, repositor
                 or annotations.current_revision() != summary['annotation_revision']
                 or _file_digest(materials.project_path/'meta.json') != summary['label_schema_digest']):
             raise BatchRequestError('BATCH_SELECTION_STALE', '素材、GT或标签已变化，请重新预览', 409)
+        _assert_pool_delete_revisions(materials, annotations, pool_scope)
         path = artifacts.artifact_path(owner_task_id, _material_integrity_plan_ref(plan_id))
         path.parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(path)) as plan:
@@ -376,8 +413,22 @@ def _general_delete_preview(project_id, materials, selection, options, repositor
 
 def estimate_batch(project_id, materials, payload, *, repository=None, artifacts=None, actor=None, project=None):
     operation, selection, options = parse_request(payload)
+    pool_snapshot = None
+    if 'negative_pool_scope' in options:
+        if (operation is not BatchOperation.DELETE_INDEX or selection.scope is not SelectionScope.FILTERED
+                or any(selection.filters.as_dict().values()) or selection.excluded_image_ids or options.get('clear_project')):
+            raise BatchRequestError('MATERIAL_POOL_DELETE_SCOPE_INVALID', '公共池筛选必须单独生成删除预检', 422)
+        if not actor or not actor.get('actor_id'):
+            raise BatchRequestError('MATERIAL_POOL_DELETE_SESSION_REQUIRED', '公共池筛选删除需要已核验的登录会话', 401)
+        if repository is None or artifacts is None:
+            raise BatchRequestError('MATERIAL_POOL_DELETE_UNAVAILABLE', '删除计划服务不可用', 501)
+        pool_snapshot = _public_pool_delete_snapshot(materials, options['negative_pool_scope'], AnnotationRepository(materials.project_path))
+        if selection.repository_revision not in (None, pool_snapshot['revisions']['material_revision']):
+            raise BatchRequestError('MATERIAL_INTEGRITY_PLAN_STALE', '素材目录修订与公共池范围不一致', 409)
     clean_summary = getattr(materials, "clean_selection_summary", None) if operation is BatchOperation.CLEAN else None
-    if clean_summary is not None:
+    if pool_snapshot is not None:
+        revision, count = pool_snapshot['revisions']['material_revision'], pool_snapshot['selected_count']
+    elif clean_summary is not None:
         revision, existing, count, _, _ = clean_summary(selection)
         if selection.image_ids and existing != len(selection.image_ids):
             raise BatchRequestError("MATERIAL_SELECTION_CHANGED", "selected materials are missing; re-estimate before confirming", 409)
@@ -400,7 +451,8 @@ def estimate_batch(project_id, materials, payload, *, repository=None, artifacts
     if operation is BatchOperation.DELETE_SOURCE:
         result["confirmation_token"] = _confirmation_token(project_id, operation, confirmed_selection, options)
     if operation is BatchOperation.DELETE_INDEX and repository is not None and artifacts is not None:
-        result['deletion_preview'] = _general_delete_preview(project_id, materials, confirmed_selection, options, repository, artifacts, actor, project)
+        result['deletion_preview'] = _general_delete_preview(project_id, materials, confirmed_selection, options, repository, artifacts,
+                                                             actor, project, pool_snapshot=pool_snapshot)
     if operation in ASSIGNMENT_OPERATIONS:
         _assignment_actor(actor)
         if operation is BatchOperation.MOVE_DATASET:
@@ -1914,6 +1966,8 @@ def _execute_material_integrity_plan_locked(
             if existing.project_id != str(project_id) or (existing_request.get('options') or {}).get('material_integrity_plan_id') != str(plan_id):
                 raise BatchRequestError('MATERIAL_INTEGRITY_EXECUTION_UNAVAILABLE', '治理任务归属不一致，已阻止执行', 409)
             return existing
+        pool_scope = metadata.get('negative_pool_scope')
+        _assert_pool_delete_revisions(materials, annotations, pool_scope)
         if (
             integrity_review_revision(artifacts.artifact_path(audit_task.task_id, MATERIAL_INTEGRITY_REF)) != int(metadata.get("operator_review_revision",0))
             or materials.current_revision() != int(metadata["material_revision"])
@@ -2075,6 +2129,7 @@ def _execute_material_integrity_plan_locked(
         with material_annotation_lifecycle_fence(materials.project_path):
             if integrity_review_revision(artifacts.artifact_path(audit_task.task_id, MATERIAL_INTEGRITY_REF)) != int(metadata.get('operator_review_revision',0)):
                 raise BatchRequestError('MATERIAL_INTEGRITY_PLAN_STALE','问题处理状态已变化，请重新生成治理预览',409)
+            _assert_pool_delete_revisions(materials, annotations, pool_scope)
             published = publish_prepared_batch(task, repository, artifacts)
         plan.execute(
             "UPDATE plan_metadata SET value_json=? WHERE key='execution_task_id'",

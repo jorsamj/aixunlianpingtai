@@ -616,43 +616,48 @@ class NegativePool:
     def _frozen_member_digest(image_ids):
         return hashlib.sha256(json.dumps(image_ids, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
 
-    def preview_filtered_removal(self, filters, excluded_image_ids, *, revisions, project_id, actor):
-        """Freeze the exact bounded set under the original list predicates."""
-        from .annotation_repository import AnnotationRepository
-
-        scope, excluded = self._filtered_removal_scope(filters, excluded_image_ids)
-        if (not actor or not isinstance(revisions, dict)
+    def require_filtered_revisions(self, revisions, annotations):
+        if (not isinstance(revisions, dict)
                 or set(revisions) != {'material_revision', 'annotation_revision', 'negative_pool_revision'}
                 or any(type(revisions[key]) is not int or revisions[key] < 0 for key in ('material_revision', 'annotation_revision'))
                 or not isinstance(revisions['negative_pool_revision'], str)
                 or not re.fullmatch(r'0|[1-9][0-9]{0,18}', revisions['negative_pool_revision'])):
-            raise ValueError('需要有效的公共池列表修订和登录账号')
-        annotations = AnnotationRepository(self.materials.project_path)
-        with material_annotation_lifecycle_fence(self.materials.project_path):
-            def same_revisions():
-                return (self.materials.current_revision() == revisions['material_revision']
-                        and annotations.current_revision() == revisions['annotation_revision']
-                        and self.revision() == revisions['negative_pool_revision'])
+            raise ValueError('需要有效的公共池列表修订')
+        if (self.materials.current_revision() != revisions['material_revision']
+                or annotations.current_revision() != revisions['annotation_revision']
+                or self.revision() != revisions['negative_pool_revision']):
+            raise MemberOperationConflict('公共池或正式标注已更新，请刷新后重新预览')
 
-            if not same_revisions():
-                raise MemberOperationConflict('公共池或正式标注已更新，请刷新后重新预览')
+    def filtered_member_snapshot(self, filters, excluded_image_ids, revisions, annotations):
+        """Read the exact bounded public selection at the supplied owner revisions."""
+        scope, excluded = self._filtered_removal_scope(filters, excluded_image_ids)
+        with material_annotation_lifecycle_fence(self.materials.project_path):
+            self.require_filtered_revisions(revisions, annotations)
             selection = self.query(**scope, exclude_image_ids=excluded, ids_only=True, id_limit=_MEMBER_OPERATION_LIMIT)
             ids = sorted(selection['items'])
             if not ids:
-                raise ValueError('当前筛选和排除条件下没有可移出的素材')
+                raise ValueError('当前筛选和排除条件下没有素材')
+            self.require_filtered_revisions(revisions, annotations)
+        return dict(filters=scope, excluded_image_ids=excluded, revisions=revisions, image_ids=ids,
+                    selection_digest=self._frozen_member_digest(ids), selected_count=len(ids))
+
+    def preview_filtered_removal(self, filters, excluded_image_ids, *, revisions, project_id, actor):
+        """Freeze the exact bounded set under the original list predicates."""
+        from .annotation_repository import AnnotationRepository
+
+        if not actor:
+            raise ValueError('需要已核验的登录账号')
+        annotations = AnnotationRepository(self.materials.project_path)
+        with material_annotation_lifecycle_fence(self.materials.project_path):
+            snapshot = self.filtered_member_snapshot(filters, excluded_image_ids, revisions, annotations)
             plan_id, credential = uuid.uuid4().hex, secrets.token_urlsafe(32)
-            digest = self._frozen_member_digest(ids)
-            snapshot = dict(filters=scope, excluded_image_ids=excluded, revisions=revisions,
-                            image_ids=ids, selection_digest=digest, selected_count=len(ids),
-                            actor_digest=hashlib.sha256(actor.encode()).hexdigest(),
-                            credential_digest=hashlib.sha256(credential.encode()).hexdigest(),
-                            execution_id=uuid.uuid4().hex,
-                            expires_at=(datetime.now(timezone.utc)+timedelta(minutes=10)).isoformat())
+            snapshot.update(actor_digest=hashlib.sha256(actor.encode()).hexdigest(),
+                credential_digest=hashlib.sha256(credential.encode()).hexdigest(), execution_id=uuid.uuid4().hex,
+                expires_at=(datetime.now(timezone.utc)+timedelta(minutes=10)).isoformat())
             receipt = dict(operation_id=plan_id, operation_kind=_FILTERED_REMOVAL_PLAN, project_id=project_id,
                            algorithm_id='', action='preview_remove', expected_revision=revisions['negative_pool_revision'])
             receipt['identity'] = hashlib.sha256(json.dumps({**receipt, **snapshot}, sort_keys=True).encode()).hexdigest()
-            if not same_revisions():
-                raise MemberOperationConflict('公共池或正式标注已更新，请刷新后重新预览')
+            self.require_filtered_revisions(revisions, annotations)
 
             def persist_plan(db):
                 self._require_material_revision(db, revisions['material_revision'])
@@ -660,7 +665,7 @@ class NegativePool:
 
             plan = self._mutate(persist_plan, member_receipt=receipt)
         return dict(project_id=project_id, plan_id=plan_id, confirmation_credential=credential,
-                    selected_count=plan['selected_count'], selection_digest=digest,
+                    selected_count=plan['selected_count'], selection_digest=plan['selection_digest'],
                     negative_pool_revision=plan['negative_pool_revision'], expires_at=plan['expires_at'])
 
     def filtered_removal(self, plan_id, credential, digest, *, project_id, actor, confirm=False):

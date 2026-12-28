@@ -20,6 +20,13 @@ export interface MaterialDeletionPreview {
   reclaimed_bytes: number;
   reclamation_state: string;
   preview_items?: unknown[];
+  negative_pool_scope?: PublicPoolDeleteScope & {selected_count:number;selection_digest:string};
+}
+
+export interface PublicPoolDeleteScope {
+  filters: {query:string;category_ids:string[];uncategorized:boolean;review_status:string|null};
+  excluded_image_ids:string[];
+  revisions: {material_revision:number;annotation_revision:number;negative_pool_revision:string};
 }
 
 export interface MaterialBatchSelection {
@@ -128,7 +135,7 @@ export function markMaterialsReady(projectId:string,selection:MaterialBatchSelec
 
 export function estimateMaterialDeletion(
   projectId: string, selection: string[] | MaterialBatchSelection, signal: AbortSignal,
-  deletionOptions: {clear_project?: boolean; project_name_confirmation?: string} = {},
+  deletionOptions: {clear_project?: boolean; project_name_confirmation?: string; negative_pool_scope?:PublicPoolDeleteScope} = {},
 ) {
   const selectionSpec: MaterialBatchSelection = Array.isArray(selection)
     ? {scope: 'SELECTED', image_ids: selection}

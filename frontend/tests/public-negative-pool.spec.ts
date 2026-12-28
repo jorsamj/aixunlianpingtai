@@ -132,6 +132,16 @@ test('filtered pool removal freezes the applied filter and keeps an excluded row
    checks++;
    return route.fulfill({json:{project_id:'p',plan_id:chosen.plan_id,selection_digest:chosen.selection_digest,state:'COMPLETED',removed:1}});
   }
+  if(path==='/api/v62/projects/p/material-batches/estimate'){
+   const body=route.request().postDataJSON();
+   const scope={filters:{query:'仓库',category_ids:[],uncategorized:false,review_status:''},excluded_image_ids:[],
+    revisions:{material_revision:2,annotation_revision:3,negative_pool_revision:'10'}};
+   expect(body).toEqual({operation:'DELETE_INDEX',selection_spec:{scope:'FILTERED',repository_revision:2},options:{negative_pool_scope:scope}});
+   return route.fulfill({json:{supported:true,count:1,selection_spec:body.selection_spec,deletion_preview:{plan_id:'isolated-delete-plan',
+    confirmation_credential:'fixture',selected_count:1,delete_count:1,selection_digest:`sha256:${chosen.selection_digest}:1`,
+    gt_count:1,current_test_count:0,historical_reference_count:1,active_reference_count:0,
+    negative_pool_scope:{...scope,selected_count:1,selection_digest:chosen.selection_digest}}}});
+  }
   if(path.includes('/content'))return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>'});
   throw new Error('Unexpected request '+path);
  });
@@ -155,6 +165,13 @@ test('filtered pool removal freezes the applied filter and keeps an excluded row
  await expect(page.locator('.pool-grid').getByText('keep.jpg',{exact:true})).toBeVisible();
  await expect(page.getByRole('checkbox',{name:'remove.jpg'})).toHaveCount(0);
  expect(writes).toBe(1);expect(checks).toBe(1);
+ await search.fill('仓库');await search.press('Enter');
+ await page.getByRole('button',{name:'按筛选删除素材',exact:true}).click();
+ await page.getByRole('button',{name:'生成删除预检',exact:true}).click();
+ const deleteDialog=page.getByRole('dialog',{name:'删除素材',exact:true});
+ await expect(deleteDialog.getByText('历史引用：1 张 · 活动引用：0 张')).toBeVisible();
+ await expect(deleteDialog.getByRole('button',{name:'确认删除',exact:true})).toBeEnabled();
+ await deleteDialog.getByRole('button',{name:'取消',exact:true}).click();
 });
 
 test('public pool restores a confirmed batch and reconciles a lost response without resubmitting', async ({page}) => {

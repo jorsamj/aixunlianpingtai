@@ -14,6 +14,7 @@ import {storageSourcesUrl,type StorageSource} from '../app/storage-management';
 import {nativeWorkspaceHref} from './native-workspace';
 import ReadOnlyFacts from '../components/ReadOnlyFacts.vue';
 import MaterialPreview from '../components/MaterialPreview.vue';
+import MaterialDeleteDialog from '../components/MaterialDeleteDialog.vue';
 import MaterialRename from '../components/MaterialRename.vue';
 import OverflowActionMenu from '../components/OverflowActionMenu.vue';
 import WorkspaceStatus,{type StatusTone} from '../components/WorkspaceStatus.vue';
@@ -103,7 +104,6 @@ const deletion=useMaterialDelete({
   },
 });
 const deletePending=computed(()=>deletion.pending.value);
-const deleteTerminal=computed(()=>deletion.terminal.value);
 const detailPosition=computed(()=>(page.value?.items||[]).findIndex(row=>row.id===detailId.value));
 const selectedSet=computed(()=>filteredAll.value?new Set((page.value?.items||[]).filter(row=>!excluded.value.includes(row.id)).map(row=>row.id)):new Set(selected.value));
 const selectedCount=computed(()=>filteredAll.value?Math.max(0,(page.value?.total||0)-excluded.value.length):selected.value.length);
@@ -896,20 +896,7 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
     <template v-else><p>已选 {{ selected.length }} 张，跨页保留。</p><ul class="selection-list"><li v-for="id in visibleSelection" :key="id"><span>{{ page?.items.find(row=>row.id===id)?.filename||id }}</span><span class="selection-row-actions"><el-button link @click="viewSelected(id)">查看素材</el-button><el-button link @click="choose(id,false)">移除</el-button></span></li></ul><el-empty v-if="!selected.length" description="当前没有明确选择的素材"/><div v-if="selected.length>50" class="preview-actions"><el-button :disabled="selectionPage===1" @click="selectionPage--">上一页已选</el-button><el-button :disabled="selectionPage*50>=selected.length" @click="selectionPage++">下一页已选</el-button></div></template>
   <template #footer><el-button @click="selectionOpen=false">关闭</el-button><el-button :disabled="!hasSelection" @click="clearSelection">清除选择</el-button></template>
  </el-dialog>
- <el-dialog :model-value="deletion.state.dialog" title="删除素材" width="min(540px,92vw)" :close-on-click-modal="!deletion.state.busy" :show-close="!deletion.state.busy" @close="deletion.close()">
-  <template v-if="deletion.state.estimate?.deletion_preview">
-   <p v-if="deletion.state.mode==='project'">本次将清空项目素材库：删除素材索引及对应正式 GT；原图字节保留，本次释放空间 0。</p>
-   <p v-else>本次删除 {{ deletion.state.estimate?.count ?? 0 }} 张素材，将退休素材索引及正式 GT；原图字节保留，本次释放空间 0。</p>
-   <p>正式 GT：{{ deletion.state.estimate.deletion_preview.gt_count ?? '未核验' }} 张 · 当前 Test：{{ deletion.state.estimate.deletion_preview.current_test_count ?? '未核验' }} 张</p>
-   <p>历史引用：{{ deletion.state.estimate.deletion_preview.historical_reference_count ?? '未核验' }} 张 · 活动引用：{{ deletion.state.estimate.deletion_preview.active_reference_count ?? '未核验' }} 张</p>
-   <p v-if="deletion.state.estimate.deletion_preview.reference_diagnostics_state==='UNAVAILABLE'">引用诊断暂不可用，数量保持未核验，不代表没有引用。</p>
-  </template>
-  <p v-if="deletion.state.task">任务状态：{{ deletion.statusLabel }} · 成功 {{ deletion.state.task.succeeded ?? 0 }} / {{ deletion.state.task.total ?? 1 }} 张</p>
-  <p v-if="deletion.state.summary.seen">逐项结果：成功 {{ deletion.state.summary.succeeded }} · 失败 {{ deletion.state.summary.failed }} · 未处理 {{ deletion.state.summary.pending }} · 处理中 {{ deletion.state.summary.running }}<template v-if="deletion.state.summary.conflict"> · 证据冲突 {{ deletion.state.summary.conflict }}</template>（已读 {{ deletion.state.summary.seen }} / 应有 {{ deletion.state.summary.required }}）</p>
-  <p v-if="deletion.state.notice" role="status">{{deletion.state.notice}}</p>
-  <p v-if="deletion.state.error" role="alert">{{deletion.state.error}}</p>
-  <template #footer><el-button :disabled="deletion.state.busy" @click="deletion.close()">取消</el-button><el-button v-if="deleteTerminal&&deletion.state.unknown" :loading="deletion.state.busy" @click="deletion.verifyResults()">核验删除结果</el-button><el-button type="danger" :disabled="!deletion.state.estimate||deletion.state.busy||!!deletion.state.task||deletion.state.unknown||!!deletion.state.pendingPlanId" :loading="deletion.state.busy" @click="deletion.confirm()">{{ deletion.state.mode==='project'?'确认清空项目':'确认删除' }}</el-button></template>
- </el-dialog>
+ <MaterialDeleteDialog :deletion="deletion"/>
  <el-dialog v-if="standalone" v-model="clearProjectOpen" title="清空项目素材库" width="min(520px,94vw)" :close-on-click-modal="false">
   <p>此操作会删除当前项目全部素材索引及对应正式 GT，并保留原图字节。将按原服务端授权生成冻结删除计划，提交后以真实任务回执为准。</p>
   <p>请输入当前项目名称 <strong>{{ context.projectName }}</strong> 以确认：</p>

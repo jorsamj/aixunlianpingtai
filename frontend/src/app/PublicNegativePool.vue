@@ -7,6 +7,8 @@ import {useRoute,useRouter} from 'vue-router';
 import {materialsApi} from '../api/materials';
 import {readWorkspaceSession,useWorkspace,workspaceActorKey} from './main';
 import MaterialPreview from '../components/MaterialPreview.vue';
+import MaterialDeleteDialog from '../components/MaterialDeleteDialog.vue';
+import {useMaterialDelete} from '../composables/useMaterialDelete';
 import NegativePoolCategories from './NegativePoolCategories.vue';
 import type {MaterialRow} from '../types/materials';
 import {request} from './http';
@@ -90,6 +92,7 @@ const restorePending=ref<RestorePacket|null>(null);
 const filteredRemovalOpen=ref(false),excludeSelected=ref(false),filteredChecked=ref(false);
 const filteredPlan=ref<FilteredRemovalPlan|null>(null),filteredPending=ref<FilteredRemovalPlan|null>(null);
 const filteredScopeSignature=ref('');
+const filteredDelete=ref(false);
 const restoreIdentity=()=>JSON.stringify([catalog.value,revision.value,selected.value,currentFilter()]);
 const preflight=ref<{signature:string;items:AnnotationConflict[]}|null>(null);
 const preflighting=ref(false),preflightError=ref(''),clearConfirmed=ref(false);
@@ -119,7 +122,15 @@ watch(selected,ids=>{
   else sessionStorage.removeItem(storageKey);
  }catch{selectionNote.value='此浏览器无法保留刷新前的选择。'}
 });
-const hasPoolActionPending=computed(()=>!!pending.value||!!restorePending.value||!!filteredPending.value||!!journalIssue.value);
+const poolDeletion=useMaterialDelete({enabled:()=>!!actorKey&&workspace.actorKey===actorKey,projectId:()=>projectId,actorKey:()=>actorKey,
+ onSettled:async result=>{
+  if(controller.signal.aborted||workspace.actorKey!==actorKey)return;
+  const deleted=new Set(result.deletedIds);
+  selected.value=selected.value.filter(id=>!deleted.has(id));
+  await browse(1);
+ }});
+const hasPoolActionPending=computed(()=>!!pending.value||!!restorePending.value||!!filteredPending.value||!!journalIssue.value||
+ poolDeletion.pending.value||poolDeletion.state.busy||poolDeletion.state.dialog);
 const canChangeMembers=computed(()=>pageCurrent.value&&!busy.value&&!hasPoolActionPending.value&&!transferBlocked.value&&selected.value.length>0);
 const canPreviewFilteredRemoval=computed(()=>!catalog.value&&pageCurrent.value&&!busy.value&&!hasPoolActionPending.value&&
  !!(applied.value.query||applied.value.categoryIds.length||applied.value.uncategorized||applied.value.review));
@@ -334,10 +345,11 @@ function journalFilteredRemoval(plan:FilteredRemovalPlan|null){
  filteredPending.value=plan;
  filteredChecked.value=false;
 }
-function openFilteredRemoval(){
+function openFilteredRemoval(deleteMaterials=false){
  if(!canPreviewFilteredRemoval.value)return;
  window.clearTimeout(searchTimer);
  error.value='';excludeSelected.value=false;filteredChecked.value=false;filteredPlan.value=null;
+ filteredDelete.value=deleteMaterials;
  filteredScopeSignature.value=currentFilter();
  filteredRemovalOpen.value=true;
 }
@@ -355,10 +367,16 @@ function previewFilteredRemoval(){
  void run(async()=>{
   await verifySession();
   if(!filteredRemovalOpen.value||expected!==currentFilter())throw new Error('筛选范围已变化，请重新查询。');
+  const revisions={material_revision:Number(material),annotation_revision:Number(annotation),negative_pool_revision:pool};
+  if(filteredDelete.value){
+   await poolDeletion.prepareFiltered({scope:'FILTERED',repository_revision:revisions.material_revision},{filters,excluded_image_ids,revisions});
+   if(!controller.signal.aborted&&poolDeletion.state.dialog)filteredRemovalOpen.value=false;
+   else if(poolDeletion.state.error)throw new Error(poolDeletion.state.error);
+   return;
+  }
   pageCurrent.value=false;
   const plan=await request<FilteredRemovalPlan>(filteredRemovalBase+'/preview',{
-   method:'POST',signal:controller.signal,body:JSON.stringify({filters,excluded_image_ids,
-    revisions:{material_revision:Number(material),annotation_revision:Number(annotation),negative_pool_revision:pool}}),
+   method:'POST',signal:controller.signal,body:JSON.stringify({filters,excluded_image_ids,revisions}),
   });
   if(!validFilteredPlan(plan)||BigInt(plan.negative_pool_revision)!==BigInt(pool)+1n)
    throw new Error('服务端返回的公共池冻结范围不一致，请刷新。');
@@ -638,6 +656,7 @@ function resumeTransfer(){
 }
 void fetchCategories(controller.signal).catch(()=>{});
 void browse(1);
+void poolDeletion.recover();
 const reviewName:Record<string,string>={confirmed_empty:'已确认无目标',annotated:'已标注',unannotated:'未标注',partial:'范围不完整',stale:'待复核',needs_review:'待审核'};
 </script>
 
@@ -667,6 +686,7 @@ const reviewName:Record<string,string>={confirmed_empty:'已确认无目标',ann
    <el-button :disabled="busy" @click="checkFilteredRemoval">核对筛选移出回执</el-button>
    <el-button v-if="filteredChecked" :disabled="busy" @click="closeFilteredReadback">关闭筛选移出核对</el-button>
   </div>
+  <el-button v-if="poolDeletion.pending.value" class="workspace-action-secondary" @click="poolDeletion.openTask()">查看待核对的删除任务</el-button>
   <form class="pool-query material-pool-controls" aria-label="公共池筛选" @submit.prevent="browse()">
    <el-input class="pool-search" v-model="query" aria-label="搜索素材" placeholder="搜索素材名称" @input="schedulePoolSearch"/>
    <div v-if="!catalog" class="pool-query-filters">
@@ -686,7 +706,8 @@ const reviewName:Record<string,string>={confirmed_empty:'已确认无目标',ann
     <el-button v-if="!catalog&&applied.uncategorized" class="workspace-action-ghost filter-chip" size="small" aria-label="移除筛选 分类：未分类" @click="clearUncategorized">分类：未分类 <span aria-hidden="true">×</span></el-button>
     <el-button v-if="!catalog&&applied.review" class="workspace-action-ghost filter-chip" size="small" :aria-label="`移除筛选 审核状态：${reviewName[applied.review]||applied.review}`" @click="clearFilter('review')">审核状态：{{reviewName[applied.review]||applied.review}} <span aria-hidden="true">×</span></el-button>
     <el-button v-if="!catalog&&(applied.categoryIds.length||applied.uncategorized)" text size="small" @click="clearAppliedCategories">清空分类</el-button>
-    <el-button v-if="!catalog" type="danger" plain size="small" :disabled="!canPreviewFilteredRemoval" @click="openFilteredRemoval">按筛选移出公共池</el-button>
+    <el-button v-if="!catalog" type="danger" plain size="small" :disabled="!canPreviewFilteredRemoval" @click="openFilteredRemoval()">按筛选移出公共池</el-button>
+    <el-button v-if="!catalog" type="danger" plain size="small" :disabled="!canPreviewFilteredRemoval" @click="openFilteredRemoval(true)">按筛选删除素材</el-button>
    </div>
    <div class="pool-main">
   <div v-if="selected.length" class="pool-tools pool-selection" role="group" aria-label="已选素材操作">
@@ -785,9 +806,10 @@ const reviewName:Record<string,string>={confirmed_empty:'已确认无目标',ann
     <el-button :type="confirmation==='remove'||(preflight?.items.length&&confirmation==='add')?'danger':'primary'" :disabled="!canConfirm" @click="execute">确认</el-button>
    </template>
   </el-dialog>
-  <el-dialog :model-value="filteredRemovalOpen" title="按筛选移出公共池" width="min(600px, calc(100vw - 24px))"
+  <el-dialog :model-value="filteredRemovalOpen" :title="filteredDelete?'按筛选删除素材':'按筛选移出公共池'" width="min(600px, calc(100vw - 24px))"
    :close-on-click-modal="!busy" :close-on-press-escape="!busy" :show-close="!busy" @close="closeFilteredDialog">
-   <p>移出会解除公共池和算法池关联，素材、正式标注和训练记录会保留。</p>
+   <p v-if="filteredDelete">先生成正式删除预检，再核对素材索引、标注和训练引用后确认。</p>
+   <p v-else>移出会解除公共池和算法池关联，素材、正式标注和训练记录会保留。</p>
    <p v-if="busy" role="status">正在核对服务端筛选范围…</p>
    <el-alert v-else-if="error" :title="error" type="error" :closable="false"/>
    <p v-else-if="filteredPlan">已冻结 {{filteredPlan.selected_count}} 张素材，本次只移出这批素材。</p>
@@ -795,9 +817,10 @@ const reviewName:Record<string,string>={confirmed_empty:'已确认无目标',ann
    <template #footer>
     <el-button :disabled="busy" @click="closeFilteredDialog">取消</el-button>
     <el-button v-if="filteredPlan" type="danger" :disabled="busy||hasPoolActionPending" @click="confirmFilteredRemoval">确认移出</el-button>
-    <el-button v-else type="primary" :disabled="!canPreviewFilteredRemoval" @click="previewFilteredRemoval">预览范围</el-button>
+    <el-button v-else type="primary" :disabled="!canPreviewFilteredRemoval" @click="previewFilteredRemoval">{{filteredDelete?'生成删除预检':'预览范围'}}</el-button>
    </template>
   </el-dialog>
+  <MaterialDeleteDialog :deletion="poolDeletion"/>
   <el-dialog v-model="restoreOpen" title="批量恢复待标注" width="min(680px, calc(100vw - 24px))">
    <p v-if="busy" role="status">正在核对正式标注版本…</p>
    <el-alert v-else-if="error" :title="error" type="error" :closable="false"/>
