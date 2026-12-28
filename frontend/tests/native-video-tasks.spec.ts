@@ -67,9 +67,12 @@ test(`native video tasks recover ${alreadyAccepted ? 'an accepted' : 'an unregis
   await page.getByRole('button', {name: '创建切帧任务', exact: true}).click();
   const dialog = page.getByRole('dialog', {name: '创建切帧任务'});
   await dialog.getByLabel('上传视频文件').setInputFiles({name: 'fixture.mp4', mimeType: 'video/mp4', buffer: Buffer.from('video')});
+  await expect(dialog.locator('[aria-label="已选视频文件"]')).toContainText('fixture.mp4');
+  await expect(dialog.locator('[aria-label="已选视频文件"]')).toContainText('5 B');
   const sampling=page.getByRole('combobox',{name:'切帧方式',exact:true});
   await dialog.locator('.el-select__wrapper').filter({has:sampling}).click();
   await page.getByRole('option',{name:'按固定帧数',exact:true}).click();
+  await expect(dialog.locator('.frame-estimate')).toContainText('设置目标数量 50 张');
   await dialog.getByRole('button', {name: '创建任务', exact: true}).click();
   await expect(dialog.getByText('创建结果未知，请按原请求核对。')).toBeVisible();
   const persisted = await page.evaluate(() => {
@@ -115,6 +118,52 @@ test(`native video tasks recover ${alreadyAccepted ? 'an accepted' : 'an unregis
   await expect(detail.getByRole('link', {name: '查看素材库'})).toHaveAttribute('href', /materials$/);
 });
 }
+
+test('video upload reports real transfer bytes and cancellation preserves the original request identity',async({page},info)=>{
+ await page.route('**/app/**',route=>{
+  const name=new URL(route.request().url()).pathname.slice('/app/'.length)||'index.html';
+  return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'});
+ });
+ let postCount=0,requestId='',receiptLookups=0,releasePost!:()=>void;
+ const postGate=new Promise<void>(resolve=>{releasePost=resolve});
+ await page.route('**/api/**',async route=>{
+  const request=route.request(),path=new URL(request.url()).pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+  if(path==='/api/v33/projects/p/video-tasks'&&request.method()==='POST'){
+   postCount++;await postGate;
+   return route.fulfill({status:202,json:{id:'upload-task',project_id:'p',kind:'VIDEO_FRAMES',video_name:'fixture.mp4',split:'unassigned',dataset_id:'default',status:'QUEUED',progress:0,request_id:requestId}});
+  }
+  const match=path.match(/\/video-tasks\/by-request\/([^/]+)$/);
+  if(match){receiptLookups++;requestId=decodeURIComponent(match[1]);return route.fulfill({json:{request_id:requestId,state:'IN_FLIGHT'}})}
+  if(path==='/api/v33/projects/p/video-tasks')return route.fulfill({json:{items:[]}});
+  return route.fulfill({status:404,json:{detail:'unexpected '+path}});
+ });
+ await page.goto('/app/#/projects/p/algorithms');
+ await page.getByRole('link',{name:'视频切帧',exact:true}).click();
+ await page.getByRole('button',{name:'创建切帧任务',exact:true}).click();
+ const dialog=page.getByRole('dialog',{name:'创建切帧任务'});
+ await page.setViewportSize({width:1440,height:900});
+ await page.screenshot({path:info.outputPath('video-create-1440x900.png'),animations:'disabled'});
+ await page.setViewportSize({width:768,height:820});
+ await page.screenshot({path:info.outputPath('video-create-768x820.png'),animations:'disabled'});
+ await page.setViewportSize({width:1440,height:900});
+ await dialog.locator('.video-source').evaluate(element=>{const data=new DataTransfer();data.items.add(new File([new Uint8Array(2*1024*1024).fill(7)],'fixture.mp4',{type:'video/mp4'}));element.dispatchEvent(new DragEvent('dragover',{bubbles:true,cancelable:true,dataTransfer:data}));element.dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:data}));});
+ await expect(dialog.locator('[aria-label="已选视频文件"]')).toContainText('fixture.mp4');
+ await dialog.getByRole('button',{name:'创建任务',exact:true}).click();
+ const progress=dialog.locator('.video-upload-progress');
+ await expect(progress).toContainText('正在传输视频');
+ await expect(progress).toContainText('B/秒');
+ await expect(dialog.getByRole('button',{name:'取消上传并核对',exact:true})).toBeEnabled();
+ await dialog.getByRole('button',{name:'取消上传并核对',exact:true}).click();
+ await expect(dialog).toContainText('服务器受理状态未知');
+ await expect(dialog.getByRole('button',{name:'核对原请求',exact:true})).toBeEnabled();
+ await dialog.getByRole('button',{name:'核对原请求',exact:true}).click();
+ await expect.poll(()=>receiptLookups).toBe(1);
+ expect(postCount).toBe(1);
+ expect(requestId).toMatch(/^video_[a-f0-9]{32}$/);
+ releasePost();
+});
 
 test('completed video tasks keep paged frame ownership and zoomable history frames', async ({page}) => {
   await page.route('**/app/**', route => {

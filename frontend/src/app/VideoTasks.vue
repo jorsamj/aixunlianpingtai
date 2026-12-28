@@ -2,7 +2,7 @@
 import {computed, onMounted, onUnmounted, reactive, ref, watch} from 'vue';
 import {Refresh} from '@element-plus/icons-vue';
 import {isActiveVideoTask, videoTaskFormValues} from '../../../static/modules/video-tasks.js';
-import {videoCreationRequestId, videoFileFingerprint, videoTasks, type VideoResultMaterial, type VideoRecovery, type VideoTask} from '../api/video-tasks';
+import {videoCreationRequestId, videoFileFingerprint, videoTasks, type VideoResultMaterial, type VideoRecovery, type VideoTask, type VideoUploadProgress} from '../api/video-tasks';
 import {readWorkspaceSession,useWorkspace,workspaceActorKey} from './main';
 import VideoStage from './VideoStage.vue';
 import VideoFrameGallery from './VideoFrameGallery.vue';
@@ -105,6 +105,11 @@ try {
 } catch { uncertain.value = true;receiptError.value='浏览器无法读取待核验记录。'; }
 const stopping = ref('');
 const file = ref<File>();
+const isDraggingFile=ref(false);
+const transferStarted=ref(false);
+const transfer=reactive({loadedBytes:0,totalBytes:0,percent:0,bytesPerSecond:0});
+let transferController:AbortController|undefined;
+let transferSampleAt=0,transferSampleBytes=0;
 const duration = ref(0);
 const metadataUrl = ref('');
 const splits = {unassigned: '未处理', train: '训练集', val: '验证集', test: '试验集'};
@@ -125,10 +130,38 @@ function clearMetadata() {
   metadataUrl.value = '';
   duration.value = 0;
 }
-function chooseVideo(event: Event) {
+function formatBytes(value:number){if(!Number.isFinite(value)||value<0)return '未知大小';if(value<1024)return `${value} B`;const units=['KB','MB','GB','TB'];let amount=value/1024,index=0;while(amount>=1024&&index<units.length-1){amount/=1024;index++}return `${amount.toFixed(1)} ${units[index]}`}
+function setVideo(selected?:File){
   clearMetadata();
-  file.value = (event.target as HTMLInputElement).files?.[0];
-  if (file.value) metadataUrl.value = URL.createObjectURL(file.value);
+  file.value=selected;
+  isDraggingFile.value=false;
+  if(selected){
+    if(!selected.type.startsWith('video/')&&!/\.(mp4|mov|m4v|webm|avi|mkv|mpeg|mpg)$/i.test(selected.name)){
+      file.value=undefined;createError.value='请选择常见视频格式文件';return;
+    }
+    createError.value='';metadataUrl.value=URL.createObjectURL(selected);
+  }
+}
+function chooseVideo(event:Event){setVideo((event.target as HTMLInputElement).files?.[0])}
+function dropVideo(event:DragEvent){
+  isDraggingFile.value=false;
+  if(busy.value||uncertain.value)return;
+  const selected=event.dataTransfer?.files?.[0];
+  if(selected)setVideo(selected);
+}
+const estimateText=computed(()=>{
+  if(!file.value)return '选择视频后查看文件信息和帧数估算';
+  if(form.mode==='fixed_count')return `设置目标数量 ${Math.max(0,Math.floor(Number(form.fixedCount)||0))} 张；实际有效帧数以任务结果为准`;
+  if(!duration.value)return '视频时长尚未读取，无法可靠估算帧数';
+  return `按视频时长粗略估算约 ${estimate.value} 张；实际有效帧数以任务结果为准`;
+});
+function recordUploadProgress(value:VideoUploadProgress){
+  const now=performance.now(),loaded=Math.max(0,value.loadedBytes),total=value.totalBytes||file.value?.size||0;
+  const elapsed=transferSampleAt?Math.max(1,now-transferSampleAt):1000;
+  transfer.bytesPerSecond=loaded>=transferSampleBytes?(loaded-transferSampleBytes)/(elapsed/1000):0;
+  transferSampleAt=now;transferSampleBytes=loaded;
+  transfer.loadedBytes=loaded;transfer.totalBytes=total;
+  transfer.percent=total?Math.min(100,Math.round(loaded/total*1000)/10):0;
 }
 function captureDuration(event: Event) {
   const value = (event.target as HTMLVideoElement).duration;
@@ -265,6 +298,10 @@ async function submitPending(retrying:boolean){
   const selected = pendingFile.value || recoveryFile.value;
   if (!pending || !selected || busy.value || checking.value || (retrying && !canResubmit.value)) return;
   busy.value=true;
+  transferStarted.value=false;transfer.loadedBytes=0;transfer.totalBytes=selected.size;transfer.percent=0;transfer.bytesPerSecond=0;transferSampleAt=0;transferSampleBytes=0;
+  const uploadController=new AbortController();transferController=uploadController;
+  const abortFromPage=()=>uploadController.abort();
+  scope.signal.addEventListener('abort',abortFromPage,{once:true});
   createError.value='';receiptError.value='';
   try{
     if (retrying) {
@@ -281,7 +318,8 @@ async function submitPending(retrying:boolean){
       }
     }
     recoveryState.value = undefined;
-    await api.create(selected, pending.split, pending.values, pending.requestId, scope.signal);
+    transferStarted.value=true;
+    await api.create(selected, pending.split, pending.values, pending.requestId, uploadController.signal,recordUploadProgress);
     settleReceipt();
     showCreate.value=false;
   }catch(cause){
@@ -290,11 +328,16 @@ async function submitPending(retrying:boolean){
       if(!retrying&&failure.httpStatus&&[400,401,403,413,422].includes(failure.httpStatus)){
         try{settleReceipt()}catch{/* keep the original request locked */}
       }
-      createError.value=uncertain.value?'创建结果未知，请按原请求核对。':failure.message;
+      createError.value=uncertain.value?(failure.name==='AbortError'?'本地上传连接已取消，服务器受理状态未知；请核对原请求。':'创建结果未知，请按原请求核对。'):failure.message;
       if (uncertain.value) receiptError.value = createError.value;
     }
-  }finally{busy.value=false}
+  }finally{scope.signal.removeEventListener('abort',abortFromPage);if(transferController===uploadController)transferController=undefined;busy.value=false}
   if(!scope.signal.aborted){await pendingRefresh;await refresh(['']);}
+}
+function cancelTransfer(){
+  if(!transferStarted.value||!busy.value||!transferController)return;
+  receiptError.value='已中断本地上传连接；服务器是否收到请求尚未确认，请先核对原请求，不要重新创建。';
+  transferController.abort();
 }
 async function checkReceipt(){
   if(!pendingId.value||busy.value||checking.value)return;
@@ -391,10 +434,19 @@ async function stop(task: VideoTask) {
       <span>第 {{ cursors.length }} 页</span>
       <el-button :disabled="loading || !next" @click="refresh([...cursors, next])">下一页</el-button>
     </div>
-    <el-dialog v-model="showCreate" title="创建切帧任务" width="min(620px, 94vw)" destroy-on-close
+    <el-dialog v-model="showCreate" class="video-create-dialog" title="创建切帧任务" width="min(820px, 96vw)" destroy-on-close
       :show-close="!busy" :close-on-click-modal="!busy" :close-on-press-escape="!busy" @closed="clearMetadata">
       <form id="video-task-form" class="video-form" @submit.prevent="create">
-        <label class="wide video-source">上传视频文件<input required type="file" accept="video/*" :disabled="busy" @change="chooseVideo"></label>
+        <label class="wide video-source" :class="{'is-dragging':isDraggingFile}" @dragover.prevent="isDraggingFile=true" @dragleave="isDraggingFile=false" @drop.prevent="dropVideo">
+          <span class="video-source-title">上传视频文件</span><span class="video-source-hint">点击选择，或将单个视频拖到这里</span>
+          <input :required="!file" type="file" accept="video/*,.mkv,.avi" aria-label="上传视频文件" :disabled="busy||uncertain" @change="chooseVideo">
+        </label>
+        <div v-if="file" class="wide video-file-facts" aria-label="已选视频文件">
+          <div><span>文件</span><strong :title="file.name">{{file.name}}</strong></div>
+          <div><span>大小</span><strong>{{formatBytes(file.size)}}</strong></div>
+          <div><span>时长</span><strong>{{duration?`${duration.toFixed(1)} 秒`:'读取中或格式不支持'}}</strong></div>
+          <el-button text :disabled="busy||uncertain" @click="setVideo(undefined)">移除</el-button>
+        </div>
         <video v-if="metadataUrl" :key="metadataUrl" hidden preload="metadata" :src="metadataUrl" @loadedmetadata="captureDuration"/>
         <fieldset class="wide"><legend>切帧设置</legend>
         <label>切帧方式<el-select v-model="form.mode" aria-label="切帧方式" :disabled="busy"><el-option label="按时间间隔" value="interval_seconds" /><el-option label="按固定帧数" value="fixed_count" /><el-option-group label="高级"><el-option label="按每秒帧数" value="fps" /></el-option-group></el-select></label>
@@ -407,10 +459,16 @@ async function stop(task: VideoTask) {
           <label>入库方式<el-select v-model="form.ingestionMode" aria-label="入库方式" :disabled="busy"><el-option label="预览后确认入库" value="preview" /><el-option label="自动入库" value="auto" /></el-select></label>
           <label>素材归属<el-select v-model="form.split" aria-label="素材归属" :disabled="busy"><el-option v-for="(label, key) in splits" :key="key" :label="label" :value="key" /></el-select></label>
         </fieldset>
-        <span class="wide">{{ duration ? `视频约 ${duration.toFixed(1)} 秒 · 预计生成 ${estimate} 张` : file && form.mode==='fixed_count' ? `预计最多 ${estimate} 张，以实际有效帧为准` : file ? '正在读取视频时长，部分格式无法预估' : '选择视频后计算预计帧数' }}</span>
+        <span class="wide frame-estimate">{{estimateText}}</span>
+        <div v-if="busy" class="wide video-upload-progress" role="status" aria-live="polite">
+          <div class="video-upload-progress-head"><strong>{{transferStarted?'正在传输视频':'正在计算文件摘要'}}</strong><span v-if="transferStarted&&transfer.totalBytes">{{transfer.percent}}%</span></div>
+          <el-progress v-if="transferStarted" :percentage="Math.floor(transfer.percent)" :stroke-width="7" :show-text="false"/>
+          <p v-if="transferStarted">{{formatBytes(transfer.loadedBytes)}} / {{formatBytes(transfer.totalBytes)}} · {{formatBytes(transfer.bytesPerSecond)}}/秒</p>
+          <p v-else>完成校验后将提交原切帧请求。</p>
+        </div>
         <el-alert v-if="createError" class="wide" :title="createError" type="error" :closable="false"/>
       </form>
-      <template #footer><el-button :disabled="busy" @click="showCreate = false">取消</el-button><el-button v-if="uncertain&&pendingId" :loading="checking" :disabled="busy" @click="checkReceipt">核对原请求</el-button><el-button type="primary" native-type="submit" form="video-task-form" :disabled="uncertain" :loading="busy">创建任务</el-button></template>
+      <template #footer><el-button v-if="transferStarted&&busy" type="warning" @click="cancelTransfer">取消上传并核对</el-button><el-button :disabled="busy" @click="showCreate = false">取消</el-button><el-button v-if="uncertain&&pendingId" :loading="checking" :disabled="busy" @click="checkReceipt">核对原请求</el-button><el-button type="primary" native-type="submit" form="video-task-form" :disabled="uncertain" :loading="busy">创建任务</el-button></template>
     </el-dialog>
     <el-dialog v-model="showDetail" title="切帧任务详情" :width="detailWide?'min(1000px, 94vw)':'min(620px, 94vw)'" destroy-on-close>
       <dl v-if="detail" class="readonly-facts video-facts" :class="{'video-staged-facts':detail.result?.ingestion_mode==='preview'}">
@@ -447,6 +505,7 @@ async function stop(task: VideoTask) {
 .video-form {display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px;}
 .video-form label {display: grid; gap: 8px;}
 .video-source {padding:12px;border:1px dashed var(--workspace-line);border-radius:8px;background:var(--el-fill-color-light);}
+.video-source{min-height:116px;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:8px;text-align:center;cursor:pointer;transition:border-color .15s ease,background-color .15s ease}.video-source.is-dragging{border-color:var(--el-color-primary);background:var(--el-color-primary-light-9)}.video-source-title{font-size:15px;font-weight:650;color:var(--workspace-text,#18181b)}.video-source-hint{font-size:13px;color:var(--workspace-muted,#52525b)}.video-file-facts{display:flex;align-items:center;flex-wrap:wrap;gap:10px 20px;padding:10px 12px;border:1px solid var(--ui-border);border-radius:8px;background:var(--el-fill-color-light)}.video-file-facts>div{display:grid;gap:3px;min-width:0}.video-file-facts span{font-size:11px;color:var(--workspace-muted,#52525b)}.video-file-facts strong{max-width:min(380px,70vw);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px}.video-file-facts>.el-button{margin-inline-start:auto}.frame-estimate{padding:10px 12px;border-radius:7px;background:var(--el-fill-color-light);color:var(--workspace-muted,#52525b);font-size:13px}.video-upload-progress{padding:12px;border:1px solid var(--ui-border);border-radius:8px;background:var(--el-fill-color-light)}.video-upload-progress-head{display:flex;justify-content:space-between;gap:12px;font-size:13px}.video-upload-progress p{margin:8px 0 0;font-size:12px;color:var(--workspace-muted,#52525b);font-variant-numeric:tabular-nums}.video-create-dialog :deep(.el-dialog__body){max-height:calc(100dvh - 220px);overflow-y:auto;overscroll-behavior:contain}
 .video-form fieldset {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:0;padding:10px 12px 12px;border:1px solid var(--ui-border);border-radius:8px;}
 .video-form legend {padding-inline:5px;font-weight:600;}
 .video-form :deep(.el-select) { width:100%; }
@@ -469,4 +528,5 @@ async function stop(task: VideoTask) {
 @media (min-width:800px) and (max-width:1050px) {
   .video-staged-facts { grid-template-columns:repeat(3,max-content minmax(0,1fr)); padding:6px 8px; gap:4px 8px; }
 }
+@media(max-width:640px){.video-create-dialog :deep(.el-dialog__body){max-height:calc(100dvh - 180px)}.video-file-facts{align-items:flex-start;flex-direction:column}.video-file-facts>.el-button{margin-inline-start:0}.video-source{min-height:100px}}
 </style>
