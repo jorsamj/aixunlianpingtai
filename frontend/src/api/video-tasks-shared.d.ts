@@ -5,6 +5,7 @@ declare module '*static/modules/video-tasks.js' {
     samplingText: string;
     runtimeText: string;
     progress: number;
+    progressKnown: boolean;
     extractedFrames: number;
     extractedFramesKnown: boolean;
   };

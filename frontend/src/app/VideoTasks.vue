@@ -419,7 +419,12 @@ async function stop(task: VideoTask) {
       <el-table-column label="切帧方式" min-width="130"><template #default="{row}">{{ row.samplingText }}<small>最多 {{ row.max_frames || '不限' }} 张</small></template></el-table-column>
       <el-table-column label="素材归属" min-width="92"><template #default="{row}">{{ splitLabel(row.split) }}</template></el-table-column>
       <el-table-column label="状态" min-width="143"><template #default="{row}"><el-tag :type="statusTone(row.status)" effect="plain" size="small">{{ statusLabel(row) }}</el-tag><small>{{ row.runtimeText }}</small></template></el-table-column>
-      <el-table-column label="进度" min-width="135"><template #default="{row}"><el-progress :percentage="row.progress"/><small>{{ row.extractedFramesKnown ? `${row.extractedFrames} 张` : '帧数未提供' }}</small></template></el-table-column>
+      <el-table-column label="进度" min-width="135"><template #default="{row}">
+        <el-progress v-if="row.progressKnown" :percentage="row.progress"/>
+        <el-progress v-else-if="row.status==='RUNNING'" :percentage="0" :indeterminate="true" :show-text="false" aria-label="切帧进行中，百分比待上报"/>
+        <small v-else>百分比未提供</small>
+        <small>{{ row.extractedFramesKnown ? `${row.extractedFrames} 张` : '帧数未提供' }}</small>
+      </template></el-table-column>
       <el-table-column label="当前帧" min-width="85"><template #default="{row}">{{ row.current_item || '—' }}</template></el-table-column>
       <el-table-column label="创建/完成" min-width="164"><template #default="{row}">{{ formatDate(row.created_at) }}<small>{{ formatDate(row.finished_at) }}</small></template></el-table-column>
       <el-table-column label="操作" min-width="133"><template #default="{row}">
@@ -462,7 +467,7 @@ async function stop(task: VideoTask) {
         <span class="wide frame-estimate">{{estimateText}}</span>
         <div v-if="busy" class="wide video-upload-progress" role="status" aria-live="polite">
           <div class="video-upload-progress-head"><strong>{{transferStarted?'正在传输视频':'正在计算文件摘要'}}</strong><span v-if="transferStarted&&transfer.totalBytes">{{transfer.percent}}%</span></div>
-          <el-progress v-if="transferStarted" :percentage="Math.floor(transfer.percent)" :stroke-width="7" :show-text="false"/>
+          <el-progress :percentage="Math.floor(transfer.percent)" :indeterminate="!transferStarted||!transfer.totalBytes" :stroke-width="7" :show-text="false"/>
           <p v-if="transferStarted">{{formatBytes(transfer.loadedBytes)}} / {{formatBytes(transfer.totalBytes)}} · {{formatBytes(transfer.bytesPerSecond)}}/秒</p>
           <p v-else>完成校验后将提交原切帧请求。</p>
         </div>
@@ -476,7 +481,7 @@ async function stop(task: VideoTask) {
         <dt>状态</dt><dd>{{ detail.statusText }}</dd>
         <dt>素材归属</dt><dd>{{ splitLabel(detail.split) }}</dd>
         <dt>已生成</dt><dd>{{ detail.extractedFramesKnown ? `${detail.extractedFrames} 张` : '未提供' }}</dd>
-        <dt>进度</dt><dd>{{ detail.progress }}%</dd>
+        <dt>进度</dt><dd>{{ detail.progressKnown ? `${detail.progress}%` : '百分比未提供' }}</dd>
         <template v-if="detail.result?.expected_frames"><dt>预计帧数</dt><dd>{{ detail.result.expected_frames }} 张</dd></template>
         <template v-if="detail.result?.output_ref"><dt>输出目录</dt><dd>{{ detail.result.output_ref }}</dd></template>
       </dl>

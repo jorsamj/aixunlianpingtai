@@ -52,6 +52,10 @@ export function isActiveVideoTask(task) {
 export function normalizeVideoTask(task = {}) {
   const status = canonicalTaskStatus(task);
   const progressPercent = canonicalTaskProgressPercent(task);
+  const reportedProgress = [task.training_display_progress?.overall_progress, task.progress_percent, task.progress]
+    .find(value => value !== null && value !== undefined && value !== '');
+  const progressKnown = (typeof reportedProgress === 'number' || (typeof reportedProgress === 'string' && reportedProgress.trim() !== ''))
+    && Number.isFinite(Number(reportedProgress));
   let samplingText = '未知方式';
   if (task.mode === 'fixed_count') samplingText = `固定抽取 ${Number(task.fixed_count || 0)} 帧`;
   else if (task.mode === 'fps') samplingText = `每秒 ${Number(task.extract_fps || 0)} 帧`;
@@ -78,6 +82,7 @@ export function normalizeVideoTask(task = {}) {
     status,
     progress: progressPercent,
     progress_percent: progressPercent,
+    progressKnown,
     statusText: STATUS_TEXT[status] || status,
     queuePosition,
     waitReason,
