@@ -107,7 +107,8 @@ jobs:
           grep -Fq '/training-labels/inherited?algorithm_id=' static/modules/training-labels.js
           grep -Fq 'serverInheritancePreviewOwner: true' static/modules/training-labels.js
           grep -Fq 'def inherited_training_label_preview(' platform_core/training_label_tasks.py
-          grep -Fq '/api/v62/projects/{project_id}/training-labels/inherited' app.py
+          grep -Fq '/api/v62/projects/{project_id}/training-labels/inherited' platform_core/training_setup_api.py
+          grep -Fq 'app.include_router(create_inherited_training_labels_router(' app.py
           grep -Fq 'data-training-base-label' static/modules/training-labels.js
           grep -Fq 'function invalidate()' static/modules/training-material-summary-runtime.js
           grep -Fq 'invalidateTrainingMaterialSummaryAfterLabelMutation414' static/app.js
