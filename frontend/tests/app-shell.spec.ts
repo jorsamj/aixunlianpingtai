@@ -635,7 +635,7 @@ test('library filters stay server scoped, expanding avoids list reload, and vers
 });
 
 
-test('algorithm catalog picker supports paths, multi-column selection, cancellation and scoped recent items',async({page})=>{
+test('algorithm catalog picker supports anchored multi-level selection, cancellation and scoped recent items',async({page},info)=>{
  await assets(page);
  let username='picker-user';
  const categories=[{id:'industry',name:'工业',parentId:''},{id:'vision',name:'视觉设备',parentId:'industry'},
@@ -650,25 +650,43 @@ test('algorithm catalog picker supports paths, multi-column selection, cancellat
   return route.fulfill({status:404,json:{detail:'unexpected '+path}});
  });
  await page.goto('/app/#/projects/p/algorithms');
- await page.getByRole('button',{name:'算法品目',exact:true}).click();
- const picker=page.getByRole('dialog',{name:'选择算法品目',exact:true});
+ const trigger=page.getByRole('button',{name:'算法品目',exact:true});
+ await trigger.click();
+ const picker=page.getByRole('region',{name:'选择算法品目',exact:true});
  await expect(picker.locator('.category-columns')).toBeVisible();
+ await expect(trigger).toHaveAttribute('aria-expanded','true');
+ await expect(page.getByRole('dialog')).toHaveCount(0);
+ const anchor=await trigger.boundingBox(),dropdown=await picker.boundingBox();
+ expect(anchor&&dropdown).not.toBeNull();
+ expect(dropdown!.x).toBeLessThan(anchor!.x+anchor!.width);
+ expect(dropdown!.x+dropdown!.width).toBeGreaterThan(anchor!.x);
+ expect(dropdown!.y).toBeGreaterThanOrEqual(anchor!.y+anchor!.height);
  await picker.getByRole('button',{name:/工业/}).click();
  await picker.getByRole('button',{name:/视觉设备/}).click();
  await expect(picker.locator('.category-columns .el-checkbox').filter({hasText:'人员计数'})).toBeVisible();
  await picker.getByRole('textbox',{name:'搜索算法品目'}).fill('工业 / 视觉设备 / 人员计数');
  await picker.locator('.category-search-results label').filter({hasText:'人员计数'}).locator('.el-checkbox').click();
  await expect(picker.getByText('已选择 1 项',{exact:true})).toBeVisible();
- await picker.getByRole('button',{name:'取消',exact:true}).click();
+ await page.getByRole('heading',{name:'算法库',exact:true}).click();
+ await expect(picker).toBeHidden();
  await expect.poll(()=>requests.at(-1)).toBe('p|');
- await page.getByRole('button',{name:'算法品目',exact:true}).click();
+ await trigger.click();
+ await expect(picker.getByText('已选择 0 项',{exact:true})).toBeVisible();
  await picker.getByRole('textbox',{name:'搜索算法品目'}).fill('人员计数');
  await picker.locator('.category-search-results label').filter({hasText:'人员计数'}).locator('.el-checkbox').click();
+ await picker.getByRole('textbox',{name:'搜索算法品目'}).fill('质量检测');
+ await picker.locator('.category-search-results label').filter({hasText:'质量检测'}).locator('.el-checkbox').click();
+ await expect(picker.getByText('已选择 2 项',{exact:true})).toBeVisible();
+ await picker.getByRole('textbox',{name:'搜索算法品目'}).clear();
+ await picker.getByRole('button',{name:'工业',exact:true}).click();
+ await picker.getByRole('button',{name:'视觉设备',exact:true}).click();
+ await page.screenshot({path:info.outputPath('algorithm-category-dropdown.png'),animations:'disabled'});
  await picker.getByRole('button',{name:'确定',exact:true}).click();
- await expect.poll(()=>requests.at(-1)).toBe('p|counting');
+ await expect.poll(()=>requests.at(-1)?.split('|')[1].split(',').sort()).toEqual(['counting','quality']);
  await expect(page.locator('.category-selected-tags')).toContainText('人员计数');
+ await expect(page.locator('.category-selected-tags')).toContainText('质量检测');
  const pRecentKey='cl_vue_algorithm_category_recent_v1:'+JSON.stringify(['["","picker-user"]','p']);
- await expect.poll(()=>page.evaluate(key=>localStorage.getItem(key),pRecentKey)).toBe('["counting"]');
+ await expect.poll(()=>page.evaluate(key=>localStorage.getItem(key),pRecentKey)).toBe('["counting","quality"]');
  await page.goto('/app/#/projects/q/algorithms');
  await page.getByRole('button',{name:'算法品目',exact:true}).click();
  await picker.getByRole('button',{name:'最近使用',exact:true}).click();

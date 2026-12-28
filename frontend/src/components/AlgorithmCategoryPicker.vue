@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import {computed,nextTick,ref,watch} from 'vue';
-import {Search} from '@element-plus/icons-vue';
+import {computed,nextTick,ref,useId,watch} from 'vue';
+import {ArrowDown,Search} from '@element-plus/icons-vue';
+import type {ButtonInstance,InputInstance} from 'element-plus';
 import type {AlgorithmCategory} from '../types/model-browse';
 
 const props=defineProps<{modelValue:string[];categories:AlgorithmCategory[];actorKey:string;projectId:string}>();
@@ -8,6 +9,8 @@ const emit=defineEmits<{'update:modelValue':[value:string[]];apply:[value:string
 type Node={id:string;name:string;path:string;depth:number;parentId:string;hasChildren:boolean};
 const open=ref(false),query=ref(''),activePath=ref<string[]>([]),draft=ref<string[]>([]),recent=ref<string[]>([]),view=ref<'tree'|'recent'>('tree');
 const columnScroller=ref<HTMLElement>();
+const trigger=ref<ButtonInstance>(),searchInput=ref<InputInstance>();
+const pickerId=useId();
 const storageKey=computed(()=>`cl_vue_algorithm_category_recent_v1:${JSON.stringify([props.actorKey,props.projectId])}`);
 const nodes=computed<Node[]>(()=>{
  const byParent=new Map<string,AlgorithmCategory[]>(),ids=new Set(props.categories.map(row=>String(row.id)));
@@ -23,7 +26,7 @@ const columns=computed(()=>{const result:Node[][]=[];let parent='';for(let depth
 const selectedRows=computed(()=>draft.value.map(id=>byId.value.get(id)).filter((row):row is Node=>!!row));
 function restoreRecent(){try{const value=JSON.parse(localStorage.getItem(storageKey.value)||'[]');recent.value=Array.isArray(value)?value.filter(id=>typeof id==='string'&&byId.value.has(id)).slice(0,8):[]}catch{recent.value=[]}}
 watch([storageKey,byId],restoreRecent,{immediate:true});
-function begin(){draft.value=[...props.modelValue];query.value='';activePath.value=[];view.value='tree';restoreRecent();open.value=true}
+function begin(){draft.value=[...props.modelValue];query.value='';activePath.value=[];view.value='tree';restoreRecent()}
 function setBranch(row:Node){
  activePath.value=[...activePath.value.slice(0,row.depth),row.id];
  void nextTick(()=>{
@@ -53,19 +56,39 @@ function toggle(id:string){
  draft.value=checked(id)?draft.value.filter(value=>!ids.includes(value)):[...new Set([...draft.value,...ids])];
 }
 function clear(){draft.value=[]}
-function apply(){const value=[...draft.value];emit('update:modelValue',value);emit('apply',value);if(value.length){recent.value=[...value.filter(id=>byId.value.has(id)),...recent.value.filter(id=>!value.includes(id))].slice(0,8);try{localStorage.setItem(storageKey.value,JSON.stringify(recent.value))}catch{}}open.value=false}
-function cancel(){open.value=false}
+function apply(){
+ const value=[...draft.value];
+ emit('update:modelValue',value);
+ emit('apply',value);
+ if(value.length){
+  recent.value=[...value.filter(id=>byId.value.has(id)),...recent.value.filter(id=>!value.includes(id))].slice(0,8);
+  try{localStorage.setItem(storageKey.value,JSON.stringify(recent.value))}catch{/* Optional preference. */}
+ }
+ cancel();
+}
+function cancel(){
+ open.value=false;
+ void nextTick(()=>trigger.value?.$el.focus({preventScroll:true}));
+}
 function remove(id:string){draft.value=draft.value.filter(value=>value!==id)}
 </script>
 
 <template>
  <div class="algorithm-category-picker">
-  <el-button class="category-picker-trigger" aria-label="算法品目" @click="begin">算法品目<el-tag v-if="modelValue.length" size="small" effect="plain">{{modelValue.length}}</el-tag></el-button>
-  <div v-if="modelValue.length" class="category-selected-tags" aria-label="已应用算法品目"><el-tag v-for="row in modelValue.map(id=>byId.get(id)).filter(Boolean)" :key="row!.id" closable @close="emit('apply',modelValue.filter(id=>id!==row!.id))">{{row!.name}}</el-tag></div>
-  <el-dialog v-model="open" title="选择算法品目" width="min(740px,calc(100vw - 28px))" align-center append-to-body class="algorithm-category-dialog" @close="cancel">
-   <div class="category-picker">
+  <el-popover v-model:visible="open" trigger="click" placement="bottom-start" role="group"
+    width="min(740px,calc(100vw - 28px))" popper-class="algorithm-category-dropdown"
+    :show-arrow="false" :persistent="false" :offset="5" :hide-after="0"
+    @before-enter="begin" @after-enter="searchInput?.focus()">
+   <template #reference>
+    <el-button ref="trigger" class="category-picker-trigger" aria-label="算法品目"
+      :aria-expanded="open" :aria-controls="open?pickerId:undefined">
+     算法品目<el-tag v-if="modelValue.length" size="small" effect="plain">{{modelValue.length}}</el-tag>
+     <el-icon aria-hidden="true" class="category-trigger-icon" :class="{'is-open':open}"><ArrowDown/></el-icon>
+    </el-button>
+   </template>
+   <section :id="pickerId" class="category-picker" aria-label="选择算法品目" @keydown.esc.prevent.stop="cancel">
     <div class="category-search">
-     <el-input v-model="query" :prefix-icon="Search" aria-label="搜索算法品目" placeholder="搜索品目名称或分类路径" clearable @input="view='tree'"/>
+     <el-input ref="searchInput" v-model="query" :prefix-icon="Search" aria-label="搜索算法品目" placeholder="搜索品目名称或分类路径" clearable @input="view='tree'"/>
      <nav class="category-tabs" aria-label="最近选择">
       <button type="button" :aria-pressed="view==='recent'" @click="view=view==='recent'?'tree':'recent';query=''">最近使用</button>
       <button v-for="row in recentRows" :key="row.id" type="button" class="recent-category"
@@ -92,16 +115,15 @@ function remove(id:string){draft.value=draft.value.filter(value=>value!==id)}
       </div>
      </section>
     </div>
-   </div>
-   <template #footer>
     <div class="category-footer">
      <div class="category-picked" aria-label="已选择品目"><strong>已选择 {{draft.length}} 项</strong>
       <el-tag v-for="row in selectedRows" :key="row.id" size="small" :title="row.path" closable @close="remove(row.id)">{{row.name}}</el-tag>
      </div>
      <div class="category-actions"><el-button @click="clear">清空</el-button><el-button @click="cancel">取消</el-button><el-button type="primary" @click="apply">确定</el-button></div>
     </div>
-   </template>
-  </el-dialog>
+   </section>
+  </el-popover>
+  <div v-if="modelValue.length" class="category-selected-tags" aria-label="已应用算法品目"><el-tag v-for="row in modelValue.map(id=>byId.get(id)).filter(Boolean)" :key="row!.id" closable @close="emit('apply',modelValue.filter(id=>id!==row!.id))">{{row!.name}}</el-tag></div>
  </div>
 </template>
 
@@ -109,10 +131,9 @@ function remove(id:string){draft.value=draft.value.filter(value=>value!==id)}
 .algorithm-category-picker{display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap}
 .category-picker-trigger{gap:8px;min-width:144px;justify-content:space-between}
 .category-selected-tags{display:flex;gap:6px;flex-wrap:wrap}
-:global(.el-dialog.algorithm-category-dialog){padding:0;overflow:hidden}
-:global(.el-dialog.algorithm-category-dialog > .el-dialog__header){padding:14px;margin:0;border-bottom:1px solid var(--ui-border)}
-:global(.el-dialog.algorithm-category-dialog > .el-dialog__body){padding:0}
-:global(.el-dialog.algorithm-category-dialog > .el-dialog__footer){padding:12px 14px;border-top:1px solid var(--ui-border)}
+.category-trigger-icon{margin-inline-start:8px}
+.category-trigger-icon.is-open{rotate:180deg}
+:global(.el-popover.algorithm-category-dropdown){padding:0;border-radius:8px;overflow:hidden}
 .category-search{padding:12px 14px 8px;border-bottom:1px solid var(--ui-border)}
 .category-tabs{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:8px}
 .category-tabs button{border:0;background:transparent;color:var(--ui-text-secondary);padding:4px 8px;cursor:pointer;border-radius:16px;font-size:12px}
@@ -129,7 +150,7 @@ function remove(id:string){draft.value=draft.value.filter(value=>value!==id)}
 .category-search-results label:hover{background:var(--ui-surface-muted)}
 .category-search-results small{color:var(--ui-text-secondary);overflow-wrap:anywhere}
 .category-picked{display:flex;align-items:center;gap:7px;flex-wrap:wrap;min-height:32px;color:var(--ui-text-secondary);font-size:13px}
-.category-footer{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+.category-footer{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 14px;border-top:1px solid var(--ui-border)}
 .category-actions{margin-left:auto;display:flex;flex-shrink:0;gap:8px}
 .category-actions :deep(.el-button){margin:0}
 @media(max-width:640px){.category-search-results label{grid-template-columns:22px 1fr}.category-search-results small{grid-column:2}.category-column{flex-basis:160px}.category-root{flex-basis:84px;min-width:84px}}
