@@ -192,6 +192,7 @@ test('a partially failed server batch keeps the confirmed successes and exposes 
     await page.getByRole('button', {name: '重试失败文件', exact: true}).click();
     await expect(page.locator('.uppy-Dashboard')).toBeVisible({timeout: 30000});
     await expect(page.getByText(/仅允许重试服务器已确认失败的文件名/)).toBeVisible();
+    await expect(page.locator('.upload-confirmation')).toContainText(/上传失败\s*1\s*张/);
     const stored = await session(page);
     expect(stored.failed).toBe(1);
     const receipt = await (await request.get(
@@ -227,6 +228,8 @@ test('a lost upload response is recovered by the original request_id without a s
     await chooseAndUpload(page, files(3, 'recover'));
     await expect(page.getByText(/服务器已确认 3 \/ 3 张/)).toBeVisible({timeout: 120000});
     await expect(page.getByText(/失败 0/).first()).toBeVisible();
+    await expect(page.locator('.uppy-Dashboard')).toBeVisible({timeout: 30000});
+    await expect(page.locator('.upload-confirmation')).toContainText('成功入库', {timeout: 30000});
     expect(posts).toBe(1);
     expect(receipts).toBeGreaterThanOrEqual(1);
     const list = await (await request.get(
@@ -234,6 +237,7 @@ test('a lost upload response is recovered by the original request_id without a s
     expect(list.total).toBe(3);
     const stored = await session(page);
     expect(stored.status).toBe('SUCCEEDED');
+    expect(stored.requestIds).toHaveLength(1);
   } finally { child.kill(); }
 });
 
@@ -557,10 +561,23 @@ test('two upload sessions are indexed while another account and owner-less legac
     await openUpload(page, origin, project.id);
     await chooseAndUpload(page, files(1, 'first'));
     await expect(page.getByText(/服务器已确认 1 \/ 1 张/)).toBeVisible({timeout: 90000});
+    await expect(page.locator('.uppy-Dashboard')).toBeVisible({timeout: 30000});
+    await expect(page.locator('.upload-confirmation')).toContainText('成功入库', {timeout: 30000});
+    const firstId = (await session(page)).requestIds[0];
     await page.getByRole('button', {name: '再选一批', exact: true}).click();
     await expect(page.locator('.uppy-Dashboard')).toBeVisible({timeout: 45000});
     await chooseAndUpload(page, files(1, 'second'));
     await expect(page.getByText(/服务器已确认 1 \/ 1 张/)).toBeVisible({timeout: 90000});
+    await expect(page.locator('.uppy-Dashboard')).toBeVisible({timeout: 30000});
+    await expect(page.locator('.upload-confirmation')).toContainText('成功入库', {timeout: 30000});
+    const secondId = (await session(page)).requestIds[0];
+    expect(secondId).not.toBe(firstId);
+    for (const requestId of [firstId, secondId]) {
+      const receipt = await (await request.get(
+        `${origin}/api/v55/projects/${project.id}/upload-batches/${requestId}`)).json();
+      expect(receipt.upload_request_status).toBe('SUCCEEDED');
+      expect(receipt.items).toHaveLength(1);
+    }
 
     const actorKey = await actorKeyFor(request, origin);
     const indexKey = `material-upload-index:v1:${encodeURIComponent(actorKey)}:${encodeURIComponent(project.id)}`;
