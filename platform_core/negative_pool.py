@@ -89,6 +89,7 @@ _RESTRICTED_ALIAS_SQL = (
 )
 _REVIEW = "CASE WHEN COALESCE(json_extract(m.payload_json,'$.annotation_needs_review'),0)<>0 OR COALESCE(json_extract(m.payload_json,'$.external_annotation_needs_review'),0)<>0 OR COALESCE(json_extract(m.payload_json,'$.needs_review'),0)<>0 THEN 'stale' ELSE COALESCE(json_extract(m.payload_json,'$.annotation_state'),json_extract(m.payload_json,'$.annotation_status'),CASE WHEN m.annotated<>0 THEN 'annotated' ELSE 'unannotated' END) END"
 _FILTERED_REMOVAL_PLAN = 'negative_pool.filtered_removal_plan.v1'
+_FILTERED_RESTORE_PLAN = 'negative_pool.filtered_restore_plan.v1'
 _MEMBER_OPERATION_LIMIT = 200
 
 
@@ -238,7 +239,7 @@ class NegativePool:
             return [dict(image_id=image_id, version=record['version'], content_digest=record['content_digest'],
                         source_content_sha256=str(materials[image_id].get('content_sha256') or '').strip().lower(),
                         pending=record['annotation_state']=='unannotated' and not record['boxes'] and not record['annotation_scope'])
-                    for image_id, record in records.items() if image_id in materials]
+                    for image_id, record in records.items() if image_id in materials and record.get('content_digest')]
 
     def _emit_members(self, db, image_ids):
         for image_id in dict.fromkeys(str(value) for value in image_ids):
@@ -645,66 +646,107 @@ class NegativePool:
         """Freeze the exact bounded set under the original list predicates."""
         from .annotation_repository import AnnotationRepository
 
-        if not actor:
-            raise ValueError('需要已核验的登录账号')
         annotations = AnnotationRepository(self.materials.project_path)
         with material_annotation_lifecycle_fence(self.materials.project_path):
             snapshot = self.filtered_member_snapshot(filters, excluded_image_ids, revisions, annotations)
-            plan_id, credential = uuid.uuid4().hex, secrets.token_urlsafe(32)
-            snapshot.update(actor_digest=hashlib.sha256(actor.encode()).hexdigest(),
-                credential_digest=hashlib.sha256(credential.encode()).hexdigest(), execution_id=uuid.uuid4().hex,
-                expires_at=(datetime.now(timezone.utc)+timedelta(minutes=10)).isoformat())
-            receipt = dict(operation_id=plan_id, operation_kind=_FILTERED_REMOVAL_PLAN, project_id=project_id,
-                           algorithm_id='', action='preview_remove', expected_revision=revisions['negative_pool_revision'])
-            receipt['identity'] = hashlib.sha256(json.dumps({**receipt, **snapshot}, sort_keys=True).encode()).hexdigest()
-            self.require_filtered_revisions(revisions, annotations)
+            return self._freeze_filtered_plan(snapshot, annotations, project_id, actor,
+                                              _FILTERED_REMOVAL_PLAN, 'preview_remove')
 
-            def persist_plan(db):
-                self._require_material_revision(db, revisions['material_revision'])
-                return snapshot
+    def preview_filtered_restore(self, filters, excluded_image_ids, *, revisions, project_id, actor):
+        from .annotation_repository import AnnotationRepository
+        from .labels import label_governance_fence
 
-            plan = self._mutate(persist_plan, member_receipt=receipt)
+        annotations = AnnotationRepository(self.materials.project_path)
+        with label_governance_fence(self.materials.project_path), material_annotation_lifecycle_fence(self.materials.project_path):
+            snapshot = self.filtered_member_snapshot(filters, excluded_image_ids, revisions, annotations)
+            try:
+                items, _ = self._pending_restore_snapshot(snapshot['image_ids'], revisions['negative_pool_revision'], annotations)
+            except AnnotationMaterialLifecycleError as error:
+                raise MemberOperationConflict(str(error)) from error
+            snapshot['restore_items'] = items
+            plan = self._freeze_filtered_plan(snapshot, annotations, project_id, actor,
+                                              _FILTERED_RESTORE_PLAN, 'preview_restore')
+        return dict(plan, items=items, already_pending=plan['selected_count'] - len(items))
+
+    def _freeze_filtered_plan(self, snapshot, annotations, project_id, actor, operation_kind, action):
+        if not actor:
+            raise ValueError('需要已核验的登录账号')
+        revisions = snapshot['revisions']
+        plan_id, credential = uuid.uuid4().hex, secrets.token_urlsafe(32)
+        snapshot.update(actor_digest=hashlib.sha256(actor.encode()).hexdigest(),
+            credential_digest=hashlib.sha256(credential.encode()).hexdigest(), execution_id=uuid.uuid4().hex,
+            expires_at=(datetime.now(timezone.utc)+timedelta(minutes=10)).isoformat())
+        receipt = dict(operation_id=plan_id, operation_kind=operation_kind, project_id=project_id,
+                       algorithm_id='', action=action, expected_revision=revisions['negative_pool_revision'])
+        receipt['identity'] = hashlib.sha256(json.dumps({**receipt, **snapshot}, sort_keys=True).encode()).hexdigest()
+        self.require_filtered_revisions(revisions, annotations)
+
+        def persist_plan(db):
+            self._require_material_revision(db, revisions['material_revision'])
+            return snapshot
+
+        plan = self._mutate(persist_plan, member_receipt=receipt)
         return dict(project_id=project_id, plan_id=plan_id, confirmation_credential=credential,
                     selected_count=plan['selected_count'], selection_digest=plan['selection_digest'],
                     negative_pool_revision=plan['negative_pool_revision'], expires_at=plan['expires_at'])
+
+    def _read_filtered_plan(self, plan_id, credential, digest, project_id, actor, operation_kind):
+        if (not actor or not isinstance(plan_id, str) or not re.fullmatch(r'[a-f0-9]{32}', plan_id)
+                or not isinstance(credential, str) or len(credential) != 43
+                or not isinstance(digest, str) or not re.fullmatch(r'[a-f0-9]{64}', digest)):
+            raise MemberOperationScopeError('未找到该公共池操作')
+        plan = self.member_operation(plan_id, algorithm_id='', project_id=project_id, operation_kind=operation_kind)
+        if (not plan or not hmac.compare_digest(plan['actor_digest'], hashlib.sha256(actor.encode()).hexdigest())
+                or not hmac.compare_digest(plan['credential_digest'], hashlib.sha256(credential.encode()).hexdigest())
+                or not hmac.compare_digest(plan['selection_digest'], digest)):
+            raise MemberOperationScopeError('未找到该公共池操作')
+        return plan
+
+    def _require_live_filtered_plan(self, plan, annotations):
+        if datetime.now(timezone.utc) >= datetime.fromisoformat(plan['expires_at']):
+            raise MemberOperationConflict('公共池确认已过期，请重新预览')
+        revisions = dict(plan['revisions'], negative_pool_revision=plan['negative_pool_revision'])
+        self.require_filtered_revisions(revisions, annotations)
+        live_ids = self.query(**plan['filters'], exclude_image_ids=plan['excluded_image_ids'],
+                              ids_only=True, id_limit=_MEMBER_OPERATION_LIMIT)['items']
+        self.require_filtered_revisions(revisions, annotations)
+        if sorted(live_ids) != plan['image_ids']:
+            raise MemberOperationConflict('筛选范围发生变化，请重新预览')
 
     def filtered_removal(self, plan_id, credential, digest, *, project_id, actor, confirm=False):
         """Read or execute the original plan. A lost response never requires a new write."""
         from .annotation_repository import AnnotationRepository
 
-        if (not actor or not isinstance(plan_id, str) or not re.fullmatch(r'[a-f0-9]{32}', plan_id)
-                or not isinstance(credential, str) or len(credential) != 43
-                or not isinstance(digest, str) or not re.fullmatch(r'[a-f0-9]{64}', digest)):
-            raise MemberOperationScopeError('未找到该公共池操作')
         with material_annotation_lifecycle_fence(self.materials.project_path):
-            plan = self.member_operation(plan_id, algorithm_id='', project_id=project_id, operation_kind=_FILTERED_REMOVAL_PLAN)
-            if (not plan or not hmac.compare_digest(plan['actor_digest'], hashlib.sha256(actor.encode()).hexdigest())
-                    or not hmac.compare_digest(plan['credential_digest'], hashlib.sha256(credential.encode()).hexdigest())
-                    or not hmac.compare_digest(plan['selection_digest'], digest)):
-                raise MemberOperationScopeError('未找到该公共池操作')
+            plan = self._read_filtered_plan(plan_id, credential, digest, project_id, actor, _FILTERED_REMOVAL_PLAN)
             prior = self.member_operation(plan['execution_id'], algorithm_id='', project_id=project_id)
             if prior or not confirm:
                 return dict(project_id=project_id, plan_id=plan_id, selection_digest=digest,
                             state='COMPLETED' if prior else 'UNCONFIRMED', removed=prior['removed'] if prior else None)
-            if datetime.now(timezone.utc) >= datetime.fromisoformat(plan['expires_at']):
-                raise MemberOperationConflict('公共池确认已过期，请重新预览')
-            revisions = plan['revisions']
-            annotations = AnnotationRepository(self.materials.project_path)
-            if (self.materials.current_revision() != revisions['material_revision']
-                    or annotations.current_revision() != revisions['annotation_revision']
-                    or self.revision() != plan['negative_pool_revision']):
-                raise MemberOperationConflict('公共池或正式标注已更新，请重新预览')
-            live_ids = self.query(**plan['filters'], exclude_image_ids=plan['excluded_image_ids'],
-                                  ids_only=True, id_limit=_MEMBER_OPERATION_LIMIT)['items']
-            if (sorted(live_ids) != plan['image_ids']
-                    or self.materials.current_revision() != revisions['material_revision']
-                    or annotations.current_revision() != revisions['annotation_revision']):
-                raise MemberOperationConflict('筛选范围发生变化，请重新预览')
+            self._require_live_filtered_plan(plan, AnnotationRepository(self.materials.project_path))
             receipt = self.members(plan['image_ids'], action='remove', expected_revision=plan['negative_pool_revision'],
                 operation_id=plan['execution_id'], operation_kind='negative_pool.members.v2', project_id=project_id,
-                expected_material_revision=revisions['material_revision'])
+                expected_material_revision=plan['revisions']['material_revision'])
             return dict(project_id=project_id, plan_id=plan_id, selection_digest=digest,
                         state='COMPLETED', removed=receipt['removed'])
+
+    def filtered_restore(self, plan_id, credential, digest, *, project_id, actor, confirm=False):
+        from .annotation_repository import AnnotationRepository
+        from .labels import label_governance_fence
+
+        result = dict(project_id=project_id, plan_id=plan_id, selection_digest=digest)
+        with label_governance_fence(self.materials.project_path), material_annotation_lifecycle_fence(self.materials.project_path):
+            plan = self._read_filtered_plan(plan_id, credential, digest, project_id, actor, _FILTERED_RESTORE_PLAN)
+            items = plan['restore_items']
+            if confirm:
+                if not items:
+                    raise ValueError('冻结范围内的素材均已待标注')
+                self._require_live_filtered_plan(plan, AnnotationRepository(self.materials.project_path))
+                receipt = self.restore_pending_annotations(plan['image_ids'], plan['negative_pool_revision'],
+                    items=items, actor=actor, operation_id=plan['execution_id'])
+                return dict(result, state='COMPLETED', restored=receipt['restored'])
+            restored_ids = [item['image_id'] for item in items]
+            return dict(result, state='READBACK', items=self.pending_annotation_readback(restored_ids) if restored_ids else [])
 
     def _require_material_revision(self, db, revision):
         if self.materials._revision(db) != revision:

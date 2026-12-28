@@ -223,6 +223,27 @@ def create_negative_pool_router(material_store, get_project, public_material, us
         owner, _ = confirmed_pool_owner(request, project_id)
         return invoke(lambda: owner.restore_pending_annotations(body.get('image_ids'), body.get('expected_revision')))
 
+    @router.post('/annotations/filtered-restore/preview')
+    def filtered_restore_preview(project_id: str, request: Request, body: dict = Body(...)):
+        owner, actor = confirmed_pool_owner(request, project_id)
+        return invoke(lambda: owner.preview_filtered_restore(body.get('filters'), body.get('excluded_image_ids', []),
+            revisions=body.get('revisions'), project_id=project_id, actor=actor))
+
+    def run_filtered_restore(project_id, request, body, *, confirm):
+        owner, actor = confirmed_pool_owner(request, project_id)
+        return invoke(lambda: owner.filtered_restore(body.get('plan_id'), body.get('confirmation_credential'),
+            body.get('selection_digest'), project_id=project_id, actor=actor, confirm=confirm))
+
+    @router.post('/annotations/filtered-restore/confirm')
+    def filtered_restore_confirm(project_id: str, request: Request, body: dict = Body(...)):
+        if body.get('confirmed') is not True:
+            raise HTTPException(422, 'confirm the exact frozen formal annotation versions')
+        return run_filtered_restore(project_id, request, body, confirm=True)
+
+    @router.post('/annotations/filtered-restore/status')
+    def filtered_restore_status(project_id: str, request: Request, body: dict = Body(...)):
+        return run_filtered_restore(project_id, request, body, confirm=False)
+
     @router.post('/annotations/restore-pending')
     def annotation_restore_commit(project_id: str, request: Request, body: dict = Body(...)):
         owner, actor = confirmed_pool_owner(request, project_id)

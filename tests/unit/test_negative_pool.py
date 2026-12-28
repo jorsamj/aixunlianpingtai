@@ -419,6 +419,83 @@ def test_restore_pending_batch_keeps_members_and_archives_confirmed_versions(tmp
     assert repo.get('0')['content_sha256'] == 'a'*64
 
 
+@pytest.mark.parametrize('drift', ['pool', 'material', 'annotation'])
+def test_filtered_restore_rejects_drift_and_reconciles_original_scope(tmp_path, drift):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from platform_core.annotation_repository import AnnotationRepository
+    from platform_core.negative_pool_api import create_negative_pool_router
+
+    repo, pool = setup(tmp_path)
+    repo.patch({str(index): {'content_sha256': str(index + 1) * 64} for index in range(4)})
+    category = pool.category(name='warehouse')['id']
+    pool.members(['0', '1', '2', '3'], category_ids=[category])
+    annotations = AnnotationRepository(tmp_path)
+    for image_id in ('0', '1', '3'):
+        annotations.upsert(image_id, [], annotation_state='confirmed_empty', annotation_scope=['person'])
+    excluded = annotations.get('1')
+    original = tmp_path / repo.get('0')['object_key']
+    original.parent.mkdir(exist_ok=True)
+    original.write_bytes(b'original-image-fixture')
+
+    app = FastAPI()
+    app.include_router(create_negative_pool_router(lambda _: repo, lambda _: {}, lambda _, row: row,
+        category_actor=lambda request, _: request.headers['x-test-actor']))
+    base = '/api/v61/projects/demo/negative-pool/annotations/filtered-restore'
+    allowed = ('plan_id', 'confirmation_credential', 'selection_digest')
+
+    def preview(client):
+        response = client.post(base+'/preview', json={
+            'filters': {'query':'photo', 'category_ids':[category]}, 'excluded_image_ids':['1'],
+            'revisions': {'negative_pool_revision': pool.revision(),
+                          'material_revision': repo.current_revision(),
+                          'annotation_revision': annotations.current_revision()},
+        })
+        assert response.status_code == 200, response.text
+        plan = response.json()
+        assert plan['selected_count'] == 3 and plan['already_pending'] == 1
+        assert [item['image_id'] for item in plan['items']] == ['0', '3']
+        return {key:plan[key] for key in allowed}, plan['items']
+
+    with TestClient(app, headers={'x-test-actor':'reviewer'}) as client:
+        listing = client.get(base.removesuffix('/annotations/filtered-restore'),
+                             params={'category_id': category, 'page_size': 1, 'reader_view': True}).json()
+        assert listing['total'] == 4 and listing['total_pages'] == 4 and len(listing['items']) == 1
+        packet, _ = preview(client)
+        assert client.post(base+'/confirm', json=packet).status_code == 422
+        assert client.post(base+'/status', json=packet, headers={'x-test-actor':'other'}).status_code == 404
+        assert client.post(base.replace('/demo/', '/other/')+'/status', json=packet).status_code == 404
+        assert client.post(base.replace('/annotations/filtered-restore', '/members/filtered-removal')+'/status',
+                           json=packet).status_code == 404
+        if drift == 'pool':
+            pool.category(name='other')
+        elif drift == 'material':
+            repo.patch({'3': {'content_sha256':'a'*64}})
+        else:
+            annotations.upsert('3', [], annotation_state='confirmed_empty', annotation_scope=['vehicle'])
+        assert client.post(base+'/confirm', json={**packet, 'confirmed':True}).status_code == 409
+        assert annotations.get('0')['annotation_state'] == 'confirmed_empty'
+        packet, items = preview(client)
+        expected = {item['image_id']: item['version'] + 1 for item in items}
+        response = client.post(base+'/confirm', json={**packet, 'confirmed':True})
+        assert response.status_code == 200, response.text
+        assert {row['image_id']: row['version'] for row in response.json()['restored']} == expected
+        assert client.post(base+'/confirm', json={**packet, 'confirmed':True}).status_code == 409
+        revision = annotations.current_revision()
+        status = client.post(base+'/status', json=packet).json()
+        assert status['state'] == 'READBACK' and status['selection_digest'] == packet['selection_digest']
+        assert {row['image_id']: row['version'] for row in status['items'] if row['pending']} == expected
+        assert annotations.current_revision() == revision
+
+    with sqlite3.connect(tmp_path/'annotations.sqlite3') as db:
+        assert db.execute('SELECT image_id, prior_version, actor FROM annotation_transfer_evidence ORDER BY image_id').fetchall() == [
+            (item['image_id'], item['version'], 'reviewer') for item in items
+        ]
+    assert annotations.get('1') == excluded
+    assert pool.scoped_member_ids(['0', '1', '2', '3'], scope='project') == {'0', '1', '2', '3'}
+    assert original.read_bytes() == b'original-image-fixture'
+
+
 def test_membership_idempotence_multiple_categories_and_no_material_changes(tmp_path):
     repo,pool=setup(tmp_path)
     original=repo.get_many(['0','1'])

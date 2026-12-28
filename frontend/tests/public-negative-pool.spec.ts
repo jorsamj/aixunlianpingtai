@@ -174,6 +174,73 @@ test('filtered pool removal freezes the applied filter and keeps an excluded row
  await deleteDialog.getByRole('button',{name:'取消',exact:true}).click();
 });
 
+test('filtered pool restore previews formal versions and reads back a lost response', async ({page}) => {
+ const pool='/api/v61/projects/p/negative-pool';
+ const url=pool+'/annotations/filtered-restore';
+ const identity={plan_id:'a'.repeat(32),confirmation_credential:'b'.repeat(43),selection_digest:'c'.repeat(64)};
+ const source='d'.repeat(64);
+ let revision='8',writes=0,reads=0;
+ await page.route('**/app/**',route=>{
+  const name=new URL(route.request().url()).pathname.slice(5)||'index.html';
+  return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'});
+ });
+ await page.route('**/api/**',route=>{
+  const path=new URL(route.request().url()).pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'tester'}}});
+  if(path==='/api/system/version')return route.fulfill({json:{version:'42.24.615'}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离项目'}]});
+  if(path===pool+'/categories')return route.fulfill({json:{items:[]}});
+  if(path===pool)return route.fulfill({json:{project_id:'p',items:['keep','restore'].map(id=>({id,filename:id+'.jpg',
+   negative_pool:{review_status:writes?'unannotated':'confirmed_empty',categories:[]}})),total:3,page:1,page_size:2,
+   total_pages:2,has_next:true,negative_pool_revision:revision,material_revision:2,annotation_revision:writes?4:3}});
+  if(path===url+'/preview'){
+   expect(route.request().postDataJSON()).toEqual({filters:{query:'仓库',category_ids:[],uncategorized:false,review_status:''},
+    excluded_image_ids:['keep'],revisions:{material_revision:2,annotation_revision:3,negative_pool_revision:'8'}});
+   revision='9';
+   return route.fulfill({json:{project_id:'p',...identity,negative_pool_revision:revision,selected_count:2,
+    expires_at:new Date(Date.now()+600000).toISOString(),already_pending:1,items:[{image_id:'restore',version:4,box_count:1,
+     annotation_state:'annotated',source_content_sha256:source,content_digest:'e'.repeat(64)}]}});
+  }
+  if(path===url+'/confirm'){
+   expect(route.request().postDataJSON()).toEqual({...identity,confirmed:true});
+   writes++;
+   return route.abort('failed');
+  }
+  if(path===url+'/status'){
+   expect(route.request().postDataJSON()).toEqual(identity);
+   reads++;
+   return route.fulfill({json:{project_id:'p',plan_id:identity.plan_id,selection_digest:identity.selection_digest,state:'READBACK',
+    items:[{image_id:'restore',version:5,pending:true,source_content_sha256:source}]}});
+  }
+  if(path.includes('/content'))return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg"/>'});
+  throw new Error('Unexpected request '+path);
+ });
+ await page.goto('/app/#/projects/p/materials/negative-pool');
+ await expect(page.getByText('第 1 页 · 共 3 张')).toBeVisible();
+ const search=page.getByRole('textbox',{name:'搜索素材'});
+ await search.fill('仓库');await search.press('Enter');
+ const open=page.getByRole('button',{name:'按筛选恢复待标注',exact:true});
+ await expect(open).toBeEnabled();
+ await page.getByRole('checkbox',{name:'keep.jpg'}).press('Space');
+ await open.click();
+ const dialog=page.getByRole('dialog',{name:'按筛选恢复待标注'});
+ await dialog.getByRole('checkbox',{name:'从筛选范围中排除已勾选的 1 张'}).press('Space');
+ await dialog.getByRole('button',{name:'预览范围'}).click();
+ await expect(dialog.getByText('1 张将恢复为待标注，1 张已经是待标注。')).toBeVisible();
+ const confirm=dialog.getByRole('button',{name:'确认恢复',exact:true});
+ await expect(confirm).toBeDisabled();
+ await dialog.getByRole('checkbox',{name:'确认恢复所列正式标注版本'}).press('Space');
+ await confirm.click();
+ const readback=page.getByRole('button',{name:'核对筛选恢复结果'});
+ await expect(readback).toBeEnabled();
+ await page.reload();
+ await readback.click();
+ await expect(page.getByText('已核对 1 张当前为待标注。')).toBeVisible();
+ await expect(page.locator('.pool-grid').getByText('restore.jpg',{exact:true})).toBeVisible();
+ expect(writes).toBe(1);
+ expect(reads).toBe(1);
+});
+
 test('public pool restores a confirmed batch and reconciles a lost response without resubmitting', async ({page}) => {
  const pool='/api/v61/projects/p/negative-pool';
  const restore=pool+'/annotations/restore-pending';

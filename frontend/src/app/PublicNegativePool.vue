@@ -21,9 +21,12 @@ type Receipt={project_id:string;operation_id:string;operation_kind:string;action
 type AnnotationConflict={image_id:string;version:number;box_count:number};
 type RestoreItem=AnnotationConflict&{content_digest:string;source_content_sha256:string;annotation_state:string};
 type RestorePacket={image_ids:string[];expected_revision:string;items:RestoreItem[];operation_id:string;confirmed:true};
+type RestoreReadback={image_id:string;version:number;source_content_sha256:string;pending:boolean};
 type FilteredRemovalPlan={project_id:string;plan_id:string;confirmation_credential:string;selection_digest:string;
- selected_count:number;negative_pool_revision:string;expires_at:string};
+ selected_count:number;negative_pool_revision:string;expires_at:string;restoreItems?:RestoreItem[]};
 type FilteredRemovalResult={project_id:string;plan_id:string;selection_digest:string;state:'COMPLETED'|'UNCONFIRMED';removed:number|null};
+type FilteredRestoreResult=Pick<FilteredRemovalResult,'project_id'|'plan_id'|'selection_digest'>&
+ ({state:'COMPLETED';restored:{image_id:string;version:number}[]}|{state:'READBACK';items:RestoreReadback[]});
 const {projectId}=defineProps<{projectId:string}>();
 const project=encodeURIComponent(projectId),workspace=useWorkspace(),actorKey=workspace.actorKey;
 const route=useRoute(),router=useRouter();
@@ -64,6 +67,7 @@ const restoreKey=key?key+':restore-pending':'';
 const restoreBase=base+'/annotations/restore-pending';
 const filteredRemovalKey=key?key+':filtered-removal':'';
 const filteredRemovalBase=base+'/members/filtered-removal';
+const filteredRestoreBase=base+'/annotations/filtered-restore';
 const controller=new AbortController();
 onBeforeUnmount(()=>controller.abort());
 const materialReader=materialsApi({projectId,get:request,signal:controller.signal,memory:{}});
@@ -92,7 +96,8 @@ const restorePending=ref<RestorePacket|null>(null);
 const filteredRemovalOpen=ref(false),excludeSelected=ref(false),filteredChecked=ref(false);
 const filteredPlan=ref<FilteredRemovalPlan|null>(null),filteredPending=ref<FilteredRemovalPlan|null>(null);
 const filteredScopeSignature=ref('');
-const filteredDelete=ref(false);
+const filteredAction=ref<'remove'|'delete'|'restore'>('remove');
+const filteredTitle=computed(()=>({remove:'按筛选移出公共池',delete:'按筛选删除素材',restore:'按筛选恢复待标注'})[filteredAction.value]);
 const restoreIdentity=()=>JSON.stringify([catalog.value,revision.value,selected.value,currentFilter()]);
 const preflight=ref<{signature:string;items:AnnotationConflict[]}|null>(null);
 const preflighting=ref(false),preflightError=ref(''),clearConfirmed=ref(false);
@@ -336,7 +341,13 @@ async function verifySession(){
 function validFilteredPlan(plan:FilteredRemovalPlan){
  return plan?.project_id===projectId&&/^[a-f0-9]{32}$/.test(plan.plan_id)&&/^[\w-]{43}$/.test(plan.confirmation_credential)&&
   /^[a-f0-9]{64}$/.test(plan.selection_digest)&&Number.isInteger(plan.selected_count)&&plan.selected_count>0&&plan.selected_count<=200&&
-  /^\d+$/.test(plan.negative_pool_revision)&&Number.isFinite(Date.parse(plan.expires_at));
+  /^\d+$/.test(plan.negative_pool_revision)&&Number.isFinite(Date.parse(plan.expires_at))&&
+  (plan.restoreItems===undefined||validRestoreItems(plan.restoreItems,plan.selected_count));
+}
+function validRestoreItems(items:RestoreItem[],limit:number){
+ return Array.isArray(items)&&items.length<=limit&&new Set(items.map(item=>item?.image_id)).size===items.length&&
+  items.every(item=>item?.image_id&&Number.isSafeInteger(item.version)&&item.version>0&&
+   /^[a-f0-9]{64}$/.test(item.source_content_sha256)&&/^[a-f0-9]{64}$/.test(item.content_digest));
 }
 function journalFilteredRemoval(plan:FilteredRemovalPlan|null){
  if(!filteredRemovalKey)throw new Error('无法确认当前登录账号，未提交筛选范围操作。');
@@ -345,11 +356,11 @@ function journalFilteredRemoval(plan:FilteredRemovalPlan|null){
  filteredPending.value=plan;
  filteredChecked.value=false;
 }
-function openFilteredRemoval(deleteMaterials=false){
+function openFilteredRemoval(action:typeof filteredAction.value='remove'){
  if(!canPreviewFilteredRemoval.value)return;
  window.clearTimeout(searchTimer);
  error.value='';excludeSelected.value=false;filteredChecked.value=false;filteredPlan.value=null;
- filteredDelete.value=deleteMaterials;
+ filteredAction.value=action;
  filteredScopeSignature.value=currentFilter();
  filteredRemovalOpen.value=true;
 }
@@ -368,18 +379,24 @@ function previewFilteredRemoval(){
   await verifySession();
   if(!filteredRemovalOpen.value||expected!==currentFilter())throw new Error('筛选范围已变化，请重新查询。');
   const revisions={material_revision:Number(material),annotation_revision:Number(annotation),negative_pool_revision:pool};
-  if(filteredDelete.value){
+  if(filteredAction.value==='delete'){
    await poolDeletion.prepareFiltered({scope:'FILTERED',repository_revision:revisions.material_revision},{filters,excluded_image_ids,revisions});
    if(!controller.signal.aborted&&poolDeletion.state.dialog)filteredRemovalOpen.value=false;
    else if(poolDeletion.state.error)throw new Error(poolDeletion.state.error);
    return;
   }
   pageCurrent.value=false;
-  const plan=await request<FilteredRemovalPlan>(filteredRemovalBase+'/preview',{
+  const restore=filteredAction.value==='restore';
+  const plan=await request<FilteredRemovalPlan&{items?:RestoreItem[];already_pending?:number}>((restore?filteredRestoreBase:filteredRemovalBase)+'/preview',{
    method:'POST',signal:controller.signal,body:JSON.stringify({filters,excluded_image_ids,revisions}),
   });
   if(!validFilteredPlan(plan)||BigInt(plan.negative_pool_revision)!==BigInt(pool)+1n)
    throw new Error('服务端返回的公共池冻结范围不一致，请刷新。');
+  if(restore){
+   if(!plan.items||!validRestoreItems(plan.items,plan.selected_count)||plan.already_pending!==plan.selected_count-plan.items.length)
+    throw new Error('服务端返回的标注版本与冻结范围不一致，请刷新。');
+   plan.restoreItems=plan.items;
+  }
   if(filteredRemovalOpen.value&&expected===currentFilter()&&!controller.signal.aborted){
    filteredPlan.value=plan;
    revision.value=plan.negative_pool_revision;
@@ -409,19 +426,62 @@ async function acceptFilteredRemoval(result:FilteredRemovalResult,plan:FilteredR
  message.value=`已将 ${result.removed} 张素材移出公共池。`;
  await loadRows(controller.signal,1);
 }
+function matchingRestoredVersions(expected:RestoreItem[],items:RestoreReadback[]){
+ const byId=new Map(items.map(item=>[item.image_id,item]));
+ return expected.filter(item=>{
+  const actual=byId.get(item.image_id);
+  return actual?.pending===true&&actual.version===item.version+1&&actual.source_content_sha256===item.source_content_sha256;
+ }).length;
+}
+async function acceptFilteredRestore(result:FilteredRestoreResult,plan:FilteredRemovalPlan,readback:boolean){
+ const items=plan.restoreItems;
+ if(!items?.length||result?.project_id!==projectId||result.plan_id!==plan.plan_id||result.selection_digest!==plan.selection_digest)
+  throw new Error('筛选恢复结果与原范围不一致，请核对原操作。');
+ const expected=items.length;
+ if(readback&&result.state==='READBACK'&&Array.isArray(result.items)){
+  const matching=matchingRestoredVersions(items,result.items);
+  if(matching!==expected){
+   filteredChecked.value=true;
+   message.value=`已核对 ${matching} / ${expected} 张符合预期标注版本。原操作结果仍待确认。`;
+   return;
+  }
+  message.value=`已核对 ${expected} 张当前为待标注。`;
+ }else if(!readback&&result.state==='COMPLETED'&&Array.isArray(result.restored)){
+  const versions=new Map(result.restored.map(item=>[item.image_id,item.version]));
+  if(result.restored.length!==expected||items.some(item=>versions.get(item.image_id)!==item.version+1))
+   throw new Error('筛选恢复结果与正式标注版本不一致，请核对原操作。');
+  message.value=`已恢复 ${expected} 张为待标注。`;
+ }else{
+  throw new Error('筛选恢复结果暂时无法核对。');
+ }
+ pageCurrent.value=false;
+ journalFilteredRemoval(null);
+ await loadRows(controller.signal,1);
+}
+async function requestFilteredResult(plan:FilteredRemovalPlan,readback:boolean){
+ const suffix=readback?'/status':'/confirm';
+ const packet=filteredPacket(plan);
+ const options={method:'POST',signal:readback?controller.signal:undefined,
+  body:JSON.stringify(readback?packet:{...packet,confirmed:true})};
+ if(plan.restoreItems){
+  const result=await request<FilteredRestoreResult>(filteredRestoreBase+suffix,options);
+  if(!controller.signal.aborted)await acceptFilteredRestore(result,plan,readback);
+ }else{
+  const result=await request<FilteredRemovalResult>(filteredRemovalBase+suffix,options);
+  if(!controller.signal.aborted)await acceptFilteredRemoval(result,plan);
+ }
+}
 function confirmFilteredRemoval(){
  const plan=filteredPlan.value;
  if(!plan||busy.value||hasPoolActionPending.value||catalog.value||!filteredRemovalOpen.value||filteredScopeSignature.value!==currentFilter())return;
+ if(plan.restoreItems&&(plan.restoreItems.length===0||!filteredChecked.value))return;
  void run(async()=>{
   await verifySession();
   if(!filteredRemovalOpen.value||filteredScopeSignature.value!==currentFilter())throw new Error('筛选范围已变化，请重新预览。');
   journalFilteredRemoval(plan);
   pageCurrent.value=false;
   filteredRemovalOpen.value=false;
-  const result=await request<FilteredRemovalResult>(filteredRemovalBase+'/confirm',{
-   method:'POST',body:JSON.stringify({...filteredPacket(plan),confirmed:true}),
-  });
-  if(!controller.signal.aborted)await acceptFilteredRemoval(result,plan);
+  await requestFilteredResult(plan,false);
  });
 }
 function checkFilteredRemoval(){
@@ -429,15 +489,13 @@ function checkFilteredRemoval(){
  if(!plan)return;
  void run(async()=>{
   await verifySession();
-  const result=await request<FilteredRemovalResult>(filteredRemovalBase+'/status',{
-   method:'POST',signal:controller.signal,body:JSON.stringify(filteredPacket(plan)),
-  });
-  if(!controller.signal.aborted)await acceptFilteredRemoval(result,plan);
+  await requestFilteredResult(plan,true);
  });
 }
 async function closeFilteredReadback(){
  if(!filteredChecked.value||busy.value)return;
- try{await ElMessageBox.confirm('关闭后，需要重新预览当前筛选范围并确认，才能发起新操作。','关闭筛选移出核对');}
+ const title=filteredPending.value?.restoreItems?'关闭筛选恢复核对':'关闭筛选移出核对';
+ try{await ElMessageBox.confirm('关闭后，需要重新预览当前筛选范围并确认，才能发起新操作。',title);}
  catch{return;}
  if(busy.value||controller.signal.aborted)return;
  void run(async()=>{journalFilteredRemoval(null);await loadRows(controller.signal,1)});
@@ -505,16 +563,12 @@ function readRestoreStatus(){
  if(!packet)return;
  void run(async()=>{
   await verifySession();
-  const result=await request<{items:{image_id:string;version:number;content_digest:string;source_content_sha256:string;pending:boolean}[]}>(restoreBase+'/status',{
+  const result=await request<{items:RestoreReadback[]}>(restoreBase+'/status',{
    method:'POST',signal:controller.signal,body:JSON.stringify({image_ids:packet.items.map(item=>item.image_id)}),
   });
   if(controller.signal.aborted)return;
   if(!Array.isArray(result.items)||!packet.items.length)throw new Error('当前标注状态未核对，请稍后再试。');
-  const byId=new Map(result.items.map(item=>[item.image_id,item]));
-  const matching=packet.items.filter(item=>{
-   const actual=byId.get(item.image_id);
-   return actual?.pending===true&&actual.version===item.version+1&&actual.source_content_sha256===item.source_content_sha256;
-  }).length;
+  const matching=matchingRestoredVersions(packet.items,result.items);
   if(matching===packet.items.length){
    await finishRestore(packet,`已核对 ${matching} 张当前为待标注。`);
   }else{
@@ -683,8 +737,8 @@ const reviewName:Record<string,string>={confirmed_empty:'已确认无目标',ann
    <el-button v-if="restoreCheckedCurrent" :disabled="busy" @click="discardRestore">关闭原操作核对</el-button>
   </div>
   <div v-if="filteredPending" class="pool-tools">
-   <el-button :disabled="busy" @click="checkFilteredRemoval">核对筛选移出回执</el-button>
-   <el-button v-if="filteredChecked" :disabled="busy" @click="closeFilteredReadback">关闭筛选移出核对</el-button>
+   <el-button :disabled="busy" @click="checkFilteredRemoval">{{filteredPending.restoreItems?'核对筛选恢复结果':'核对筛选移出回执'}}</el-button>
+   <el-button v-if="filteredChecked" :disabled="busy" @click="closeFilteredReadback">{{filteredPending.restoreItems?'关闭筛选恢复核对':'关闭筛选移出核对'}}</el-button>
   </div>
   <el-button v-if="poolDeletion.pending.value" class="workspace-action-secondary" @click="poolDeletion.openTask()">查看待核对的删除任务</el-button>
   <form class="pool-query material-pool-controls" aria-label="公共池筛选" @submit.prevent="browse()">
@@ -707,7 +761,8 @@ const reviewName:Record<string,string>={confirmed_empty:'已确认无目标',ann
     <el-button v-if="!catalog&&applied.review" class="workspace-action-ghost filter-chip" size="small" :aria-label="`移除筛选 审核状态：${reviewName[applied.review]||applied.review}`" @click="clearFilter('review')">审核状态：{{reviewName[applied.review]||applied.review}} <span aria-hidden="true">×</span></el-button>
     <el-button v-if="!catalog&&(applied.categoryIds.length||applied.uncategorized)" text size="small" @click="clearAppliedCategories">清空分类</el-button>
     <el-button v-if="!catalog" type="danger" plain size="small" :disabled="!canPreviewFilteredRemoval" @click="openFilteredRemoval()">按筛选移出公共池</el-button>
-    <el-button v-if="!catalog" type="danger" plain size="small" :disabled="!canPreviewFilteredRemoval" @click="openFilteredRemoval(true)">按筛选删除素材</el-button>
+    <el-button v-if="!catalog" type="warning" plain size="small" :disabled="!canPreviewFilteredRemoval" @click="openFilteredRemoval('restore')">按筛选恢复待标注</el-button>
+    <el-button v-if="!catalog" type="danger" plain size="small" :disabled="!canPreviewFilteredRemoval" @click="openFilteredRemoval('delete')">按筛选删除素材</el-button>
    </div>
    <div class="pool-main">
   <div v-if="selected.length" class="pool-tools pool-selection" role="group" aria-label="已选素材操作">
@@ -806,18 +861,31 @@ const reviewName:Record<string,string>={confirmed_empty:'已确认无目标',ann
     <el-button :type="confirmation==='remove'||(preflight?.items.length&&confirmation==='add')?'danger':'primary'" :disabled="!canConfirm" @click="execute">确认</el-button>
    </template>
   </el-dialog>
-  <el-dialog :model-value="filteredRemovalOpen" :title="filteredDelete?'按筛选删除素材':'按筛选移出公共池'" width="min(600px, calc(100vw - 24px))"
+  <el-dialog :model-value="filteredRemovalOpen" :title="filteredTitle" width="min(600px, calc(100vw - 24px))"
    :close-on-click-modal="!busy" :close-on-press-escape="!busy" :show-close="!busy" @close="closeFilteredDialog">
-   <p v-if="filteredDelete">先生成正式删除预检，再核对素材索引、标注和训练引用后确认。</p>
+   <p v-if="filteredAction==='delete'">先生成正式删除预检，再核对素材索引、标注和训练引用后确认。</p>
+   <p v-else-if="filteredAction==='restore'">恢复会清空当前标注和已确认无目标状态，素材、池成员和历史标注保留。</p>
    <p v-else>移出会解除公共池和算法池关联，素材、正式标注和训练记录会保留。</p>
    <p v-if="busy" role="status">正在核对服务端筛选范围…</p>
    <el-alert v-else-if="error" :title="error" type="error" :closable="false"/>
+   <template v-else-if="filteredPlan?.restoreItems">
+    <p>{{filteredPlan.restoreItems.length}} 张将恢复为待标注，{{filteredPlan.selected_count-filteredPlan.restoreItems.length}} 张已经是待标注。</p>
+    <template v-if="filteredPlan.restoreItems.length">
+     <el-table :data="filteredPlan.restoreItems" row-key="image_id" max-height="240">
+      <el-table-column label="素材" min-width="160"><template #default="{row}">{{selectedRows.get(row.image_id)?.filename||row.image_id}}</template></el-table-column>
+      <el-table-column label="标注版本" prop="version" width="96"/>
+      <el-table-column label="目标框" prop="box_count" width="88"/>
+     </el-table>
+     <el-checkbox v-model="filteredChecked">确认恢复所列正式标注版本</el-checkbox>
+    </template>
+   </template>
    <p v-else-if="filteredPlan">已冻结 {{filteredPlan.selected_count}} 张素材，本次只移出这批素材。</p>
    <el-checkbox v-else-if="selected.length" v-model="excludeSelected">从筛选范围中排除已勾选的 {{selected.length}} 张</el-checkbox>
    <template #footer>
     <el-button :disabled="busy" @click="closeFilteredDialog">取消</el-button>
-    <el-button v-if="filteredPlan" type="danger" :disabled="busy||hasPoolActionPending" @click="confirmFilteredRemoval">确认移出</el-button>
-    <el-button v-else type="primary" :disabled="!canPreviewFilteredRemoval" @click="previewFilteredRemoval">{{filteredDelete?'生成删除预检':'预览范围'}}</el-button>
+    <el-button v-if="filteredPlan?.restoreItems" type="warning" :disabled="busy||hasPoolActionPending||!filteredPlan.restoreItems.length||!filteredChecked" @click="confirmFilteredRemoval">确认恢复</el-button>
+    <el-button v-else-if="filteredPlan" type="danger" :disabled="busy||hasPoolActionPending" @click="confirmFilteredRemoval">确认移出</el-button>
+    <el-button v-else type="primary" :disabled="!canPreviewFilteredRemoval" @click="previewFilteredRemoval">{{filteredAction==='delete'?'生成删除预检':'预览范围'}}</el-button>
    </template>
   </el-dialog>
   <MaterialDeleteDialog :deletion="poolDeletion"/>
