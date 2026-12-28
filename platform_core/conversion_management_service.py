@@ -106,6 +106,7 @@ class ConversionManagementDependencies:
     shared_task_repository: Callable[..., Any]
     storage_credentials: Callable[..., Any]
     storage_source_repository: Callable[..., Any]
+    training_history_context: Callable[..., Any]
     write_json: Callable[..., Any]
 
 
@@ -3495,6 +3496,18 @@ class ConversionManagementService:
                 zf.write(item.path, archive_path)
         return FileResponse(package,filename=f"{self.dependencies.safe_filename(job.get('source_name') or 'model')}_{job.get('target')}_deploy.zip",
                             headers={'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'})
+
+    def algorithm_training_totals(self, project_id: str, algorithm_id: str):
+        from .training_history_projection import algorithm_training_totals
+        from .training_material_usage import TrainingMaterialUsage
+
+        self.dependencies._authorize_business_file_project(project_id)
+        self.dependencies.algorithm_presentation_store(project_id).asset_algorithm_basic(algorithm_id)
+        health = {'complete': True}
+        rows, repository, durable = self.dependencies.training_history_context(project_id, health=health)
+        totals = algorithm_training_totals(project_id, algorithm_id, rows, durable,
+            self.dependencies.shared_task_artifacts(), TrainingMaterialUsage(repository), complete=health['complete'])
+        return dict(project_id=project_id, algorithm_id=algorithm_id, **totals)
 
     def v423_version_deployments(self, project_id: str, algorithm_id: str, version_id: str,
         page: int=1, page_size: int=100, status: str='', target: str='', chip: str='',

@@ -7707,9 +7707,10 @@ def _remember_training_count_payload(key, stamp, payload):
 
 
 @performance_stage("training_history")
-def _training_history_context(project_id: str):
+def _training_history_context(project_id: str, *, health=None):
     return _TRAINING_HISTORY_PROJECTION.read_context(
         project_id, project_dir(project_id) / "jobs", lambda path: read_json(path, {}), shared_task_repository,
+        health=health,
     )
 
 
@@ -11949,6 +11950,7 @@ def _conversion_management_service() -> ConversionManagementService:
         safe_filename=lambda *args, **kwargs: safe_filename(*args, **kwargs),
         shared_task_artifacts=lambda *args, **kwargs: shared_task_artifacts(*args, **kwargs),
         shared_task_repository=lambda *args, **kwargs: shared_task_repository(*args, **kwargs),
+        training_history_context=lambda *args, **kwargs: _training_history_context(*args, **kwargs),
         storage_credentials=lambda *args, **kwargs: storage_credentials(*args, **kwargs),
         storage_source_repository=lambda *args, **kwargs: storage_source_repository(*args, **kwargs),
         write_json=lambda *args, **kwargs: write_json(*args, **kwargs),

@@ -357,10 +357,16 @@ test('imported external conversion pages reset to page one when the filter is su
 
 test('conversion history shows recorded version facts and hides an empty imported artifacts area',async({page})=>{
  await assets(page);
+ let releaseTotals!:()=>void;
+ const totalsReady=new Promise<void>(resolve=>{releaseTotals=resolve});
  await page.route('**/api/**',route=>{
   const path=new URL(route.request().url()).pathname;
   if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'tester'}}});
   if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+  if(path==='/api/v42/projects/p/algorithms/a/training-totals')return totalsReady.then(()=>route.fulfill({json:{
+   project_id:'p',algorithm_id:'a',successful_training_count:3,total_epochs:128,training_material_count:480,
+   unique_training_material_count:350,training_time_seconds:null,
+  }}));
   if(path==='/api/v42/projects/p/algorithms/a/versions/v/deployments')return route.fulfill({json:{...historyPage,
    version:{...historyPage.version,training_parameters:{epochs:80,imgsz:768,batch:16},training_lineage:{training_material_count:240,total_epochs:72}},
    external_imports:{items:[],total:0,page:1,page_size:20,has_more:false}}});
@@ -380,6 +386,15 @@ test('conversion history shows recorded version facts and hides an empty importe
  await expect(table.getByRole('columnheader',{name:'厂商 / 目标芯片',exact:true})).toBeVisible();
  await expect(table.getByRole('columnheader',{name:'执行状态',exact:true})).toBeVisible();
  await expect(table.getByText('4 分 0 秒',{exact:true})).toBeVisible();
+ const totals=page.getByRole('region',{name:'整个算法累计训练'});
+ await expect(totals).toHaveAttribute('aria-busy','true');
+ releaseTotals();
+ await expect(totals).toHaveAttribute('aria-busy','false');
+ await expect(totals).toContainText('成功训练次数3 次');
+ await expect(totals).toContainText('完成轮次128 轮');
+ await expect(totals).toContainText('累计训练素材480 张');
+ await expect(totals).toContainText('去重训练素材350 张');
+ await expect(totals).toContainText('有效训练时长未记录');
 });
 
 

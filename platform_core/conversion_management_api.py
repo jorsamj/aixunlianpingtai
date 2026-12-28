@@ -173,6 +173,10 @@ def create_conversion_management_router_4(service: Callable[[], ConversionManage
 def create_conversion_management_router_5(service: Callable[[], ConversionManagementService]) -> APIRouter:
     router = APIRouter()
 
+    @router.get('/api/v42/projects/{project_id}/algorithms/{algorithm_id}/training-totals')
+    def algorithm_training_totals(project_id: str, algorithm_id: str):
+        return service().algorithm_training_totals(project_id, algorithm_id)
+
     @router.get('/api/v42/projects/{project_id}/algorithms/{algorithm_id}/versions/{version_id}/deployments')
     def v423_version_deployments(project_id: str, algorithm_id: str, version_id: str, page: int=1, page_size: int=100, status: str='', target: str='', chip: str='', precision: str='', csc: str='', created_from: str='', created_to: str='', force: bool=False, asset_view: bool=False, import_page: int=1, import_page_size: int=20):
         return service().v423_version_deployments(project_id, algorithm_id, version_id, page, page_size, status, target, chip, precision, csc, created_from, created_to, force, asset_view, import_page, import_page_size)

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {onMounted,reactive,ref} from 'vue';
 import {Refresh} from '@element-plus/icons-vue';
-import type {BrowseContext,ConversionPage,ConversionRecord} from '../types/model-browse';
+import type {BrowseContext,ConversionPage,ConversionRecord,AlgorithmTrainingTotals} from '../types/model-browse';
 import {modelBrowseApi,shownValue} from '../api/model-browse';
 import {useReadScope} from '../composables/useReadScope';
 import {request} from '../app/http';
@@ -14,6 +14,24 @@ const props=defineProps<{context:BrowseContext;shellHeading?:boolean}>(),api=mod
 const selection=props.context.memory.selection;
 const filters=reactive<Record<string,string|number>>({page:1,status:'',target:'',chip:'',precision:'',csc:'',created_from:'',created_to:'',...props.context.memory.history});
 const history=ref<ConversionPage|null>(null),record=ref<ConversionRecord|null>(null);
+const trainingTotals=ref<AlgorithmTrainingTotals|null>(null);
+const trainingFields=[
+ ['successful_training_count','成功训练次数','次'],
+ ['total_epochs','完成轮次','轮'],
+ ['training_material_count','累计训练素材','张'],
+ ['unique_training_material_count','去重训练素材','张'],
+ ['training_time_seconds','有效训练时长','秒'],
+] as const;
+function loadTrainingTotals(){
+ if(!selection?.algorithmId||!selection.versionId)return;
+ const algorithmId=selection.algorithmId;
+ void reads.run('trainingTotals',signal=>api.trainingTotals(algorithmId,signal),value=>{trainingTotals.value=value});
+}
+function showTrainingTotal(key:typeof trainingFields[number][0],unit:string){
+ const value=trainingTotals.value?.[key];
+ if(typeof value!=='number'||!Number.isFinite(value)||value<0)return '未记录';
+ return `${value.toLocaleString('zh-CN',{maximumFractionDigits:1})} ${unit}`;
+}
 const filterFields=[['status','状态'],['target','目标'],['chip','芯片'],['precision','精度'],['csc','颜色配置']];
 // Imported external artifacts are their own source; the status filter must offer
 // them without pretending they are local conversion jobs.
@@ -82,17 +100,30 @@ async function copySourceDigest(){
  try{await navigator.clipboard.writeText(digest);copied.value='已复制 SHA256'}
  catch{copied.value='复制失败，可从完整摘要中选取'}
 }
-onMounted(()=>void load());
+onMounted(()=>{void load();loadTrainingTotals()});
 </script>
 <template><section class="catalog-preview conversion-history" aria-label="版本转换历史与诊断只读中心">
  <PageHeader v-if="!shellHeading" title="转换记录与诊断" eyebrow="模型管理 / 版本转换历史" description="只读取选中版本的转换记录与已有证据。" badge="只读历史" @back="context.returnToManagement"/>
  <div class="browse-context"><div><strong>{{ selection?.algorithmName||selection?.algorithmId||'尚未选择算法' }}</strong><span>{{ selection?.versionName||selection?.versionId||'尚未选择版本' }}</span><small>项目 {{ context.projectId }}</small></div><div class="preview-actions"><el-button v-if="!shellHeading" @click="context.returnToAssets">返回版本浏览</el-button><el-button v-if="selection?.versionId&&context.openConversionCreate" type="primary" @click="context.openConversionCreate(selection)">新建转换</el-button><el-button v-if="!shellHeading&&selection?.versionId" @click="context.openLegacy(selection)">完整版本转换与验证</el-button></div></div>
+ <el-empty v-if="!selection?.versionId" description="尚未选择版本，请从模型资产页进入"/>
+ <template v-else><section v-if="history" class="conversion-version-overview" aria-label="版本训练概况"><header><div><span>算法</span><strong>{{ selection?.algorithmName||selection?.algorithmId||'未记录' }}</strong></div><div><span>当前版本</span><strong>{{ history.version.version_name||selection?.versionName||history.version.version_no||history.version.id||'未记录' }}</strong></div><div><span>累计训练次数</span><strong>{{ shownLineageFact('successful_training_count') }}</strong></div><div><span>累计训练轮次</span><strong>{{ shownLineageFact('total_epochs') }}</strong></div><div><span>训练素材</span><strong>{{ shownLineageFact('training_material_count') }}</strong></div><div><span>去重素材</span><strong>{{ shownLineageFact('unique_training_material_count') }}</strong></div><div><span>训练时长</span><strong>{{ shownLineageFact('training_time_seconds') }}</strong></div><div><span>输入尺寸</span><strong>{{ shownFact('imgsz','image_size','input_size') }}</strong></div></header><p>统计范围 · 当前版本继承链</p><p>当前版本训练参数：{{ Object.entries(history.version.training_parameters||{}).map(([key,value])=>`${key}=${Array.isArray(value)?value.join(', '):String(value)}`).join(' · ')||'未记录' }}</p></section>
+ <section class="conversion-version-overview" aria-label="整个算法累计训练" :aria-busy="!!reads.busy.trainingTotals">
+  <h3>整个算法累计训练</h3>
+  <p class="training-totals-scope">成功训练任务按任务 ID 统计。素材仅计 Train，去重按素材 ID。</p>
+  <el-skeleton v-if="reads.busy.trainingTotals&&!trainingTotals" :rows="1" animated/>
+  <header v-else>
+   <div v-for="[key,label,unit] in trainingFields" :key="key">
+    <span>{{label}}</span><strong>{{showTrainingTotal(key,unit)}}</strong>
+   </div>
+  </header>
+  <p v-if="reads.errors.trainingTotals" role="alert">{{trainingTotals?'累计统计刷新失败，当前显示上次结果。':'累计统计读取失败。'}} <el-button size="small" @click="loadTrainingTotals">重试</el-button></p>
+ </section>
  <section v-if="history?.external_imports&&(history.external_imports.items.length||history.external_imports.error||history.external_imports.filtered_out_by_status)" class="conversion-imports"><h3>新畅联导入产物</h3><p v-if="history.external_imports.error" class="evidence-note">导入记录查询失败：{{ history.external_imports.error }} <el-button size="small" @click="load(true)">重试</el-button></p><p v-else-if="history.external_imports.filtered_out_by_status" class="evidence-note">按本地转换状态「{{ history.external_imports.filtered_out_by_status }}」筛选时不显示导入产物；导入记录不是本地转换任务。</p><p v-else class="evidence-note">共 {{ history.external_imports.total }} 条，本页 {{ history.external_imports.items.length }} 条。</p><p class="evidence-note">来源为新畅联历史版本，仅表示文件已导入与归档状态，不代表本平台转换成功或硬件验证。</p><div class="table-wrap"><table class="table"><thead><tr><th>来源</th><th>目标</th><th>芯片</th><th>文件</th><th>SHA256</th><th>可用</th><th>外部版本 / Weight</th><th>外部时间</th></tr></thead><tbody><tr v-for="item in history.external_imports.items" :key="item.id+':'+(item.weight_binding_id||'')"><td><el-tag effect="plain">{{ item.source==='changlian_import'?'新畅联导入':item.source }}</el-tag></td><td>{{ item.format||'—' }} / {{ item.target||'—' }}</td><td>{{ item.chip_code||'—' }}</td><td>{{ item.file_name||item.id }} · {{item.size_bytes ?? '未知'}} 字节</td><td>{{ (item.sha256||'').slice(0,12)||'—' }}</td><td><el-tag :type="item.available?'success':'info'" effect="plain">{{ item.available?'当前可用':item.current_status==='HISTORICAL'?'历史归档':item.current_status==='CONTENT_UNVERIFIED'?'当前摘要未验证':(item.storage_status||'不可用') }}</el-tag><small v-if="item.storage_error"> · {{item.storage_error}}</small></td><td>{{ item.external_version_id||'—' }} / {{item.external_weight_id||'—' }}</td><td>{{ item.external_updated_at||item.external_created_at||'—' }}</td></tr></tbody></table></div><div v-if="(history.external_imports.total||0)>(history.external_imports.page_size||20)" class="preview-actions"><el-button size="small" :disabled="(history.external_imports.page||1)<=1" @click="importPageTo((history.external_imports.page||1)-1)">上一页</el-button><span>第 {{ history.external_imports.page||1 }} / {{ Math.max(1, Math.ceil((history.external_imports.total||0)/(history.external_imports.page_size||20))) }} 页</span><el-button size="small" :disabled="!history.external_imports.has_more" @click="importPageTo((history.external_imports.page||1)+1)">下一页</el-button></div></section><section v-if="weightIssues.length||reads.errors.externalWeights" class="evidence-note">
   <h3>外部权重处理状态</h3>
   <p v-if="reads.errors.externalWeights" role="alert">{{ reads.errors.externalWeights }}</p>
   <ul v-else><li v-for="weight in weightIssues" :key="weight.weight_id">{{ weight.file_name||weight.weight_id }} · {{ weight.processing_label||'状态未知' }} <span v-if="weight.processing_reason"> · {{ localizedReason(weight.processing_reason) }}</span></li></ul>
- </section><el-empty v-if="!selection?.versionId" description="尚未选择版本，请从模型资产页进入"/>
- <template v-else><section v-if="history" class="conversion-version-overview" aria-label="版本训练概况"><header><div><span>算法</span><strong>{{ selection?.algorithmName||selection?.algorithmId||'未记录' }}</strong></div><div><span>当前版本</span><strong>{{ history.version.version_name||selection?.versionName||history.version.version_no||history.version.id||'未记录' }}</strong></div><div><span>累计训练次数</span><strong>{{ shownLineageFact('successful_training_count') }}</strong></div><div><span>累计训练轮次</span><strong>{{ shownLineageFact('total_epochs') }}</strong></div><div><span>训练素材</span><strong>{{ shownLineageFact('training_material_count') }}</strong></div><div><span>去重素材</span><strong>{{ shownLineageFact('unique_training_material_count') }}</strong></div><div><span>训练时长</span><strong>{{ shownLineageFact('training_time_seconds') }}</strong></div><div><span>输入尺寸</span><strong>{{ shownFact('imgsz','image_size','input_size') }}</strong></div></header><p>统计范围 · 当前版本继承链</p><p>当前版本训练参数：{{ Object.entries(history.version.training_parameters||{}).map(([key,value])=>`${key}=${Array.isArray(value)?value.join(', '):String(value)}`).join(' · ')||'未记录' }}</p></section><form class="browse-filters history-filters" @submit.prevent="search"><el-select v-for="[key,label] in filterFields" :key="key" v-model="filters[key]" @change="search" :aria-label="'转换'+label" :placeholder="'全部'+label"><el-option :label="'全部'+label" value=""/><el-option v-for="value in filterValues(key)" :key="value" :label="filterLabel(key,value)" :value="value"/></el-select><el-input v-model="filters.created_from" type="date" aria-label="转换开始日期" @change="search"/><el-input v-model="filters.created_to" type="date" aria-label="转换结束日期" @change="search"/><el-button native-type="submit" class="workspace-action-secondary" :loading="reads.busy.history">查询记录</el-button><el-button class="workspace-action-ghost" :icon="Refresh" :loading="reads.busy.history" @click="load(true)">刷新</el-button><el-button class="workspace-action-ghost" :disabled="reads.busy.history" @click="resetFilters">清空筛选</el-button></form>
+ </section>
+ <form class="browse-filters history-filters" @submit.prevent="search"><el-select v-for="[key,label] in filterFields" :key="key" v-model="filters[key]" @change="search" :aria-label="'转换'+label" :placeholder="'全部'+label"><el-option :label="'全部'+label" value=""/><el-option v-for="value in filterValues(key)" :key="value" :label="filterLabel(key,value)" :value="value"/></el-select><el-input v-model="filters.created_from" type="date" aria-label="转换开始日期" @change="search"/><el-input v-model="filters.created_to" type="date" aria-label="转换结束日期" @change="search"/><el-button native-type="submit" class="workspace-action-secondary" :loading="reads.busy.history">查询记录</el-button><el-button class="workspace-action-ghost" :icon="Refresh" :loading="reads.busy.history" @click="load(true);loadTrainingTotals()">刷新</el-button><el-button class="workspace-action-ghost" :disabled="reads.busy.history" @click="resetFilters">清空筛选</el-button></form>
  <el-alert v-if="reads.errors.history" :title="reads.errors.history" type="error" :closable="false"/><p v-if="reads.errors.history&&history" class="evidence-note">以下为上次成功读取的快照，不能作为最新状态。</p><el-alert v-if="history?.complete===false" title="历史投影不完整，部分任务状态或记录未能核验。" type="warning" :closable="false"/>
  <section class="browse-panel" aria-label="版本转换记录列表" :aria-busy="reads.busy.history"><el-skeleton v-if="reads.busy.history&&!history" :rows="8" animated/><el-table v-else-if="history" :data="history.items" max-height="620" row-key="id" empty-text="当前条件下没有转换记录">
   <el-table-column label="厂商 / 目标芯片" min-width="145"><template #default="{row}">{{ row.target_name||row.target||'未记录' }}<small class="browse-secondary">{{ shownValue(row.params?.chip||row.params?.soc_version) }}</small></template></el-table-column>
@@ -144,4 +175,6 @@ onMounted(()=>void load());
 .conversion-version-overview header span,.conversion-version-overview p{color:var(--ui-text-secondary);font-size:12px}
 .conversion-version-overview strong{overflow-wrap:anywhere;font-size:14px}
 .conversion-version-overview p{margin:12px 0 0;overflow-wrap:anywhere}
+.conversion-version-overview h3{margin:0;font-size:14px}
+.conversion-version-overview .training-totals-scope{margin:4px 0 12px}
 </style>
