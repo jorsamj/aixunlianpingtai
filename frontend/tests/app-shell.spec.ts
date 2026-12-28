@@ -655,7 +655,7 @@ test('algorithm catalog picker supports paths, multi-column selection, cancellat
  await expect(picker.locator('.category-columns')).toBeVisible();
  await picker.getByRole('button',{name:/工业/}).click();
  await picker.getByRole('button',{name:/视觉设备/}).click();
- await expect(picker.getByRole('button',{name:/人员计数/})).toBeVisible();
+ await expect(picker.getByRole('checkbox',{name:'人员计数',exact:true})).toBeVisible();
  await picker.getByRole('textbox',{name:'搜索算法品目'}).fill('工业 / 视觉设备 / 人员计数');
  await picker.locator('.category-search-results label').filter({hasText:'人员计数'}).locator('.el-checkbox').click();
  await expect(picker.getByText('已选择 1 项',{exact:true})).toBeVisible();
