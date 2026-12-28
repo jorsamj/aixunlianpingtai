@@ -77,6 +77,7 @@ async function verifyActor(){
 }
 const runtime=ref<CleaningRuntime|null>(null);
 let timer:ReturnType<typeof setTimeout>|undefined, checkGeneration=0, resultGeneration=0, auditGeneration=0, pickerGeneration=0;
+let pickerTimer:ReturnType<typeof setTimeout>|undefined,pickerController:AbortController|undefined;
 const scope=ref<'all'|'selected'|'labels'>('all'), annotation=ref('all'), labelCodes=ref<string[]>([]);
 const imageIds=ref<string[]>([]), pickerQuery=ref(''), appliedQuery=ref(''), pickerPage=ref(1), pickerTotal=ref(1);
 const datasetId=ref(''),datasets=ref<{id:string;name:string}[]>([]);
@@ -190,15 +191,24 @@ async function preflight(){
 }
 async function loadPicker(page=1){
   const generation=++pickerGeneration;
+  pickerController?.abort();
+  const controller=new AbortController();
+  pickerController=controller;
+  const abort=()=>controller.abort();
+  lifetime.signal.addEventListener('abort',abort,{once:true});
   try{
     const result=await materials.list({query:appliedQuery.value,label:'',annotation_state:annotation.value==='all'?'':annotation.value,processing_status:'',
-      dataset_id:datasetId.value,quality_status:'',storage_source_id:'',source_batch_id:'',created_from:'',created_to:''},page,lifetime.signal);
-    if(generation===pickerGeneration){
+      dataset_id:datasetId.value,quality_status:'',storage_source_id:'',source_batch_id:'',created_from:'',created_to:''},page,controller.signal);
+    if(generation===pickerGeneration&&!controller.signal.aborted){
       pickerRows.value=result.items;
       pickerPage.value=result.page;
       pickerTotal.value=result.total_pages;
     }
-  }catch(cause){if(generation===pickerGeneration)reportError(cause)}
+  }catch(cause){if(generation===pickerGeneration&&!controller.signal.aborted)reportError(cause)}
+  finally{
+    lifetime.signal.removeEventListener('abort',abort);
+    if(pickerController===controller)pickerController=undefined;
+  }
 }
 async function loadDatasets(){
   if(datasets.value.length)return;
@@ -209,14 +219,21 @@ async function loadDatasets(){
   }catch(cause){reportError(cause)}
 }
 function changeDataset(){
+  clearTimeout(pickerTimer);
   imageIds.value=[];
   clearFilteredSelection();
   void loadPicker();
 }
 function searchPicker(){
+  clearTimeout(pickerTimer);
+  if(!form.value||scope.value!=='selected')return;
   clearFilteredSelection();
   appliedQuery.value=pickerQuery.value.trim();
   void loadPicker();
+}
+function schedulePickerSearch(){
+  clearTimeout(pickerTimer);
+  pickerTimer=setTimeout(searchPicker,300);
 }
 function toggleImage(id:string){
   if(filtered.value){
@@ -499,13 +516,18 @@ function resolveCreate(){
   try{sessionStorage.removeItem(createKey);uncertain.value=false}
   catch(cause){reportError(cause)}
 }
-watch([scope,annotation],()=>{clearFilteredSelection();if(scope.value==='selected'){void loadDatasets();void loadPicker()}});
+watch([scope,annotation],()=>{
+  clearTimeout(pickerTimer);
+  clearFilteredSelection();
+  if(scope.value==='selected'){void loadDatasets();void loadPicker()}
+  else pickerController?.abort();
+});
 watch([form,scope,annotation,labelCodes,imageIds,filtered,excludedIds,datasetId],()=>void preflight());
 watch([resultFilter,issueFilter],()=>{if(task.value&&detail.value?.task.id===task.value.id)void loadResult(task.value,1)});
 watch(()=>resultIdentityKey(resultRequest.value),()=>{resultPreviewId.value=''});
 watch(resultTab,value=>{if(value==='annotation'&&!audit.value)void loadAudit(1)});
 onMounted(()=>{void refresh();void deletion.recover();if(inherited){form.value=true;void preflight()}});
-onBeforeUnmount(()=>{lifetime.abort();clearTimeout(timer)});
+onBeforeUnmount(()=>{lifetime.abort();clearTimeout(timer);clearTimeout(pickerTimer)});
 </script>
 
 <template>
@@ -688,7 +710,7 @@ onBeforeUnmount(()=>{lifetime.abort();clearTimeout(timer)});
         <legend>主要范围</legend>
         <el-radio-group v-model="scope"><el-radio value="all">全部图片</el-radio><el-radio value="selected">选定图片</el-radio><el-radio value="labels">选定标签</el-radio></el-radio-group>
         <div v-if="scope==='selected'">
-          <div class="cleaning-controls"><el-select v-model="datasetId" aria-label="清洗数据集" @change="changeDataset"><el-option value="" label="全部数据集"/><el-option v-for="row in datasets" :key="row.id" :value="row.id" :label="row.name||row.id"/></el-select><el-input v-model="pickerQuery" aria-label="图片名称" placeholder="搜索图片名称" @keyup.enter="searchPicker" /><el-button @click="searchPicker">查询</el-button></div>
+          <div class="cleaning-controls"><el-select v-model="datasetId" aria-label="清洗数据集" @change="changeDataset"><el-option value="" label="全部数据集"/><el-option v-for="row in datasets" :key="row.id" :value="row.id" :label="row.name||row.id"/></el-select><el-input v-model="pickerQuery" aria-label="图片名称" placeholder="搜索图片名称" @input="schedulePickerSearch" @keyup.enter="searchPicker" /><el-button @click="searchPicker">查询</el-button></div>
           <div class="cleaning-scope-actions">
            <el-button @click="selectPage">全选当前页</el-button>
            <el-button text @click="invertPage">反选当前页</el-button>

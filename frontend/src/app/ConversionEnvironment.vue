@@ -6,6 +6,7 @@ import {detectLocalResources,readResourceCheck,saveResourceConfiguration,startRe
 import type {ResourceSavePayload} from '../api/conversion-environment';
 import type {ConversionDiscoveryCandidate} from '../api/conversion-environment-discovery';
 import {useReadScope} from '../composables/useReadScope';
+import {useVisibleRefresh} from '../composables/useVisibleRefresh';
 import type {CatalogOperation,PendingSlot,PreviewContext} from '../types/catalog';
 import type {DeployResource} from '../types/conversion-job';
 import ConversionResourceEditor from '../components/ConversionResourceEditor.vue';
@@ -87,6 +88,10 @@ const catalogContext:PreviewContext={
 
 function load(){return reads.run('resources',loadConversionResources,value=>{resources.value=value;resourcesUpdated.value=new Date().toLocaleTimeString('zh-CN',{hour12:false})})}
 onMounted(load);
+useVisibleRefresh(
+ ()=>tab.value==='resources'&&!locked.value&&!editing.value&&resources.value.some(row=>detectionCategory(row)==='checking'),
+ load,3000,
+);
 function switchTab(value:string|number){
   if(value==='catalog')catalogOpened.value=true;
   if(value==='resources')void load();

@@ -7,6 +7,7 @@ import {legacyUrl} from './navigation';
 import {trainingReaderApi,type ModelInitializationEvidence,type TrainingJobTelemetry,type TrainingTask,type TaskPage} from '../api/training-reader';
 import {deleteTrainingTaskRecord,deleteTrainingTaskRecords,fetchTrainingRecovery,readTrainingDeletionStatus,requestTrainingRecovery,runTrainingLifecycleAction,stopTrainingTask,type TrainingRecoveryTruth} from '../api/training-actions';
 import {useReadScope} from '../composables/useReadScope';
+import {useVisibleRefresh} from '../composables/useVisibleRefresh';
 import {batchActions,eligibleTrainingLifecycle,useTrainingLifecycleBatch,type BatchLifecycleAction} from '../composables/useTrainingLifecycleBatch';
 import ReadOnlyFacts from '../components/ReadOnlyFacts.vue';
 import TaskStatusTag from '../components/TaskStatusTag.vue';
@@ -321,6 +322,12 @@ const verifiedCount=computed(()=>actionJournal.value?.items.filter(item=>item.st
 const rejectedCount=computed(()=>actionJournal.value?.items.filter(item=>item.state==='rejected').length??0);
 const pendingCount=computed(()=>actionJournal.value?.items.filter(item=>item.state==='pending').length??0);
 const actionBlocked=computed(()=>actionBatchBusy.value||actionBatchPending.value||batchBusy.value||!!pendingBatch.value||!!lifecycleBusy.value||stopBusy.value);
+useVisibleRefresh(
+  ()=>!reads.busy.tasks&&!creating.value&&!param('task')&&!param('report')&&!actionBlocked.value&&
+    !managingLifecycle.value&&!batchSelected.value.length&&
+    !!page.value?.items.some(row=>!row.legacy_only&&!TERMINAL_STATUSES.includes(row.status)),
+  ()=>loadList(),8000,
+);
 function toggleLifecycleMode(){
   managingLifecycle.value=!managingLifecycle.value;
   selectedLifecycle.value.clear();
