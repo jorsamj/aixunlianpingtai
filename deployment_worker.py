@@ -1014,6 +1014,40 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
     if compare_all_requested and not (reference_available and environment.get("offline_compare_all_available") is True):
         raise ConversionError("SOPHON_COMPARE_ALL_UNAVAILABLE", "当前 SDK 不支持请求的全中间层数值诊断",
                               solution="请检查 TPU-MLIR 工具能力，常规转换使用官方最终输出数值对照。")
+    split_simulation = (
+        reference_available and not compare_all_requested and params["chip"] == "bm1688"
+        and environment.get("separate_bmodel_simulation") is True
+        and is_sophon_1302_compatible(environment.get("version"))
+    )
+    if split_simulation:
+        if not sophon_artifact_retention_verified(environment):
+            raise ConversionError(
+                "SOPHON_TPU_REFERENCE_MISSING",
+                "Sophon 预检未确认当前 SDK 会保留 TPU IR 参考输出，未开始编译。",
+                solution="核对配置的 SDK 解释器、model_deploy 入口与安装源码，并重新检测转换资源。",
+            )
+        sdk_help = stage_command("model_runner", "--help", deadline=20, stage="Sophon 模拟器能力预检")
+        if not all(re.search(rf"(?<![\w-]){option}(?![\w-])", sdk_help)
+                   for option in ("--input", "--model", "--output")):
+            raise ConversionError(
+                "SOPHON_SIMULATOR_UNAVAILABLE", "Sophon 预检未确认独立模拟器的输入、模型和输出参数。",
+                solution="核对当前 SDK 的 model_runner，并重新检测转换资源。",
+            )
+    # Lower bound for the workspace: one additional model-sized file, the
+    # deterministic inputs, and working headroom. Compiler output can vary.
+    try:
+        required_space = onnx.stat().st_size + 64 * 1024 * 1024
+        if reference_available:
+            required_space += 2 * 3 * height * width * 4
+        available_space = shutil.disk_usage(out_dir).free
+    except OSError as error:
+        raise ConversionError("SOPHON_WORKSPACE_UNAVAILABLE", "无法核验 Sophon 工作目录的可用空间。") from error
+    if available_space < required_space:
+        raise ConversionError(
+            "SOPHON_WORKSPACE_SPACE_INSUFFICIENT",
+            f"Sophon 工作目录可用空间不足（可用 {available_space} 字节，最低需要 {required_space} 字节）。",
+            solution="释放临时工作目录所在磁盘空间后重试。",
+        )
     reference_input, reference_output = None, None
     transform_args = [
         "--model_name", name, "--model_def", str(onnx),
@@ -1081,27 +1115,13 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
         # tensors is a diagnostic opt-in, not an implicit extra publishing gate.
         if compare_all_requested:
             deploy_args.append("--compare_all")
-    split_simulation = (
-        reference_available and not compare_all_requested and params["chip"] == "bm1688"
-        and environment.get("separate_bmodel_simulation") is True
-        and is_sophon_1302_compatible(environment.get("version"))
-        and bool(tools.get("model_runner")) and bool(tools.get("npz_tool"))
-    )
-    if split_simulation:
-        sdk_help = stage_command("model_runner", "--help", deadline=20, stage="Sophon 模拟器能力预检")
-        split_simulation = all(re.search(rf"(?<![\w-]){option}(?![\w-])", sdk_help)
-                               for option in ("--input", "--model", "--output"))
     tpu_output = out_dir / f"{name}_{params['chip']}_{sdk_precision.lower()}_tpu_outputs.npz"
     if split_simulation:
         tpu_output.unlink(missing_ok=True)
-        deploy_args.append("--skip_validation")
-        if sophon_artifact_retention_verified(environment):
-            # Official v1.30.2 model_deploy treats gen_test_input as keep_test_artifacts.
-            # With explicit --test_input it does not generate an input; it skips cleanup
-            # registration for TPU/BMODEL NPZ outputs. Numeric thresholds and commands
-            # for transform/lowering/compile/skip_validation are otherwise unchanged.
-            deploy_args.append("--gen_test_input")
-            append_log(log_file, "Sophon 官方源码已核对：使用原 test_input，仅保留本次 TPU/BMODEL 输出供独立复核。")
+        # The audited SDK keeps the archives with this flag; explicit input
+        # suppresses input generation, and the separate simulator checks BMODEL.
+        deploy_args.extend(["--skip_validation", "--gen_test_input"])
+        append_log(log_file, "Sophon 官方源码已核对：使用原 test_input，仅保留本次 TPU/BMODEL 输出供独立复核。")
 
     inspection_args = dict(python=py, tool=tools["model_tool"], chip=params["chip"],
                            cwd=out_dir, log_file=log_file, env=sdk_env, timeout=timeout)
