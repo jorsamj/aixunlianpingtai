@@ -116,7 +116,7 @@ const selected=computed(()=>String(route.query.algorithm||'')),versionPage=ref(1
 const versionWorkspaceBusy=ref(false);
 const lifecycleTarget=ref<LifecycleTarget|null>(null);
 const catalogOperations=ref<{id:string;name:string;mode:'deletion'|'history'}>();
-const retirement=ref<{algorithmId:string;currentVersionId?:string;versionId?:string}>();
+const retirement=ref<{algorithmId:string;algorithmName?:string;currentVersionId?:string;versionId?:string}>();
 function closeRetirement(){
  retirement.value=undefined;
  if(route.query.retirement)void router.replace({query:{...route.query,retirement:undefined}});
@@ -320,6 +320,14 @@ const layerFocus=new Map<string,HTMLElement>();
 function rememberLayerFocus(preferred?:HTMLElement){
  const layer=activeLayer.value||'library',element=preferred??document.activeElement;
  if(element instanceof HTMLElement&&element.isConnected)layerFocus.set(layer,element);
+}
+function openCatalogOperations(entry:{id:string;name:string;mode:'deletion'|'history'}){
+ rememberLayerFocus();
+ catalogOperations.value=entry;
+}
+function openRetirement(target:{algorithmId:string;algorithmName?:string;currentVersionId?:string;versionId?:string}){
+ rememberLayerFocus();
+ retirement.value=target;
 }
 watch(activeLayer,async(next,previous)=>{
  if(next===previous)return;
@@ -560,7 +568,7 @@ watch([selected,()=>route.query.version_page],()=>{
 watch([versions,selected,()=>route.query.retirement],([page,id,intent])=>{
  if(!page||page.algorithm.id!==id||canRetireVersion(page.algorithm)||typeof intent!=='string'||!intent)return;
  const current=page.algorithm.current_version_id||undefined;
- retirement.value={algorithmId:id,currentVersionId:current,versionId:intent==='status'||intent===current?undefined:intent};
+ retirement.value={algorithmId:id,algorithmName:page.algorithm.name,currentVersionId:current,versionId:intent==='status'||intent===current?undefined:intent};
 });
 watch([selected,()=>route.query.version],([algorithm,version])=>{
  reads.cancel('detail');
@@ -672,7 +680,7 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
      <el-button v-if="algorithm.trainable===true" class="workspace-action-soft" tag="router-link" :to="trainingTarget(algorithm.id)">训练</el-button>
      <AlgorithmActionsMenu :name="algorithm.name" :external="external(algorithm)" :edit-disabled="unconfirmed"
         :integration-to="integrationTarget()" @report="reportTarget=algorithm.id" @edit="edit(algorithm.id)"
-       @remove="catalogOperations={id:algorithm.id,name:algorithm.name,mode:'deletion'}"/>
+       @remove="openCatalogOperations({id:algorithm.id,name:algorithm.name,mode:'deletion'})"/>
      </div>
     </footer>
    </div>
@@ -683,31 +691,39 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
     <el-dialog :model-value="activeLayer==='algorithm'||(activeLayer==='algorithm-editor'&&editingFromDetail)" :title="selectedAlgorithm?.name||'未命名算法'" width="min(1180px,calc(100vw - 48px))" align-center append-to-body
    class="algorithm-detail-dialog" :close-on-click-modal="false" :before-close="finishCloseAlgorithm" @closed="scheduleModalLockRelease">
    <section class="algorithm-detail" aria-label="算法详情与版本">
-    <div class="algorithm-detail-heading">
-     <div v-if="selectedAlgorithm" class="algorithm-detail-summary" aria-label="算法业务概览">
-      <WorkspaceStatus :tone="algorithmTone(selectedAlgorithm)" :label="algorithmState(selectedAlgorithm)"/>
-      <span>{{ algorithmTypeLabel(selectedAlgorithm.algorithm_type||'') }} · 当前版本 {{ selectedAlgorithm.current_version?.version_name||selectedAlgorithm.current_version_id||'未提供' }} ·
-      模型版本 {{ versions?.total??selectedAlgorithm.version_count??'未提供' }} 个 · 框架 {{ versionFrameworks.join(' / ')||'未提供' }}</span>
+    <div class="algorithm-detail-hero">
+     <div v-if="selectedAlgorithm" class="algorithm-detail-identity">
+      <div class="algorithm-detail-name-row">
+       <span class="algorithm-kicker">算法身份</span>
+       <strong class="algorithm-detail-name">{{ selectedAlgorithm.name||'未命名算法' }}</strong>
+       <code class="algorithm-detail-id">{{ selectedAlgorithm.id }}</code>
+      </div>
+      <div class="algorithm-detail-summary" aria-label="算法业务概览">
+       <WorkspaceStatus :tone="algorithmTone(selectedAlgorithm)" :label="algorithmState(selectedAlgorithm)"/>
+       <span>{{ algorithmTypeLabel(selectedAlgorithm.algorithm_type||'') }} · 当前版本 {{ selectedAlgorithm.current_version?.version_name||selectedAlgorithm.current_version_id||'未提供' }} ·
+       模型版本 {{ versions?.total??selectedAlgorithm.version_count??'未提供' }} 个 · 框架 {{ versionFrameworks.join(' / ')||'未提供' }}</span>
+      </div>
      </div>
      <div v-if="selectedAlgorithm" class="algorithm-toolbar">
       <el-button v-if="selectedAlgorithm.trainable===true" type="primary" @click="router.push(trainingTarget(selected))">训练</el-button>
       <AlgorithmActionsMenu :name="selectedAlgorithm.name" :external="external(selectedAlgorithm)" :edit-disabled="unconfirmed"
         :integration-to="integrationTarget()" @report="reportTarget=selectedAlgorithm.id" @edit="edit(selectedAlgorithm.id,true)"
-       @remove="catalogOperations={id:selectedAlgorithm.id,name:selectedAlgorithm.name,mode:'deletion'}"/>
+       @remove="openCatalogOperations({id:selectedAlgorithm.id,name:selectedAlgorithm.name,mode:'deletion'})"/>
      </div>
     </div>
     <details v-if="selectedAlgorithm" class="algorithm-metadata"><summary>技术信息</summary>
      <p v-if="selectedAlgorithm.remark" class="algorithm-remark">{{ selectedAlgorithm.remark }}</p>
      <ReadOnlyFacts :fields="algorithmFacts(selectedAlgorithm)"/>
     </details>
-    <header><h3>模型版本</h3>
-     <div v-if="versions"><span>共 {{ versions.total }} 个版本</span>
-      <el-button class="workspace-action-ghost" @click="catalogOperations={id:versions.algorithm.id,name:versions.algorithm.name,mode:'history'}">版本操作历史</el-button>
-      <el-button v-if="!canRetireVersion(versions.algorithm)" class="workspace-action-ghost" @click="retirement={algorithmId:versions.algorithm.id}">外部退役诊断</el-button>
+    <header class="algorithm-versions-head"><div><span class="algorithm-section-kicker">版本记录</span><h3>模型版本</h3>
+     <p v-if="versions" class="algorithm-versions-meta">共 {{ versions.total }} 个版本 · 当前版本 {{ selectedAlgorithm?.current_version?.version_name||selectedAlgorithm?.current_version_id||'未提供' }}<template v-if="latestCreated?.id"> · 最新创建 {{ latestCreated?.version_name||latestCreated?.id }}</template></p></div>
+     <div v-if="versions" class="algorithm-versions-tools">
+      <el-button class="workspace-action-secondary" @click="openCatalogOperations({id:versions.algorithm.id,name:versions.algorithm.name,mode:'history'})">版本操作历史</el-button>
+      <el-button v-if="!canRetireVersion(versions.algorithm)" class="workspace-action-ghost" @click="openRetirement({algorithmId:versions.algorithm.id,algorithmName:versions.algorithm.name})">外部退役诊断</el-button>
      </div>
     </header>
     <el-alert v-if="reads.errors.versions" :title="reads.errors.versions" type="error" :closable="false"/>
-    <el-table :data="versions?.items||[]" row-key="id" v-loading="reads.busy.versions" empty-text="暂无版本">
+    <el-table class="algorithm-versions-table" :data="versions?.items||[]" row-key="id" v-loading="reads.busy.versions" empty-text="暂无版本" max-height="360">
      <el-table-column label="模型版本" min-width="165"><template #default="{row}"><strong>{{ row.version_name||row.id }}</strong><el-tag v-if="versions?.algorithm.current_version_id===row.id" type="info">当前版本</el-tag><el-tag v-if="latestCreated?.id===row.id" type="info" effect="plain">最新创建</el-tag><small class="version-id">{{ row.id }}</small></template></el-table-column>
      <el-table-column label="训练状态" min-width="100"><template #default="{row}"><WorkspaceStatus :tone="trainingTone(row.training_status)" :label="stateLabel(row.training_status)"/></template></el-table-column>
      <el-table-column prop="framework" label="框架" min-width="90"/>
@@ -732,7 +748,7 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
           <el-dropdown-item divided :disabled="unconfirmed||saving||cleanupBusy||reads.busy.versions||!!lifecyclePending||lifecycleStorageProblem" @click="openVersionLifecycle('version-delete',row)">删除版本</el-dropdown-item>
          </template>
          <el-dropdown-item v-else-if="versions&&!canRetireVersion(versions.algorithm)&&versions.algorithm.current_version_id!==row.id" divided
-          @click="retirement={algorithmId:selected,currentVersionId:versions.algorithm.current_version_id||undefined,versionId:row.id}">退役预检</el-dropdown-item>
+          @click="openRetirement({algorithmId:selected,algorithmName:versions.algorithm.name,currentVersionId:versions.algorithm.current_version_id||undefined,versionId:row.id})">退役预检</el-dropdown-item>
        </OverflowActionMenu>
       </div>
      </template></el-table-column>
@@ -895,11 +911,24 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
 .algorithm-title-link:hover {color:var(--ui-primary-strong);text-decoration:none;}
 .algorithm-management-link,.algorithm-back {align-self:center;color:var(--ui-text-secondary);font-size:var(--ui-font-secondary);text-decoration:underline;text-underline-offset:.18em;}
 .algorithm-management-link {margin-inline-end:var(--ui-space-2);}
-.algorithm-detail {margin-block-start:0;padding:0;}
+.algorithm-detail {margin-block-start:0;padding:0;display:grid;gap:var(--ui-space-3);}
+.algorithm-detail-hero {display:flex;align-items:flex-start;justify-content:space-between;gap:var(--ui-space-4);padding:14px 16px;border:1px solid var(--ui-border-soft);border-radius:var(--ui-radius-panel);background:var(--ui-surface);flex-wrap:wrap;}
+.algorithm-detail-identity {display:grid;gap:8px;min-width:0;flex:1 1 420px;}
+.algorithm-detail-name-row {display:flex;align-items:center;flex-wrap:wrap;gap:8px;min-width:0;}
+.algorithm-kicker,.algorithm-section-kicker {color:var(--ui-primary-strong);font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;}
+.algorithm-detail-name {min-width:0;color:var(--ui-text);font-size:17px;font-weight:var(--ui-weight-heading);line-height:1.35;overflow-wrap:anywhere;}
+.algorithm-detail-id {color:var(--ui-text-secondary);font-family:var(--ui-font-code);font-size:11px;overflow-wrap:anywhere;}
 .algorithm-detail-heading {display:flex;align-items:center;justify-content:space-between;gap:var(--ui-space-3);margin-block:0 var(--ui-space-3);flex-wrap:wrap;}
 .algorithm-detail-summary {display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;margin:0;min-width:0;color:var(--ui-text-secondary);font-size:13px;line-height:1.5;overflow-wrap:anywhere;}
 .algorithm-detail .algorithm-toolbar {flex-shrink:1;}
-.algorithm-detail .algorithm-metadata {margin-block:var(--ui-space-4);}
+.algorithm-detail .algorithm-metadata {margin-block:0;}
+.algorithm-versions-head {display:flex;align-items:flex-end;justify-content:space-between;gap:12px;border-top:1px solid var(--ui-border-soft);padding-top:14px;flex-wrap:wrap;}
+.algorithm-versions-head>div:first-child {display:grid;gap:2px;min-width:0;}
+.algorithm-versions-head h3 {margin:0;color:var(--ui-text);font-size:var(--ui-font-card);font-weight:var(--ui-weight-card);}
+.algorithm-versions-meta {margin:0;color:var(--ui-text-secondary);font-size:var(--ui-font-small);line-height:1.45;overflow-wrap:anywhere;}
+.algorithm-versions-tools {display:flex;align-items:center;flex-wrap:wrap;gap:8px;}
+.algorithm-versions-tools .el-button {margin:0;}
+.algorithm-versions-table {border:1px solid var(--ui-border-soft);border-radius:var(--ui-radius-control);overflow:hidden;}
 .algorithm-identity-meta{display:flex;flex-wrap:wrap;gap:2px 7px;color:var(--ui-text-meta);font-size:var(--ui-font-small);}
 .algorithm-identity-meta span+span::before{display:inline-block;content:"";inline-size:3px;block-size:3px;border-radius:50%;background:currentColor;margin-inline-end:7px;vertical-align:middle;}
 .algorithm-meta, .algorithm-blocked { margin:6px 0 0;font-size:var(--ui-font-secondary);color:var(--ui-text-secondary); }
@@ -915,7 +944,7 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
   color:var(--ui-text-meta);font-size:var(--ui-font-small);font-weight:400;
 }
 .algorithm-version-actions > a { color: var(--ui-primary-strong); font-weight: 550; }
-.algorithm-detail > header { color: var(--workspace-ink); display:flex;align-items:center;justify-content:space-between;gap:12px;margin:14px 0 8px;border-top:1px solid var(--ui-border-soft);padding-top:14px;flex-wrap:wrap; }
+.algorithm-detail > header { color: var(--workspace-ink); margin:0; }
 .algorithm-detail > header h3 { margin:0;font-size:var(--ui-font-card);font-weight:var(--ui-weight-card); }
 .algorithm-detail :deep(.el-table) { border: 1px solid var(--workspace-line); border-radius: var(--ui-radius-control); }
 
