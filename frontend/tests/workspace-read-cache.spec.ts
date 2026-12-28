@@ -74,7 +74,7 @@ test('returning to the algorithm library paints stored results while the refresh
     if(pathname===library){
       if(++reads>1)await refreshGate;
       expect(searchParams.get('query')).toBe('巡检');
-      return route.fulfill({json:{project_id:'p',items:[{id:'a',name:reads>1?'更新后的巡检':'原巡检',trainable:true,version_count:0}],
+      return route.fulfill({json:{ok:true,project_id:'p',items:[{id:'a',name:reads>1?'更新后的巡检':'原巡检',trainable:true,version_count:0}],
         total:1,page:1,page_size:12}});
     }
     if(pathname==='/api/v62/projects/p/tasks')return route.fulfill({json:{ok:true,project_id:'p',items:[],next_cursor:null,filter_options:{}}});
