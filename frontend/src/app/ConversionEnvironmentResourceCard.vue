@@ -177,17 +177,17 @@ const capability = computed<CapabilityAssessment>(() => {
 </template>
 
 <style scoped>
-.environment-resource{min-width:0;padding:14px 16px;border:1px solid var(--el-border-color);border-radius:8px;overflow-wrap:anywhere}
+.environment-resource{min-width:0;padding:12px 14px;border:1px solid var(--el-border-color);border-radius:8px;overflow-wrap:anywhere}
 .environment-resource header{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
-.environment-resource h2{font-size:1rem;margin:0}.environment-resource p{margin:8px 0}
-.environment-resource dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 12px;margin:12px 0}
+.environment-resource h2{font-size:1rem;margin:0}.environment-resource p{margin:5px 0}
+.environment-resource dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:5px 12px;margin:8px 0}
 .environment-resource dd{margin:0}.environment-resource dt{color:var(--el-text-color-secondary)}
 .environment-resource .environment-overview{grid-template-columns:repeat(auto-fit,minmax(min(100%,130px),1fr));gap:6px 14px;font-size:13px}
 .environment-overview>div{min-width:0}
 .environment-overview dd{margin-top:2px}
 .environment-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px}.environment-actions :deep(.el-button + .el-button){margin-left:0}
 .environment-check-error{margin:8px 0 0;color:var(--el-color-danger);font-size:12px;line-height:1.6;overflow-wrap:anywhere}
-.environment-capability{margin:8px 0;padding:8px 10px;border:1px solid var(--el-border-color-lighter);border-radius:6px;background:var(--el-fill-color-light)}
+.environment-capability{margin:6px 0;padding:7px 10px;border:1px solid var(--el-border-color-lighter);border-radius:6px;background:var(--el-fill-color-light)}
 .environment-capability p{margin:0 0 4px;line-height:1.5;overflow-wrap:anywhere}
 .environment-capability p:last-child{margin-bottom:0}
 .environment-capability-headline{font-weight:600}

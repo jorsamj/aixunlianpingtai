@@ -70,7 +70,7 @@ test('public pool paging trusts the server and a slow read never wins', async ({
  await page.getByRole('textbox',{name:'搜索素材'}).fill('fail');
  await page.getByRole('button',{name:'查询',exact:true}).click();
  await expect(page.getByText('公共池读取失败')).toBeVisible();
- await expect(page.getByText('以下仍是上一次成功读取的结果，不代表当前筛选条件。')).toBeVisible();
+ await expect(page.locator('.stale-note')).toHaveText('显示上次读取的素材，请重新查询。');
  await expect(gallery.getByText('page-one.jpg',{exact:true})).toBeVisible();
  await expect(page.getByText('第 1 页 · 共 60 张')).toBeVisible();
 });
@@ -415,7 +415,7 @@ test('project pool restores an unknown write by scoped receipt', async ({page}) 
  await expect(recover).toBeVisible();
  expect(writes).toBe(2);
  await recover.click();
- await expect(page.getByRole('status')).toHaveText('操作已核实');
+ await expect(page.getByRole('status').filter({hasText:'操作已核实'})).toHaveText('操作已核实');
  await expect(page.getByText('操作已生效，图库暂时无法刷新',{exact:true})).toBeVisible();
  await expect(recover).toHaveCount(0);
  await page.getByText('reflection.jpg',{exact:true}).click();

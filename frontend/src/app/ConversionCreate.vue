@@ -553,6 +553,7 @@ watch(formSignature,scheduleResolve);
        <div><strong>{{ sourceErrorTitle }}</strong><p>{{ sourceError }}</p></div>
        <el-button :loading="reads.busy.sources" @click="retrySources">重新读取</el-button>
       </div>
+      <p v-else-if="sourceLoaded&&!sourceError&&!requestedSource&&!sourceSearch&&!sourceOptions.length" class="conversion-source-empty" role="status">当前项目没有可转换的源模型。</p>
       <label v-if="sourceLoaded&&(sourceOptions.length||browseSources)" class="source-field">
        <span class="sr-only">源模型</span>
        <el-select :model-value="sourceId" filterable :remote="browseSources" :remote-method="browseSources?searchSources:undefined"
@@ -738,6 +739,7 @@ watch(formSignature,scheduleResolve);
 .conversion-source-read-error :deep(.el-button) { flex:none; }
 .conversion-source-loading { display:grid; gap:6px; min-width:0; }
 .conversion-source-loading>span { color:var(--workspace-muted); font-size:12px; }
+.conversion-source-empty { margin:0; color:var(--workspace-muted); font-size:13px; }
 .conversion-review { padding:16px; background:var(--workspace-page,#f7f8fa); border:1px solid var(--workspace-line); border-radius:12px; min-width:0; }
 .conversion-source { display:grid; gap:4px; padding-bottom:12px; border-bottom:1px solid var(--workspace-line); overflow-wrap:anywhere; }
 .conversion-source small,.conversion-source span { color:var(--workspace-muted); font-size:12px; }

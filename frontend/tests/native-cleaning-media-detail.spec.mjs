@@ -12,7 +12,7 @@ async function assets(page){
  });
 }
 
-test('cleaning filename opens navigable zoomable image details and restores review selection on close',async({page},testInfo)=>{
+test('cleaning preview opens navigable zoomable image details and restores review selection on close',async({page},testInfo)=>{
  await assets(page);
  await page.route('**/api/**',async route=>{
   const url=new URL(route.request().url()),path=url.pathname;
@@ -27,11 +27,13 @@ test('cleaning filename opens navigable zoomable image details and restores revi
   return route.fulfill({status:404,json:{detail:'unexpected '+path}});
  });
  await page.goto(`/app/#/projects/${project}/ai/cleaning?task_id=clean-task`);
- const filename=page.getByRole('button',{name:'clean-1.svg',exact:true});
- await expect(filename).toBeVisible();
+ await expect(page.getByRole('link',{name:'clean-1.svg',exact:true})).toHaveAttribute('href',
+  `/api/v61/projects/${project}/materials/c1/content?expected_sha256=${'a'.repeat(64)}`);
+ const openPreview=page.getByRole('button',{name:'预览 clean-1.svg',exact:true});
+ await expect(openPreview).toBeVisible();
  const selected=page.getByRole('checkbox',{name:'选择 clean-2.svg'});
  await page.locator('.el-table__row').filter({hasText:'clean-2.svg'}).locator('.el-checkbox').click();
- await filename.click();
+ await openPreview.click();
  const preview=page.getByRole('dialog',{name:'clean-1.svg'});
  await page.setViewportSize({width:1440,height:900});
  await page.screenshot({path:testInfo.outputPath('cleaning-image-detail-1440x900.png'),animations:'disabled'});

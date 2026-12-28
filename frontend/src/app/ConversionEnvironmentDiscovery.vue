@@ -272,7 +272,7 @@ defineExpose({invalidate: invalidateDiscovery, isCandidateActive: discoveryCandi
    </section>
    <el-empty v-if="!discovery.items.length" :description="discoveryEmptyText"/>
    <el-button v-if="discoveryFresh&&!discovery.items.length&&discoveryHasFilters&&discovery.total>0&&discovery.matched===0" @click="resetDiscoveryFilters">清除筛选</el-button>
-   <ul v-else class="environment-discovery-list">
+   <ul v-if="discovery.items.length" class="environment-discovery-list">
     <li v-for="item in discovery.items" :key="item.candidate_id" :data-candidate-id="item.candidate_id">
      <strong>{{ item.display_name }}</strong> · {{ modes[item.mode]||item.mode }} · <span :title="item.kind">{{ discoveryToolLabel(item.kind) }}</span>
      <span>｜{{ discoveryStateLabel(item.state) }}｜SDK {{ item.sdk_version||'未上报' }}</span>

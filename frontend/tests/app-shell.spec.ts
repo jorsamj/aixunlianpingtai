@@ -274,7 +274,8 @@ test('algorithm trainable toggle preserves unsubmitted query, industry and sourc
  await trainingSelect.click();
  await page.getByRole('option',{name:'训练中',exact:true}).click();
  await expect(toggle).toHaveAttribute('aria-pressed','false');
- await expect(page.locator('.algorithm-filter-meta')).toContainText('训练状态 · 可训练');
+ await expect.poll(()=>algorithmRequests.at(-1)?.searchParams.get('training_state')).toBe('training');
+ await expect(page.locator('.algorithm-filter-meta')).toContainText('训练状态 · 训练中');
  await toggle.click();
  await expect.poll(()=>algorithmRequests.at(-1)?.searchParams.get('training_state')).toBe('trainable');
  await expect(toggle).toHaveAttribute('aria-pressed','true');
