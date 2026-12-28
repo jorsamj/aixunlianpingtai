@@ -235,9 +235,16 @@ function load(clamp=false,refreshCounts=false,verifyDeleteSurvivors=false){
   const filter={...applied,labels:[...(applied.labels||[])]},requestedPage=number.value;
   const snapshot:ReadSnapshot={projectId:props.context.projectId,group:'materials',
     identity:key,ttlMs:30_000};
-  if(!page.value&&!previousSelection.length&&!filteredAll.value){
+  if(!page.value&&!filteredAll.value){
     const cached=readCachedSnapshot<MaterialPage>(snapshot);
-    if(cached?.page===requestedPage)page.value=cached;
+    if(cached?.page===requestedPage){
+      page.value=cached;
+      if(scrollToRestore){
+        const top=scrollToRestore;
+        scrollToRestore=0;
+        void nextTick(()=>window.requestAnimationFrame(()=>window.scrollTo({top,behavior:'instant'})));
+      }
+    }
   }
   return reads.run('materials',async signal=>{
     const value=await refreshReadSnapshot(snapshot,requestSignal=>read(filter,requestedPage,requestSignal),signal);

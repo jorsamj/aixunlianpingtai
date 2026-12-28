@@ -147,6 +147,16 @@ const publicSamplesHref=computed(()=>route.name==='public-negative-pool'?route.f
   back:route.fullPath,...(returnToHref.value?{returnTo:returnToHref.value}:{}),
  },
 });
+function openPublicSamples(event:MouseEvent, navigate:(event?:MouseEvent)=>void){
+ if(route.name==='materials'){
+  event.preventDefault();
+  const query:Record<string,string>={back:route.fullPath,return_scroll:String(Math.max(0,Math.round(window.scrollY)))};
+  if(returnToHref.value)query.returnTo=returnToHref.value;
+  void router.push({name:'public-negative-pool',params:{projectId:projectId.value},query});
+  return;
+ }
+ navigate(event);
+}
 function algorithmsParent(){
  const query=stringQuery(route.query,['algorithm','version','algorithm_name','version_name']);
  const algorithm=query.algorithm||String(route.params.algorithmId||route.query.algorithm||'');
@@ -346,7 +356,7 @@ onBeforeUnmount(()=>{
      <a :href="href" :aria-current="negativeSamples?undefined:'page'" @click="navigate">正样本</a>
     </router-link>
     <router-link :to="publicSamplesHref" custom v-slot="{href,navigate}">
-     <a :href="href" :aria-current="negativeSamples?'page':undefined" @click="navigate">负样本</a>
+     <a :href="href" :aria-current="negativeSamples?'page':undefined" @click="openPublicSamples($event,navigate)">负样本</a>
     </router-link>
    </nav>
    <section v-if="route.name==='legacy'" class="legacy-page"><router-link v-if="nativePreviews[String(route.params.page)]" :to="{name:nativePreviews[String(route.params.page)],params:{projectId}}">{{ route.params.page==='服务节点'?'服务节点总览':title+'概览' }}</router-link><router-link v-if="route.params.page==='训练任务'" :to="{name:'training-create',params:{projectId}}">创建训练任务</router-link><router-link v-if="route.params.page==='自动标注及清洗'" :to="{name:'ai-tasks',params:{projectId}}">AI 标注任务</router-link><router-link v-if="route.params.page==='平台对接'" :to="{name:'platform-integration',params:{projectId}}">平台对接配置</router-link><p v-if="route.params.page==='平台对接'">打开平台对接工作台可管理总开关、立即同步、测试连接和查看联调诊断。</p><el-button tag="a" :href="legacyUrl(projectId,String(route.params.page))" type="primary">打开{{ title }}工作台</el-button><router-link :to="target('算法列表')">返回算法库</router-link></section>

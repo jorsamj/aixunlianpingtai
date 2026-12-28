@@ -416,7 +416,7 @@ async function locationFor(action:string){
         :'无法核对或保存本次转入范围：'+browseError(cause)+'；当前选择已保留。';
       return;
     }
-    await router.push({name:'public-negative-pool',params:{projectId},query:{pool_transfer:transferId,back:materialBack.value,...(returnToHref.value?{returnTo:returnToHref.value}:{})}});
+    await router.push({name:'public-negative-pool',params:{projectId},query:{pool_transfer:transferId,back:materialBack.value,return_scroll:String(window.scrollY),...(returnToHref.value?{returnTo:returnToHref.value}:{})}});
     return;
   }
   if(action==='material-manage'){openGovernance('usage');return}
@@ -485,7 +485,7 @@ function onCard(action:'annotate'|'review'|'ai'|'quality'|'negative',id:string){
   if(action==='annotate'||action==='review'){openAnnotation(id,action==='review');return}
   if(action==='ai'){pushAiForImage(id);return}
   if(action==='quality'){void pushCleaning({scope:'SELECTED',image_ids:[id]},1);return}
-  if(action==='negative'){void router.push({name:'public-negative-pool',params:{projectId},query:{material_id:id,back:materialBack.value,...(returnToHref.value?{returnTo:returnToHref.value}:{})}})}
+  if(action==='negative'){void router.push({name:'public-negative-pool',params:{projectId},query:{material_id:id,back:materialBack.value,return_scroll:String(window.scrollY),...(returnToHref.value?{returnTo:returnToHref.value}:{})}})}
 }
 function onBulk(action:BulkAction){
   if(action==='annotate'){
@@ -502,7 +502,7 @@ function moreAction(command:string){
   if(command==='refresh'){void library.value?.refresh();return}
   if(command==='upload-tasks'){void router.push({name:'upload-tasks',params:{projectId},query:{...routeQuery(current),back:materialBack.value}});return}
   if(command==='datasets'){openDatasets();return}
-  if(command==='public-negative'){void router.push({name:'public-negative-pool',params:{projectId},query:{back:materialBack.value,...(returnToHref.value?{returnTo:returnToHref.value}:{})}});return}
+  if(command==='public-negative'){void router.push({name:'public-negative-pool',params:{projectId},query:{back:materialBack.value,return_scroll:String(window.scrollY),...(returnToHref.value?{returnTo:returnToHref.value}:{})}});return}
   if(command==='labels'){void locationFor('material-labels');return}
   if(command==='governance'){openGovernance('usage');return}
   if(command==='quality'){void locationFor('material-clean');return}
