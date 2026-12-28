@@ -39,6 +39,9 @@ const controller=new AbortController();
 const alive=()=>!controller.signal.aborted;
 const actorKey=computed(()=>String(workspace.actorKey||workspace.username||''));
 const unresolved=computed(()=>isUploadSessionUnresolved(session.value));
+// The active transfer owns its UPLOADING identity; only an interrupted or
+// unknown session blocks and replaces the upload host.
+const uploadBlocked=computed(()=>unresolved.value&&!uploading.value);
 const recoverable=computed(()=>!!session.value?.requestIds.length&&unresolved.value);
 const storageSourceId=ref('default_local'),storageSourceName=ref('平台本地存储');
 const requestedSource=props.targetSource||(typeof route.query.target_storage_source_id==='string'?route.query.target_storage_source_id:'');
@@ -525,12 +528,12 @@ onBeforeRouteLeave(()=>!uploading.value||(notice.value='上传正在进行中，
   <div v-if="!embedded" class="upload-head"><p>保存位置：<strong>{{storageSourceName}}</strong></p></div>
  <el-alert v-if="error" :title="error" type="error" :closable="false"/>
  <el-alert v-if="notice" :title="notice" type="info" :closable="false"/>
- <section class="upload-shell"><p v-if="!unresolved&&!uppyReady&&!fallback" class="upload-loading" role="status">正在加载图片上传界面…</p><div v-if="!unresolved" ref="host" class="uppy-host" :data-uppy-ready="uppyReady?'true':'false'" :aria-busy="!uppyReady" aria-label="Uppy 图片上传"></div><div v-else class="blocked"><b>原上传请求尚未核验</b><p>新上传已暂停。核验原请求后可继续处理已入库素材。</p><el-button v-if="recoverable" :loading="busy" @click="recoverSession">核验原上传请求</el-button></div>
-  <div v-if="fallback&&!unresolved" class="fallback"><label>选择图片<input type="file" accept="image/*" multiple :disabled="busy" @change="fallbackUpload"></label><small>降级入口仍使用原 request_id 上传合同。</small></div>
+ <section class="upload-shell"><p v-if="!uploadBlocked&&!uppyReady&&!fallback" class="upload-loading" role="status">正在加载图片上传界面…</p><div v-if="!uploadBlocked" ref="host" class="uppy-host" :data-uppy-ready="uppyReady?'true':'false'" :aria-busy="!uppyReady" aria-label="Uppy 图片上传"></div><div v-else class="blocked"><b>原上传请求尚未核验</b><p>新上传已暂停。核验原请求后可继续处理已入库素材。</p><el-button v-if="recoverable" :loading="busy" @click="recoverSession">核验原上传请求</el-button></div>
+  <div v-if="fallback&&!uploadBlocked" class="fallback"><label>选择图片<input type="file" accept="image/*" multiple :disabled="busy" @change="fallbackUpload"></label><small>降级入口仍使用原 request_id 上传合同。</small></div>
   <div v-if="summary.total>0||uploading" class="upload-progress" aria-live="polite"><div class="progress-line"><span>{{ stage }}</span><b>{{ pct }}%</b></div><el-progress :percentage="pct" :stroke-width="8" :show-text="false"/><p>服务器已确认 {{ summary.confirmed }} / {{ summary.total }} 张 · 成功 {{ summary.uploaded }} · 失败 {{ summary.failed }}<template v-if="summary.chunks"> · 第 {{ summary.chunk }}/{{ summary.chunks }} 批</template></p><p v-if="summary.totalBytes">当前批网络传输 {{ Math.round(summary.ratio*100) }}% · {{ Math.round(summary.loaded/1024) }} / {{ Math.round(summary.totalBytes/1024) }} KB</p></div>
  </section>
  <section v-if="failedFiles.length" class="failed"><h3>失败文件（{{ failedFiles.length }}）</h3><ul><li v-for="row in failedFiles" :key="row.name+row.reason"><b>{{ row.name }}</b>：{{ row.reason }}</li></ul><small>仅展示前 50 条；重试只能基于服务器已确认的失败范围。</small><el-button size="small" @click="retryFailed">重试失败文件</el-button></section>
-  <section v-if="uploadedIds.length||batchIds.length" class="after-upload"><el-button v-if="uploadedIds.length" type="primary" @click="viewUploaded">查看已上传素材（{{ uploadedIds.length }} 张）</el-button><el-button v-if="batchIds.length" @click="continueConfirmation">继续处理上传确认</el-button><el-button v-if="batchIds.length" @click="openBatchFilter">按批次筛选</el-button><el-button v-if="batchIds.length" tag="a" :href="aiBatchHref">本批次 AI 预标注</el-button><el-button v-if="!uploading&&!unresolved&&batchIds.length" :disabled="busy" @click="fresh">再选一批</el-button></section>
+  <section v-if="uploadedIds.length||batchIds.length" class="after-upload"><el-button v-if="uploadedIds.length" type="primary" @click="viewUploaded">查看已上传素材（{{ uploadedIds.length }} 张）</el-button><el-button v-if="batchIds.length" @click="continueConfirmation">继续处理上传确认</el-button><el-button v-if="batchIds.length" @click="openBatchFilter">按批次筛选</el-button><el-button v-if="batchIds.length" tag="a" :href="aiBatchHref">本批次 AI 预标注</el-button><el-button v-if="!uploading&&!uploadBlocked&&batchIds.length" :disabled="busy" @click="fresh">再选一批</el-button></section>
  <section ref="confirmationHost" class="confirmation-host" aria-label="上传后处理"></section>
  <el-dialog :model-value="!!preview" :title="preview?.name||'素材预览'" width="min(960px,94vw)" @close="preview=null"><img v-if="preview" :src="preview.url" :alt="preview.name" class="preview-image"></el-dialog>
 </section></template>

@@ -92,6 +92,8 @@ image.save(sys.stdout.buffer, "JPEG")
     await chooseAndUpload(page, files(5).map(file=>({...file,buffer:sample})));
     await expect(page.getByText(/服务器已确认 5 \/ 5 张/)).toBeVisible({timeout: 90000});
     await expect(page.locator('.upload-confirmation')).toContainText('成功入库', {timeout: 30000});
+    await expect(page.locator('.uppy-Dashboard')).toBeVisible();
+    await expect(page.getByText(/原上传请求尚未核验/)).toHaveCount(0);
     const stored = await session(page);
     expect(stored.status).toBe('SUCCEEDED');
     expect(stored.requestIds).toHaveLength(1);
