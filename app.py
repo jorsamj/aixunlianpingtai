@@ -6296,22 +6296,28 @@ def training_options(project_id: Optional[str] = None, algorithm_id: Optional[st
     return _runtime_catalog_service().training_options(project_id=project_id, algorithm_id=algorithm_id)
 
 TRAINING_PRESET_ADMINS_ENV = 'MC_TRAINING_PRESET_ADMINS'
+BUSINESS_ADMIN_POLICY_ENV = 'MC_BUSINESS_ADMIN_POLICY'
+
+
+def _can_edit_training_policy(actor_id: str) -> bool:
+    if _auth_test_bypass_enabled():
+        return True
+    if not actor_id:
+        return False
+    mode = os.environ.get(BUSINESS_ADMIN_POLICY_ENV, 'authenticated').strip().lower()
+    if mode == 'authenticated':
+        return True
+    if mode == 'allowlist':
+        return actor_id in {value.strip() for value in os.environ.get(TRAINING_PRESET_ADMINS_ENV, '').split(',')}
+    return False
 
 
 def _training_preset_actor(request: Request, *, require_admin: bool) -> str:
-    """Platform-administrator gate for the editable training policy.
-
-    The deployment has no role table (same reason as the migration operators), so
-    authorization is an explicit username allowlist. An empty allowlist refuses
-    every real account; the isolated test harness keeps its server-controlled
-    bypass. Reads expose ``can_edit`` so the page never offers a write it cannot do.
-    """
+    """Obtain the verified business actor and enforce the same policy as GET."""
     claims = getattr(request.state, 'changlian_user', None)
     if claims is None:
         claims = _verify_browser_session(request.cookies.get(SESSION_COOKIE_NAME, ''))
     actor_id = str((claims or {}).get('username') or '').strip()
-    allowed = {value.strip() for value in os.environ.get(TRAINING_PRESET_ADMINS_ENV, '').split(',')
-               if value.strip()}
     if not actor_id:
         if require_admin:
             if _auth_test_bypass_enabled():
@@ -6319,11 +6325,11 @@ def _training_preset_actor(request: Request, *, require_admin: bool) -> str:
             raise HTTPException(401, detail={'code': 'AUTH_REQUIRED',
                                              'message': '请先登录平台后维护训练策略'})
         return ''
-    if require_admin and actor_id not in allowed and not _auth_test_bypass_enabled():
+    if require_admin and not _can_edit_training_policy(actor_id):
         raise HTTPException(403, detail={
             'code': 'TRAINING_PRESET_ADMIN_REQUIRED',
             'message': '当前账号没有训练策略配置权限',
-            'solution': f'请由平台管理员维护，或将其加入 {TRAINING_PRESET_ADMINS_ENV}。',
+            'solution': f'请由部署负责人核对 {BUSINESS_ADMIN_POLICY_ENV} 和 {TRAINING_PRESET_ADMINS_ENV}。',
         })
     return actor_id
 
@@ -6331,9 +6337,7 @@ def _training_preset_actor(request: Request, *, require_admin: bool) -> str:
 @app.get('/api/training-presets')
 def read_training_presets(request: Request):
     actor = _training_preset_actor(request, require_admin=False)
-    allowed = {value.strip() for value in os.environ.get(TRAINING_PRESET_ADMINS_ENV, '').split(',')
-               if value.strip()}
-    can_edit = _auth_test_bypass_enabled() or (bool(actor) and actor in allowed)
+    can_edit = _can_edit_training_policy(actor)
     return {'ok': True, 'config': training_preset_effective(DATA_DIR),
             'defaults': training_preset_defaults(), 'can_edit': can_edit,
             'actor': actor}

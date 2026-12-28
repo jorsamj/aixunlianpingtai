@@ -10,8 +10,8 @@
         <span v-if="config?.updated_by">操作者 {{ config.updated_by }}</span>
         <el-tag v-if="!permissionKnown&&busy" type="info">正在核验配置权限</el-tag>
         <el-tag v-else-if="!permissionKnown" type="warning">配置权限待核验</el-tag>
-        <el-tag v-else-if="!canEdit" type="info">当前账号可查看全局策略，个人训练参数在创建任务中配置</el-tag>
-        <el-tag v-else type="success">管理员：可维护全局策略</el-tag>
+        <el-tag v-else-if="!canEdit" type="info">只读</el-tag>
+        <el-tag v-else type="success">可编辑</el-tag>
       </div>
     </header>
 
