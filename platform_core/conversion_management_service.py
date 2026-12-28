@@ -484,18 +484,30 @@ class ConversionManagementService:
         from .model_provenance import is_external_version
         return is_external_version(version)
 
-    def _publication_facts(self, project_id: str, algorithm_id: str, version: Mapping[str, Any]) -> Dict[str, str]:
-        """Publication state comes from the formal publication repository, not external_version_id."""
-        external_id = str(version.get("external_version_id") or "").strip()
+    def _project_publication_statuses(self, project_id: str):
         try:
             from .external_algorithm_publish import ExternalPublicationRepository
             repository = ExternalPublicationRepository(Path(self.dependencies.DATA_DIR()), read_only=True)
-            publication = repository.publication(
-                str(project_id), str(algorithm_id), str(version.get("id") or ""),
-            )
+            return repository.publication_statuses(project_id)
         except Exception:
+            return None
+
+    def _selected_publication_status(self, project_id: str, algorithm_id: str, version_id: str):
+        try:
+            from .external_algorithm_publish import ExternalPublicationRepository
+            repository = ExternalPublicationRepository(Path(self.dependencies.DATA_DIR()), read_only=True)
+            publication = repository.publication(project_id, algorithm_id, version_id)
+        except Exception:
+            return None
+        return {(algorithm_id, version_id): publication.get("status") or "PENDING"} if publication else {}
+
+    @staticmethod
+    def _publication_facts(publications, algorithm_id: str, version: Mapping[str, Any]) -> Dict[str, str]:
+        """Publication state comes from the formal publication repository."""
+        if publications is None:
             return {"publication_status": "状态待核验", "publication_status_code": "UNKNOWN"}
-        if not publication:
+        status = publications.get((algorithm_id, str(version.get("id") or "")))
+        if not status:
             from .model_provenance import is_external_version
             if is_external_version(version):
                 # A genuine 新畅联 import owns its remote identity already; it was
@@ -504,7 +516,7 @@ class ConversionManagementService:
             # Local training with a readable publication store and no record is
             # simply not published yet (never "状态待核验").
             return {"publication_status": "未发布", "publication_status_code": "NOT_PUBLISHED"}
-        status = str(publication.get("status") or "PENDING").upper()
+        status = str(status).upper()
         labels = {
             "PUBLISHED": "已发布", "PENDING": "发布中", "PUBLISHING": "发布中",
             "PARTIAL": "部分发布", "FAILED": "发布失败", "UNKNOWN": "状态待核验",
@@ -868,10 +880,10 @@ class ConversionManagementService:
     def _source_size_mb(size_bytes: int) -> float:
         return round(int(size_bytes) / (1024 * 1024), 2)
 
-    def _deploy_source_catalog(self, project_id: str) -> Dict[str, Any]:
+    def _project_model_source_rows(self, models):
         items: List[Dict[str, Any]] = []
         blocked: List[Dict[str, Any]] = []
-        for m in self.dependencies.list_models_internal(project_id):
+        for m in models:
             ext = "." + str(m.get("type") or "").strip().lower().lstrip(".")
             if ext not in self._CONVERSION_SOURCE_SUFFIXES:
                 continue
@@ -891,94 +903,138 @@ class ConversionManagementService:
                 "size_mb": self._source_size_mb(resolved["size_bytes"]),
                 "label": m.get("name"),
             })
-        for a in self.dependencies.list_algorithms_internal(project_id):
-            current_version_id = str(a.get("current_version_id") or "")
-            versions = list(a.get("versions", []) or [])
-            versions.sort(key=lambda version: 0 if str(version.get("id") or "") == current_version_id else 1)
-            for v in versions:
-                resolved = self._resolve_version_source(v, verify_sha=False)
-                is_current = str(v.get("id") or "") == current_version_id
-                identity = f"version::{a.get('id')}::{v.get('id')}"
-                from .model_provenance import source_label, source_origin
-                model_source = source_origin(v)
-                source_facts = {
-                    "model_source": model_source,
-                    "model_source_label": source_label(v),
-                    "artifact_status": "已验证" if v.get("artifact_verified") is True else "待核验",
-                    **self._publication_facts(project_id, str(a.get("id") or ""), v),
-                }
-                if resolved["blocked_code"]:
-                    blocked.append({
-                        "id": identity, "kind": "algorithm_version",
-                        "name": v.get("model_name") or v.get("version_name"),
-                        "algorithm_id": a.get("id"), "algorithm_name": a.get("name"),
-                        "version_id": v.get("id"), "version_name": v.get("version_name"),
-                        "is_current_version": is_current,
-                        "source_origin": (
-                            "changlian_pretrained" if resolved.get("external") else "local_training"
-                        ),
-                        "qualification_status": "blocked",
-                        **source_facts,
-                        "label": f"{a.get('name')} / {v.get('version_name')}",
-                        **resolved,
-                    })
-                    continue
-                p = resolved["path"]
-                is_external = bool(resolved["external"])
-                historical_pt = is_external and resolved["suffix"] == ".pt"
-                current_suffix = "（当前）" if is_current else ""
-                items.append({
-                    "id": identity, "kind": "algorithm_version",
-                    "name": v.get("model_name") or p.name,
-                    "path": str(p), "type": resolved["suffix"].lstrip("."),
-                    "framework": (v.get("report", {}) or {}).get("framework")
-                    or v.get("pretrained_framework")
-                    or ("ultralytics" if resolved["suffix"] == ".pt" else ""),
-                    "job_id": v.get("job_id", ""), "config_path": "",
-                    "size_mb": self._source_size_mb(resolved["size_bytes"]),
-                    "algorithm_id": a.get("id"), "algorithm_name": a.get("name"),
-                    "version_id": v.get("id"), "version_name": v.get("version_name"),
-                    "is_current_version": is_current,
-                    "source_origin": "changlian_pretrained" if is_external else "local_training",
-                    "qualification_status": "ready",
-                    **source_facts,
-                    "label": (
-                        f"{a.get('name')} / {v.get('version_name')}{current_suffix} / "
-                        f"{p.name}{' · 新畅联历史PT' if historical_pt else ''}"
-                    ),
-                })
         return {"items": items, "blocked": blocked}
+
+    def _version_source_row(self, a, v, publications):
+        resolved = self._resolve_version_source(v, verify_sha=False)
+        is_current = str(v.get("id") or "") == str(a.get("current_version_id") or "")
+        identity = f"version::{a.get('id')}::{v.get('id')}"
+        from .model_provenance import source_label, source_origin
+        model_source = source_origin(v)
+        source_facts = {
+            "model_source": model_source,
+            "model_source_label": source_label(v),
+            "artifact_status": "已验证" if v.get("artifact_verified") is True else "待核验",
+            **self._publication_facts(publications, str(a.get("id") or ""), v),
+        }
+        if resolved["blocked_code"]:
+            return {
+                "id": identity, "kind": "algorithm_version",
+                "name": v.get("model_name") or v.get("version_name"),
+                "algorithm_id": a.get("id"), "algorithm_name": a.get("name"),
+                "version_id": v.get("id"), "version_name": v.get("version_name"),
+                "is_current_version": is_current,
+                "source_origin": (
+                    "changlian_pretrained" if resolved.get("external") else "local_training"
+                ),
+                "qualification_status": "blocked",
+                **source_facts,
+                "label": f"{a.get('name')} / {v.get('version_name')}",
+                **resolved,
+            }
+        p = resolved["path"]
+        is_external = bool(resolved["external"])
+        historical_pt = is_external and resolved["suffix"] == ".pt"
+        current_suffix = "（当前）" if is_current else ""
+        return {
+            "id": identity, "kind": "algorithm_version",
+            "name": v.get("model_name") or p.name,
+            "path": str(p), "type": resolved["suffix"].lstrip("."),
+            "framework": (v.get("report", {}) or {}).get("framework")
+            or v.get("pretrained_framework")
+            or ("ultralytics" if resolved["suffix"] == ".pt" else ""),
+            "job_id": v.get("job_id", ""), "config_path": "",
+            "size_mb": self._source_size_mb(resolved["size_bytes"]),
+            "algorithm_id": a.get("id"), "algorithm_name": a.get("name"),
+            "version_id": v.get("id"), "version_name": v.get("version_name"),
+            "is_current_version": is_current,
+            "source_origin": "changlian_pretrained" if is_external else "local_training",
+            "qualification_status": "ready",
+            **source_facts,
+            "label": (
+                f"{a.get('name')} / {v.get('version_name')}{current_suffix} / "
+                f"{p.name}{' · 新畅联历史PT' if historical_pt else ''}"
+            ),
+        }
+
+    def _deploy_source_catalog(self, project_id: str) -> Dict[str, Any]:
+        result = self._project_model_source_rows(self.dependencies.list_models_internal(project_id))
+        publications = self._project_publication_statuses(project_id)
+        for algorithm in self.dependencies.list_algorithms_internal(project_id):
+            current_id = str(algorithm.get("current_version_id") or "")
+            for version in sorted(algorithm.get("versions") or (), key=lambda row: str(row.get("id")) != current_id):
+                entry = self._version_source_row(algorithm, version, publications)
+                result["blocked" if entry.get("blocked_code") else "items"].append(entry)
+        return result
 
     def _deploy_source_models(self, project_id: str) -> List[Dict[str, Any]]:
         return self._deploy_source_catalog(project_id)["items"]
 
-    def _deploy_selected_algorithm_version(self, project_id: str, algorithm_id: str, version_id: str):
-        """Read one conversion source through the existing indexed algorithm store.
-
-    The source-model list is a separate browse API. Resolving an explicit
-    version must not enumerate every model, job.json or algorithm in a project.
-    """
-        from platform_core.algorithm_sql_store import AlgorithmSqlStore
-        self.dependencies.get_project(project_id)
-        algorithm = self.dependencies.algorithm_repository(project_id).read_one(str(algorithm_id))
-        if not algorithm:
-            return None, None
-        version = next((v for v in algorithm.get("versions", [])
-                        if str(v.get("id") or "") == str(version_id)), None)
-        if version and not version.get("report") and (version.get("job_id") or version.get("stored_path")):
-            # Preserve legacy lazy report projection, but only for this version.
-            version = dict(version)
+    def _hydrate_source_version(self, project_id: str, version):
+        if not version.get("report") and (version.get("job_id") or version.get("stored_path")):
             try:
-                path = Path(str(version.get("stored_path"))) if version.get("stored_path") else None
+                path = Path(str(version["stored_path"])) if version.get("stored_path") else None
                 report = self.dependencies.job_report(project_id, version.get("job_id") or "", path)
                 if report:
-                    version["report"] = report
+                    return {**version, "report": report}
             except Exception:
                 pass
-        return project_current_version(algorithm), version
+        return version
 
-    def v39_deploy_source_models(self, project_id: str):
-        return {"ok": True, **self._deploy_source_catalog(project_id)}
+    def _deploy_selected_algorithm_version(self, project_id: str, algorithm_id: str, version_id: str):
+        self.dependencies.get_project(project_id)
+        store = self.dependencies.algorithm_repository(project_id)
+        algorithm, version = store.conversion_source_version(algorithm_id, version_id)
+        if not version:
+            return None, None
+        if not algorithm.get("current_version_id"):
+            # Older projects without an explicit current pointer still use the
+            # original eligibility-based projection for this one algorithm.
+            algorithm = project_current_version(store.read_one(algorithm_id) or algorithm)
+        return algorithm, self._hydrate_source_version(project_id, version)
+
+    def v39_deploy_source_models(self, project_id: str, *, source_id="", search="", offset=0, limit=None):
+        if not source_id and limit is None:
+            return {"ok": True, **self._deploy_source_catalog(project_id)}
+        self.dependencies.get_project(project_id)
+        if source_id.startswith("version::"):
+            identity = source_id.split("::")
+            if len(identity) != 3 or not identity[1] or not identity[2]:
+                return {"ok": True, "items": [], "blocked": []}
+            _, algorithm_id, version_id = identity
+            algorithm, version = self._deploy_selected_algorithm_version(project_id, algorithm_id, version_id)
+            if not version:
+                return {"ok": True, "items": [], "blocked": []}
+            publication = self._selected_publication_status(project_id, algorithm_id, version_id)
+            entry = self._version_source_row(algorithm, version, publication)
+            return {"ok": True, "items": [], "blocked": [entry]} if entry.get("blocked_code") else {
+                "ok": True, "items": [entry], "blocked": [],
+            }
+
+        if source_id and not source_id.startswith("model::"):
+            return {"ok": True, "items": [], "blocked": []}
+        models = [model for model in self.dependencies.list_models_internal(project_id)
+                  if "." + str(model.get("type") or "").strip().lower().lstrip(".") in self._CONVERSION_SOURCE_SUFFIXES]
+        if source_id:
+            matching_models = [model for model in models if f"model::{model.get('name')}" == source_id]
+            return {"ok": True, **self._project_model_source_rows(matching_models)}
+
+        term = search.strip().lower()
+        models = [model for model in models if term in f"{model.get('name', '')} {model.get('framework', '')}".lower()]
+        page_models = models[offset:offset + limit + 1]
+        store = self.dependencies.algorithm_repository(project_id)
+        versions = store.conversion_source_page(
+            term, offset=max(0, offset - len(models)), limit=limit + 1 - len(page_models),
+        ) if len(page_models) <= limit else []
+        result = self._project_model_source_rows(page_models[:limit])
+        if versions:
+            publications = self._project_publication_statuses(project_id)
+            for algorithm, version in versions[:max(0, limit - len(page_models))]:
+                version = self._hydrate_source_version(project_id, version)
+                entry = self._version_source_row(algorithm, version, publications)
+                result["blocked" if entry.get("blocked_code") else "items"].append(entry)
+        next_offset = offset + limit if len(page_models) + len(versions) > limit else None
+        return {"ok": True, **result, "next_offset": next_offset}
 
     def _deploy_job_dir(self, project_id: str, job_id: str) -> Path:
         return self.dependencies.deploy_root(project_id)/"jobs"/job_id

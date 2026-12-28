@@ -13607,7 +13607,7 @@ def _resolve_deploy_source(project_id: str, source_id: str) -> Dict[str, Any]:
     else:
         # Legacy free-model identities still use their original provenance
         # projection; a version identity never takes this expensive path.
-        catalog = _conversion_management_service()._deploy_source_catalog(project_id)
+        catalog = _conversion_management_service().v39_deploy_source_models(project_id, source_id=source_id)
         row = next((x for x in catalog["items"] if x.get("id") == source_id), None)
         if not row:
             blocked = next((x for x in catalog["blocked"] if x.get("id") == source_id), None)

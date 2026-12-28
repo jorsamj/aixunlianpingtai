@@ -14,12 +14,14 @@ const emit=defineEmits<{close:[]}>();
 const projectId=props.projectId,route=useRoute(),router=useRouter(),controller=new AbortController();
 const reads=useReadScope(controller);
 const catalog=ref<ConversionCatalog|null>(null),sources=ref<ConversionSource[]>([]),blockedSources=ref<ConversionSource[]>([]),resources=ref<DeployResource[]>([]);
+const chosenSource=ref<ConversionSource>(),browseSources=ref(false),sourceSearch=ref(''),nextSourceOffset=ref<number|null>(null);
 const sourceId=ref(''),targetId=ref('onnx'),vendorId=ref(''),chipId=ref(''),resourceId=ref(''),precision=ref(''),inputSize=ref('');
 const precisionEdited=ref(false),advanced=ref<Record<string,string|number|boolean>>({}),confirmed=ref(false);
 const contract=ref<ConversionContractResult|null>(null),contractError=ref(''),contractSignature=ref(''),resolving=ref(false);
 const submitting=ref(false),error=ref(''),notice=ref('');
 let contractController:AbortController|null=null,contractTimer:number|undefined,contractTicket=0;
 let mutationController:AbortController|null=null;
+let resourceTimer:number|undefined;
 const actorKey=useWorkspace().actorKey;
 const legacyPendingKey=`native-conversion-pending:${projectId}`;
 const pendingKey='native-conversion-pending:'+JSON.stringify([actorKey,projectId]);
@@ -32,6 +34,8 @@ onBeforeUnmount(()=>{
   contractController?.abort();
   mutationController?.abort();
   window.clearTimeout(contractTimer);
+  window.clearTimeout(resourceTimer);
+  document.removeEventListener('visibilitychange', onResourceVisibility);
   controller.abort();
 });
 function readPending():PendingConversion|null{
@@ -76,7 +80,10 @@ const targetOptions=computed(()=>{
   }
   return rows;
 });
-const source=computed(()=>sources.value.find(row=>row.id===sourceId.value));
+const source=computed(()=>sources.value.find(row=>row.id===sourceId.value)||
+  (chosenSource.value?.id===sourceId.value?chosenSource.value:undefined));
+const sourceOptions=computed(()=>chosenSource.value&&!sources.value.some(row=>row.id===chosenSource.value?.id)
+  ?[chosenSource.value,...sources.value]:sources.value);
 const blockedForAlgorithm=computed(()=>algorithmId?blockedSources.value.filter(row=>row.algorithm_id===algorithmId).slice(0,5):[]);
 const sourceLoaded=ref(false),sourceLookupError=ref('');
 const sourceError=computed(()=>reads.errors.sources||'');
@@ -404,25 +411,59 @@ async function retryPending(){
     if(!controller.signal.aborted)notice.value=`原请求仍未确认：${browseError(cause)}。已保留原请求 ID。`;
   }finally{retrying.value=false}
 }
-onMounted(()=>{
-  void (async()=>{
-    await Promise.all([reads.run('catalog',loadConversionCatalog,value=>{catalog.value=value}),
-      reads.run('resources',loadConversionResources,value=>{resources.value=value}),
-      readSources()]);
-    if(controller.signal.aborted)return;
-    if(sourceLoaded.value&&!sourceError.value)chooseLoadedSource();
-  })();
-});
-function applySources(value:Awaited<ReturnType<typeof loadConversionSources>>){
-  sources.value=value.items;blockedSources.value=value.blocked;sourceLoaded.value=true;
+function readCatalog(){
+  return reads.run('catalog',loadConversionCatalog,value=>{catalog.value=value});
 }
-function readSources(){
-  return reads.run('sources',signal=>loadConversionSources(projectId,signal),applySources);
+async function readResources(){
+  window.clearTimeout(resourceTimer);
+  if(reads.busy.resources||controller.signal.aborted)return;
+  await reads.run('resources',loadConversionResources,value=>{resources.value=value});
+  if(!controller.signal.aborted && !document.hidden)
+    resourceTimer=window.setTimeout(readResources,15_000);
+}
+function onResourceVisibility(){
+  if(document.hidden)window.clearTimeout(resourceTimer);
+  else void readResources();
+}
+onMounted(()=>{
+  document.addEventListener('visibilitychange',onResourceVisibility);
+  browseSources.value=!requestedSource.value;
+  void readCatalog();
+  void readResources();
+  void readSources();
+});
+async function readSources(offset=0){
+  const wanted=browseSources.value?'':requestedSource.value;
+  await reads.run('sources',signal=>loadConversionSources(projectId,signal,wanted
+    ?{sourceId:wanted}:{search:sourceSearch.value,offset}),value=>{
+    sources.value=offset?[...sources.value,...value.items]:value.items;
+    blockedSources.value=offset?[...blockedSources.value,...value.blocked]:value.blocked;
+    nextSourceOffset.value=value.nextOffset;
+    sourceLoaded.value=true;
+    if(wanted)chooseLoadedSource();
+    else if(!requestedSource.value&&!sourceId.value&&!sourceSearch.value)selectSource(value.items[0]?.id||'');
+  });
+}
+function selectSource(id:string){
+  const row=sources.value.find(item=>item.id===id);
+  if(row)chosenSource.value=row;
+  sourceId.value=id;
+  if(id)sourceLookupError.value='';
+}
+function searchSources(query:string){
+  sourceSearch.value=query;
+  nextSourceOffset.value=null;
+  void readSources();
+}
+function openSourceBrowser(){
+  if(browseSources.value)return;
+  browseSources.value=true;
+  void readSources();
 }
 function chooseLoadedSource(){
   sourceLookupError.value='';
   const wanted=requestedSource.value;
-  if(wanted&&sources.value.some(row=>row.id===wanted)){sourceId.value=wanted;return}
+  if(wanted&&sources.value.some(row=>row.id===wanted)){selectSource(wanted);return}
   if(wanted){
     sourceId.value='';
     const blocked=blockedSources.value.find(row=>row.id===wanted);
@@ -431,14 +472,11 @@ function chooseLoadedSource(){
       : '指定的源模型版本没有可转换的模型文件，请选择其他源模型，或回到算法库检查该版本产物。';
     return;
   }
-  if(!sourceId.value||!sources.value.some(row=>row.id===sourceId.value))sourceId.value=sources.value[0]?.id||'';
 }
 async function retrySources(){
   if(reads.busy.sources)return;
   sourceLookupError.value='';
   await readSources();
-  if(controller.signal.aborted||!sourceLoaded.value||sourceError.value)return;
-  chooseLoadedSource();
 }
 watch(targetId,()=>{vendorId.value='';chipId.value='';resourceId.value='';precision.value='';precisionEdited.value=false;advanced.value={};confirmed.value=false});
 watch(vendorId,()=>{chipId.value='';precision.value='';precisionEdited.value=false;confirmed.value=false;resetAdvanced()});
@@ -473,7 +511,9 @@ watch(formSignature,scheduleResolve);
     <el-alert v-if="error" :title="error" type="error" :closable="false"/>
     <el-alert v-if="notice&&!pending" :title="notice" type="info" :closable="false"/>
     <el-alert v-for="area in (['catalog','resources'] as const)" v-show="reads.errors[area]" :key="area"
-      :title="reads.errors[area]" type="error" :closable="false"/>
+      :title="reads.errors[area]" type="error" :closable="false">
+      <el-button size="small" :loading="reads.busy[area]" @click="area==='catalog'?readCatalog():readResources()">重新读取</el-button>
+    </el-alert>
    <el-alert v-if="catalogIncomplete" title="当前缺少可用的厂商或芯片配置" type="warning" :closable="false">
     请在模型转换环境中配置厂商、芯片与 SDK。
    </el-alert>
@@ -482,7 +522,7 @@ watch(formSignature,scheduleResolve);
      <section aria-label="源模型">
       <h3><el-icon><Document/></el-icon>源模型</h3>
       <el-alert v-if="sourceLookupError" class="conversion-source-lookup-error" :title="sourceLookupError" type="error" :closable="false" show-icon/>
-      <div v-if="sourceLoading" class="conversion-source-loading" role="status">
+      <div v-if="sourceLoading&&!sourceLoaded" class="conversion-source-loading" role="status">
        <el-skeleton :rows="1" animated/>
        <span>正在读取源模型…</span>
       </div>
@@ -490,10 +530,12 @@ watch(formSignature,scheduleResolve);
        <div><strong>{{ sourceErrorTitle }}</strong><p>{{ sourceError }}</p></div>
        <el-button :loading="reads.busy.sources" @click="retrySources">重新读取</el-button>
       </div>
-      <label v-else-if="sources.length" class="source-field">
+      <label v-if="sourceLoaded&&(sourceOptions.length||browseSources)" class="source-field">
        <span class="sr-only">源模型</span>
-       <el-select v-model="sourceId" filterable aria-label="源模型" placeholder="搜索模型或版本" fit-input-width popper-class="conversion-options" @change="sourceLookupError=''">
-        <el-option v-for="row in sources" :key="row.id" :label="sourceOptionLabel(row)" :value="row.id">
+       <el-select :model-value="sourceId" filterable :remote="browseSources" :remote-method="browseSources?searchSources:undefined"
+         :loading="reads.busy.sources" :no-data-text="sourceSearch?'没有匹配的源模型':'当前项目没有可转换的源模型'"
+         aria-label="源模型" placeholder="搜索模型或版本" fit-input-width popper-class="conversion-options" @change="selectSource">
+        <el-option v-for="row in sourceOptions" :key="row.id" :label="sourceOptionLabel(row)" :value="row.id">
          <div class="conversion-option" :title="sourceOptionLabel(row)">
           <strong>{{ row.label||row.name||row.id }}</strong>
           <span>{{ [row.algorithm_name||row.algorithm_id,row.version_name||row.version_id].filter(Boolean).join(' · ') }}</span>
@@ -501,7 +543,9 @@ watch(formSignature,scheduleResolve);
         </el-option>
        </el-select>
       </label>
-      <p v-else-if="!sourceLookupError" class="conversion-muted">当前项目没有可转换的源模型。</p>
+      <el-button v-if="!browseSources&&sourceLoaded" size="small" @click="openSourceBrowser">选择其他源模型</el-button>
+      <el-button v-if="nextSourceOffset!==null" size="small" :loading="reads.busy.sources"
+        @click="readSources(nextSourceOffset)">加载更多源模型</el-button>
       <div v-if="blockedForAlgorithm.length" class="conversion-blocked" role="status">
        <strong>部分版本暂不可转换</strong>
        <p v-for="row in blockedForAlgorithm" :key="row.id">

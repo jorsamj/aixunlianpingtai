@@ -33,13 +33,19 @@ export async function loadConversionResources(signal: AbortSignal) {
   return value.items;
 }
 
-export async function loadConversionSources(projectId: string, signal: AbortSignal) {
-  const value = await request<{ok?: boolean; items?: ConversionSource[]; blocked?: ConversionSource[]}>(
-    `${projectRoot(projectId)}/deploy/source-models`, {signal},
+export async function loadConversionSources(
+  projectId: string, signal: AbortSignal, options: {sourceId: string} | {search: string; offset: number},
+) {
+  const query = 'sourceId' in options
+    ? new URLSearchParams({source_id: options.sourceId})
+    : new URLSearchParams({search: options.search, offset: String(options.offset), limit: '30'});
+  const value = await request<{ok?: boolean; items?: ConversionSource[]; blocked?: ConversionSource[]; next_offset?: number | null}>(
+    `${projectRoot(projectId)}/deploy/source-models?${query}`, {signal},
   );
   if (value?.ok !== true || !Array.isArray(value.items))
     throw new Error('转换源模型响应格式无效');
-  return {items: value.items, blocked: Array.isArray(value.blocked) ? value.blocked : []};
+  return {items: value.items, blocked: Array.isArray(value.blocked) ? value.blocked : [],
+    nextOffset: typeof value.next_offset === 'number' ? value.next_offset : null};
 }
 
 // Same preview/admission contract the original create dialog resolves.

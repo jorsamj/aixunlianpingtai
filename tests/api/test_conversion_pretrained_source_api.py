@@ -25,6 +25,47 @@ def test_conversion_source_api_lists_verified_pretrained_pt(client):
     assert item["framework"] == "ultralytics"
 
 
+def test_conversion_source_picker_reads_only_selected_or_visible_versions(client, monkeypatch):
+    import hashlib
+
+    project = client.post("/api/projects", json={"name": "source picker scope"}).json()
+    other = client.post("/api/projects", json={"name": "other picker scope"}).json()
+    checkpoint = Path(app_module.project_dir(project["id"])) / "source.pt"
+    checkpoint.write_bytes(b"picker-fixture")
+    versions = [{
+        "id": version_id, "version_name": name, "pretrained_eligible": True, "pretrained_ready": True,
+        "pretrained_security_status": "VERIFIED", "pretrained_model_path": str(checkpoint),
+        "pretrained_framework": "ultralytics", "pretrained_sha256": hashlib.sha256(checkpoint.read_bytes()).hexdigest(),
+        "pretrained_size_bytes": checkpoint.stat().st_size,
+    } for version_id, name in (("v1", "Night camera"), ("v2", "Day camera"), ("v3", "Night radar"))]
+    save_algorithms(app_module.algorithms_file(project["id"]), [{
+        "id": "a1", "name": "Inspection", "algorithm_type": "yolo_ultralytics",
+        "current_version_id": "v1", "versions": versions,
+    }])
+
+    def forbid_full_catalog(*_args, **_kwargs):
+        raise AssertionError("source picker entered the legacy all-algorithm projection")
+
+    monkeypatch.setattr(app_module, "list_algorithms_internal", forbid_full_catalog)
+    root = f"/api/v39/projects/{project['id']}/deploy/source-models"
+    response = client.get(root, params={"source_id": "version::a1::v2"})
+    assert response.status_code == 200, response.text
+    assert [row["id"] for row in response.json()["items"]] == ["version::a1::v2"]
+    assert response.json()["items"][0]["is_current_version"] is False
+
+    first = client.get(root, params={"search": "night", "limit": 1}).json()
+    assert [row["version_id"] for row in first["items"]] == ["v1"]
+    assert first["items"][0]["is_current_version"] is True
+    assert first["next_offset"] == 1
+    second = client.get(root, params={"search": "night", "limit": 1, "offset": 1}).json()
+    assert [row["version_id"] for row in second["items"]] == ["v3"]
+    assert second["next_offset"] is None
+
+    other_root = f"/api/v39/projects/{other['id']}/deploy/source-models"
+    assert client.get(other_root, params={"source_id": "version::a1::v2"}).json()["items"] == []
+    assert client.get(other_root, params={"search": "night", "limit": 1}).json()["items"] == []
+
+
 def _save_source_version(project_id, version):
     from platform_core.algorithms import save_algorithms
     save_algorithms(app_module.algorithms_file(project_id), [{

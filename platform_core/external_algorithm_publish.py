@@ -694,6 +694,17 @@ class ExternalPublicationRepository:
             ).fetchone()
         return dict(row) if row else None
 
+    def publication_statuses(self, project_id: str) -> dict[tuple[str, str], str]:
+        """Load project publication states in one read without receipt payloads."""
+        with closing(self._connect()) as database:
+            rows = database.execute(
+                """SELECT algorithm_id, version_id, status
+                   FROM external_version_publications WHERE provider=? AND project_id=?""",
+                (self._provider(PROVIDER_CHANGLIAN), str(project_id)),
+            ).fetchall()
+        return {(str(row["algorithm_id"]), str(row["version_id"])): str(row["status"] or "PENDING")
+                for row in rows}
+
     def _refuse_retired_version(
         self, project_id: str, algorithm_id: str, version_id: str,
     ) -> None:

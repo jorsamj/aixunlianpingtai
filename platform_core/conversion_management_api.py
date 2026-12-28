@@ -70,8 +70,14 @@ def create_conversion_management_router_2(service: Callable[[], ConversionManage
         return service().v39_detect_local_deploy_resources()
 
     @router.get('/api/v39/projects/{project_id}/deploy/source-models')
-    def v39_deploy_source_models(project_id: str):
-        return service().v39_deploy_source_models(project_id)
+    def v39_deploy_source_models(
+        project_id: str, source_id: str = Query("", max_length=512),
+        search: str = Query("", max_length=256), offset: int = Query(0, ge=0),
+        limit: int | None = Query(None, ge=1, le=50),
+    ):
+        return service().v39_deploy_source_models(
+            project_id, source_id=source_id, search=search, offset=offset, limit=limit,
+        )
 
     return router
 

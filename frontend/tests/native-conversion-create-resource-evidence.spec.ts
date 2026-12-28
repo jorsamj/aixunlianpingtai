@@ -84,9 +84,13 @@ test('conversion create disables resources with stale/conflicting/chip/precision
    expect(url.searchParams.get('detect_missing')).toBe('false');
    return route.fulfill({json:{ok:true,items:resources}});
   }
-  if(path===root+'/source-models')return route.fulfill({json:{ok:true,items:[
-   {id:sourceId,kind:'algorithm_version',label:'巡检检测模型',algorithm_name:'设备巡检',version_name:'版本 V1',framework:'Ultralytics'},
-  ]}});
+  if(path===root+'/source-models'){
+   expect(url.searchParams.get('source_id')).toBe(sourceId);
+   expect(url.searchParams.has('limit')).toBe(false);
+   return route.fulfill({json:{ok:true,items:[
+    {id:sourceId,kind:'algorithm_version',label:'巡检检测模型',algorithm_name:'设备巡检',version_name:'版本 V1',framework:'Ultralytics'},
+   ]}});
+  }
   if(path===root+'/resolve'){
    const body=request.postDataJSON();resolved.push(body);
    if(body.target==='cambricon')return route.fulfill({json:{ready:true,status:'convertible',allowed_precisions:['fp16'],
