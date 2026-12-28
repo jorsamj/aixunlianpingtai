@@ -9,7 +9,7 @@ import hashlib
 import json
 import re
 
-from .material_repository import material_annotation_lifecycle_fence
+from .material_repository import AnnotationMaterialLifecycleError, material_annotation_lifecycle_fence
 from .u3_owner_change_log import (
     MATERIAL_STREAM,
     NEGATIVE_POOL_STREAM,
@@ -163,6 +163,78 @@ class NegativePool:
             'items': items,
             'annotation_versions': {item['image_id']: item['version'] for item in items},
         }
+
+    @classmethod
+    def _pending_restore_ids(cls, image_ids):
+        if (not isinstance(image_ids, list) or not 1 <= len(image_ids) <= 200
+                or any(not isinstance(value, str) or value != value.strip() for value in image_ids)):
+            raise ValueError('恢复待标注需要明确选择 1–200 张素材')
+        ids = cls._ids(image_ids)
+        if len(ids) != len(image_ids):
+            raise ValueError('恢复待标注不能包含重复素材')
+        return ids
+
+    def _pending_restore_snapshot(self, image_ids, expected_revision, annotations):
+        if not isinstance(expected_revision, str) or not re.fullmatch(r'0|[1-9][0-9]{0,18}', expected_revision):
+            raise ValueError('恢复待标注需要公共池修订')
+        if self.revision() != expected_revision or self.scoped_member_ids(image_ids, scope='project') != set(image_ids):
+            raise MemberOperationConflict('公共池已变化，请重新选择待恢复的素材')
+        materials = self.materials.assert_formal_annotation_admission(dict.fromkeys(image_ids))
+        records = annotations.get_many(image_ids)
+        items = []
+        for image_id in image_ids:
+            record = records.get(image_id) or {}
+            state = str(record.get('annotation_state') or 'unannotated')
+            boxes = record.get('boxes') or []
+            if state == 'unannotated' and not boxes and not record.get('annotation_scope'):
+                continue
+            source = str(materials[image_id].get('content_sha256') or '').strip().lower()
+            if not source or not record.get('content_digest') or not record.get('version'):
+                raise MemberOperationConflict(f'素材 {image_id} 缺少正式标注版本或原图代际')
+            items.append(dict(image_id=image_id, version=record['version'], source_content_sha256=source,
+                              content_digest=record['content_digest'], annotation_state=state, box_count=len(boxes)))
+        return items, records
+
+    def restore_pending_annotations(self, image_ids, expected_revision, *, items=None, actor='', operation_id=''):
+        """Preview or atomically restore the confirmed formal versions through AnnotationRepository."""
+        from .annotation_repository import AnnotationRepository
+        from .labels import label_governance_fence
+
+        ids = self._pending_restore_ids(image_ids)
+        annotations = AnnotationRepository(self.materials.project_path)
+        try:
+            with label_governance_fence(self.materials.project_path), material_annotation_lifecycle_fence(self.materials.project_path):
+                snapshot, records = self._pending_restore_snapshot(ids, expected_revision, annotations)
+                if items is None:
+                    return dict(items=snapshot, already_pending=len(ids)-len(snapshot), negative_pool_revision=expected_revision)
+                if not actor or not isinstance(operation_id, str) or not re.fullmatch(r'[a-f0-9]{32}', operation_id):
+                    raise ValueError('恢复待标注需要可核对的账号和操作 ID')
+                if not snapshot or snapshot != items:
+                    raise MemberOperationConflict('标注或原图代际已变化，请重新预检并确认')
+                annotations.record_transfer_evidence(
+                    [dict(image_id=item['image_id'], annotation=records[item['image_id']]) for item in snapshot],
+                    operation_id=operation_id, actor=actor,
+                )
+                saved = annotations.upsert_many([dict(image_id=item['image_id'], boxes=[], annotation_state='unannotated',
+                    annotation_scope=[], expected_version=item['version'], expected_content_digest=item['content_digest'],
+                    source_content_sha256=item['source_content_sha256']) for item in snapshot], return_rows=True)
+                return dict(operation_id=operation_id,
+                            restored=[dict(image_id=row['image_id'], version=row['version']) for row in saved])
+        except AnnotationMaterialLifecycleError as error:
+            raise MemberOperationConflict(str(error)) from error
+
+    def pending_annotation_readback(self, image_ids):
+        """Return current formal evidence. A state read is not an operation receipt."""
+        from .annotation_repository import AnnotationRepository
+
+        ids = self._pending_restore_ids(image_ids)
+        with material_annotation_lifecycle_fence(self.materials.project_path):
+            materials = {row['id']: row for row in self.materials.get_many(ids)}
+            records = AnnotationRepository(self.materials.project_path).get_many(ids)
+            return [dict(image_id=image_id, version=record['version'], content_digest=record['content_digest'],
+                        source_content_sha256=str(materials[image_id].get('content_sha256') or '').strip().lower(),
+                        pending=record['annotation_state']=='unannotated' and not record['boxes'] and not record['annotation_scope'])
+                    for image_id, record in records.items() if image_id in materials]
 
     def _emit_members(self, db, image_ids):
         for image_id in dict.fromkeys(str(value) for value in image_ids):

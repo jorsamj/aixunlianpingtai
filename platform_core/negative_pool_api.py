@@ -189,6 +189,33 @@ def create_negative_pool_router(material_store, get_project, public_material, us
         """Read-only conflict/version preflight for an explicit pool transfer."""
         return invoke(lambda: pool(project_id).annotation_conflicts(body.get('image_ids', [])))
 
+    def annotation_restore_owner(request, project_id):
+        owner = pool(project_id)
+        if category_actor is None:
+            raise HTTPException(401, 'annotation correction requires a verified browser session')
+        if not isinstance(owner, NegativePool):
+            raise HTTPException(501, 'annotation correction is unavailable for the active material owner')
+        return owner, category_actor(request, project_id)
+
+    @router.post('/annotations/restore-pending/preflight')
+    def annotation_restore_preflight(project_id: str, request: Request, body: dict = Body(...)):
+        owner, _ = annotation_restore_owner(request, project_id)
+        return invoke(lambda: owner.restore_pending_annotations(body.get('image_ids'), body.get('expected_revision')))
+
+    @router.post('/annotations/restore-pending')
+    def annotation_restore_commit(project_id: str, request: Request, body: dict = Body(...)):
+        owner, actor = annotation_restore_owner(request, project_id)
+        items = body.get('items')
+        if body.get('confirmed') is not True or not isinstance(items, list) or not 1 <= len(items) <= 200:
+            raise HTTPException(422, 'confirm the formal annotation versions returned by preflight')
+        return invoke(lambda: owner.restore_pending_annotations(body.get('image_ids'), body.get('expected_revision'),
+            items=items, operation_id=body.get('operation_id'), actor=actor))
+
+    @router.post('/annotations/restore-pending/status')
+    def annotation_restore_status(project_id: str, request: Request, body: dict = Body(...)):
+        owner, _ = annotation_restore_owner(request, project_id)
+        return invoke(lambda: {'items': owner.pending_annotation_readback(body.get('image_ids'))})
+
     @router.post('/members/readback')
     def member_readback(project_id: str, body: dict = Body(...)):
         """Read explicit members at the exact public pool revision."""

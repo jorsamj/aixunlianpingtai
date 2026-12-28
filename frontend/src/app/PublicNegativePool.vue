@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {readCachedSnapshot,refreshReadSnapshot,type ReadSnapshot} from './workspace-read-cache';
 import NegativeCategorySelect from '../components/NegativeCategorySelect.vue';
+import {ElMessageBox} from 'element-plus';
 import {computed,onBeforeUnmount,ref,watch} from 'vue';
 import {useRoute,useRouter} from 'vue-router';
 import {materialsApi} from '../api/materials';
@@ -16,6 +17,8 @@ type PoolRow=MaterialRow&{negative_pool?:{categories?:Category[];review_status?:
 type Packet={operation_kind:'negative_pool.members.v2';operation_id:string;expected_revision:string;action:'add'|'remove'|'set';image_ids:string[];category_ids:string[];categories_only:boolean;clear_annotations?:boolean;annotation_versions?:Record<string,number>};
 type Receipt={project_id:string;operation_id:string;operation_kind:string;action:string;affected:number;negative_pool_revision:string;gt_conversion_status?:'pending'|'completed';cleared_annotations?:number};
 type AnnotationConflict={image_id:string;version:number;box_count:number};
+type RestoreItem=AnnotationConflict&{content_digest:string;source_content_sha256:string;annotation_state:string};
+type RestorePacket={image_ids:string[];expected_revision:string;items:RestoreItem[];operation_id:string;confirmed:true};
 const {projectId}=defineProps<{projectId:string}>();
 const project=encodeURIComponent(projectId),workspace=useWorkspace(),actorKey=workspace.actorKey;
 const route=useRoute(),router=useRouter();
@@ -52,6 +55,8 @@ const initialSelected=[...new Set(singleMaterial?[singleMaterial]:presetMaterial
 const base=`/api/v61/projects/${project}/negative-pool`;
 const key=actorKey?'public-negative-pool:v2:'+JSON.stringify([actorKey,projectId]):'';
 const selectionKey=key?key+':member-selection':'';
+const restoreKey=key?key+':restore-pending':'';
+const restoreBase=base+'/annotations/restore-pending';
 const controller=new AbortController();
 onBeforeUnmount(()=>controller.abort());
 const materialReader=materialsApi({projectId,get:request,signal:controller.signal,memory:{}});
@@ -74,6 +79,10 @@ const page=ref(1),pageSize=ref(48),total=ref(0),hasNext=ref(false),loaded=ref(fa
 const categoryBusy=ref(false),categoryManaging=ref(false),categoryError=ref(''),busy=ref(false),error=ref(''),message=ref(''),pending=ref<Packet|null>(null);
 const categoryRevision=ref('');
 const confirmation=ref<Packet['action']|null>(null);
+const restoreOpen=ref(false),restoreChecked=ref(false),restoreCheckedCurrent=ref(false);
+const restorePlan=ref<{signature:string;ids:string[];items:RestoreItem[];alreadyPending:number}|null>(null);
+const restorePending=ref<RestorePacket|null>(null);
+const restoreIdentity=()=>JSON.stringify([catalog.value,revision.value,selected.value,currentFilter()]);
 const preflight=ref<{signature:string;items:AnnotationConflict[]}|null>(null);
 const preflighting=ref(false),preflightError=ref(''),clearConfirmed=ref(false);
 let preflightEpoch=0;
@@ -102,7 +111,7 @@ watch(selected,ids=>{
   else sessionStorage.removeItem(storageKey);
  }catch{selectionNote.value='此浏览器无法保留刷新前的选择。'}
 });
-const canChangeMembers=computed(()=>pageCurrent.value&&!busy.value&&!journalIssue.value&&!pending.value&&!transferBlocked.value&&selected.value.length>0);
+const canChangeMembers=computed(()=>pageCurrent.value&&!busy.value&&!journalIssue.value&&!pending.value&&!restorePending.value&&!transferBlocked.value&&selected.value.length>0);
 const transferIdentity=()=>JSON.stringify([catalog.value,revision.value,selected.value,assigned.value]);
 const canConfirm=computed(()=>canChangeMembers.value&&(confirmation.value!=='add'||(
   preflight.value?.signature===transferIdentity()&&(!preflight.value.items.length||clearConfirmed.value)
@@ -110,6 +119,8 @@ const canConfirm=computed(()=>canChangeMembers.value&&(confirmation.value!=='add
 try{
  if(key){
   pending.value=JSON.parse(sessionStorage.getItem(key)||'null');
+  restorePending.value=JSON.parse(sessionStorage.getItem(restoreKey)||'null');
+  if(restorePending.value&&!Array.isArray(restorePending.value.items))throw new Error('invalid correction journal');
   if(sessionStorage.getItem('public-negative-pool:'+JSON.stringify([workspace.username,projectId]))!==null)
    journalIssue.value='检测到无法确认账号的旧公共池回执，请先核对原操作。';
  }
@@ -298,6 +309,90 @@ async function verifySession(){
  if(!actorKey||workspaceActorKey(await readWorkspaceSession(controller.signal))!==actorKey)
   throw new Error('登录账号已变化，请刷新后重新进入公共负样本池。');
 }
+function journalRestore(packet:RestorePacket|null){
+ if(!restoreKey)throw new Error('无法确认登录账号，未提交标注纠错。');
+ if(packet)sessionStorage.setItem(restoreKey,JSON.stringify(packet));
+ else sessionStorage.removeItem(restoreKey);
+ restorePending.value=packet;
+ restoreCheckedCurrent.value=false;
+}
+function openRestore(){
+ if(catalog.value||!canChangeMembers.value)return;
+ window.clearTimeout(searchTimer);
+ const signature=restoreIdentity(),ids=[...selected.value],expectedRevision=revision.value;
+ restorePlan.value=null;restoreChecked.value=false;restoreOpen.value=true;
+ void run(async()=>{
+  await verifySession();
+  const result=await request<{items:RestoreItem[];already_pending:number;negative_pool_revision:string}>(restoreBase+'/preflight',{
+   method:'POST',signal:controller.signal,body:JSON.stringify({image_ids:ids,expected_revision:expectedRevision}),
+  });
+  if(!restoreOpen.value||signature!==restoreIdentity()||controller.signal.aborted)return;
+  const items=result.items;
+  if(!Array.isArray(items)||result.negative_pool_revision!==expectedRevision||!Number.isSafeInteger(result.already_pending)||
+   result.already_pending<0||items.length+result.already_pending!==ids.length||new Set(items.map(item=>item.image_id)).size!==items.length||
+   items.some(item=>!ids.includes(item.image_id)||!Number.isSafeInteger(item.version)||item.version<1||
+    !Number.isSafeInteger(item.box_count)||item.box_count<0||!item.content_digest||!item.source_content_sha256))
+   throw new Error('正式标注预检结果与选择范围不一致。');
+  restorePlan.value={signature,ids,items,alreadyPending:result.already_pending};
+ });
+}
+async function finishRestore(packet:RestorePacket,notice:string){
+ const restored=new Set(packet.items.map(item=>item.image_id));
+ journalRestore(null);
+ selected.value=selected.value.filter(id=>!restored.has(id));
+ message.value=notice;
+ pageCurrent.value=false;
+ await loadRows(controller.signal);
+}
+function commitRestore(){
+ const plan=restorePlan.value;
+ if(!restoreChecked.value||!plan?.items.length||!canChangeMembers.value||restoreIdentity()!==plan.signature)return;
+ void run(async()=>{
+  await verifySession();
+  if(!restoreOpen.value||!restoreChecked.value||restoreIdentity()!==plan.signature)
+   throw new Error('选择范围已变化，请重新预检。');
+  const packet:RestorePacket={image_ids:plan.ids,expected_revision:revision.value,items:plan.items,operation_id:operationId(),confirmed:true};
+  journalRestore(packet);restoreOpen.value=false;
+  const receipt=await request<{operation_id:string;restored:{image_id:string;version:number}[]}>(restoreBase,{
+   method:'POST',body:JSON.stringify(packet),
+  });
+  const restored=new Map(receipt.restored?.map(item=>[item.image_id,item.version]));
+  if(receipt.operation_id!==packet.operation_id||receipt.restored?.length!==packet.items.length||
+   restored.size!==packet.items.length||packet.items.some(item=>restored.get(item.image_id)!==item.version+1))
+   throw new Error('恢复回执与本次正式标注版本不一致，请核对当前状态。');
+  if(!controller.signal.aborted)await finishRestore(packet,`已恢复 ${packet.items.length} 张为待标注。`);
+ });
+}
+function readRestoreStatus(){
+ const packet=restorePending.value;
+ if(!packet)return;
+ void run(async()=>{
+  await verifySession();
+  const result=await request<{items:{image_id:string;version:number;content_digest:string;source_content_sha256:string;pending:boolean}[]}>(restoreBase+'/status',{
+   method:'POST',signal:controller.signal,body:JSON.stringify({image_ids:packet.items.map(item=>item.image_id)}),
+  });
+  if(controller.signal.aborted)return;
+  if(!Array.isArray(result.items)||!packet.items.length)throw new Error('当前标注状态未核对，请稍后再试。');
+  const byId=new Map(result.items.map(item=>[item.image_id,item]));
+  const matching=packet.items.filter(item=>{
+   const actual=byId.get(item.image_id);
+   return actual?.pending===true&&actual.version===item.version+1&&actual.source_content_sha256===item.source_content_sha256;
+  }).length;
+  if(matching===packet.items.length){
+   await finishRestore(packet,`已核对 ${matching} 张当前为待标注。`);
+  }else{
+   restoreCheckedCurrent.value=true;
+   message.value=`已核对 ${matching} / ${packet.items.length} 张符合预期标注版本。原操作结果仍待确认。`;
+  }
+ });
+}
+async function discardRestore(){
+ if(!restoreCheckedCurrent.value||busy.value)return;
+ try{await ElMessageBox.confirm('关闭后需要重新读取当前标注版本并确认，才能发起新操作。','关闭原操作核对');}
+ catch{return;}
+ if(busy.value||controller.signal.aborted)return;
+ void run(async()=>{journalRestore(null);await loadRows(controller.signal)});
+}
 async function openTransfer(){
  if(!canChangeMembers.value)return;
  const epoch=++preflightEpoch;
@@ -445,6 +540,10 @@ const reviewName:Record<string,string>={confirmed_empty:'已确认无目标',ann
   <p v-if="!pageCurrent&&rows.length" class="stale-note" role="status">{{error?'显示上次读取的素材，请重新查询。':'正在核对公共池 · 显示上次读取结果'}}</p>
   <p v-if="message" role="status">{{message}}</p>
   <div v-if="pending" class="pool-tools"><el-button :disabled="busy" @click="recover">查询待确认操作回执</el-button><el-button v-if="gtPending" :disabled="busy" @click="resumeTransfer">按原请求继续处理</el-button></div>
+  <div v-if="restorePending" class="pool-tools">
+   <el-button :disabled="busy" @click="readRestoreStatus">核对批量恢复结果</el-button>
+   <el-button v-if="restoreCheckedCurrent" :disabled="busy" @click="discardRestore">关闭原操作核对</el-button>
+  </div>
   <form class="pool-query material-pool-controls" aria-label="公共池筛选" @submit.prevent="browse()">
    <el-input class="pool-search" v-model="query" aria-label="搜索素材" placeholder="搜索素材名称" @input="schedulePoolSearch"/>
    <div v-if="!catalog" class="pool-query-filters">
@@ -479,6 +578,7 @@ const reviewName:Record<string,string>={confirmed_empty:'已确认无目标',ann
    </div>
    <el-button v-if="!catalog" class="pool-selection-danger" type="danger" plain :disabled="!canChangeMembers"
     @click="confirmation='remove'">移出公共池</el-button>
+   <el-button v-if="!catalog" type="warning" plain :disabled="!canChangeMembers" @click="openRestore">批量恢复待标注</el-button>
   </div>
   <el-checkbox-group v-model="selected" :max="200">
    <div v-loading="busy" class="pool-grid material-pool-gallery">
@@ -559,6 +659,26 @@ const reviewName:Record<string,string>={confirmed_empty:'已确认无目标',ann
    <template #footer>
     <el-button @click="confirmation=null">取消</el-button>
     <el-button :type="confirmation==='remove'||(preflight?.items.length&&confirmation==='add')?'danger':'primary'" :disabled="!canConfirm" @click="execute">确认</el-button>
+   </template>
+  </el-dialog>
+  <el-dialog v-model="restoreOpen" title="批量恢复待标注" width="min(680px, calc(100vw - 24px))">
+   <p v-if="busy" role="status">正在核对正式标注版本…</p>
+   <el-alert v-else-if="error" :title="error" type="error" :closable="false"/>
+   <template v-else-if="restorePlan">
+    <p>{{restorePlan.items.length}} 张将恢复为待标注，{{restorePlan.alreadyPending}} 张已经是待标注。</p>
+    <template v-if="restorePlan.items.length">
+     <p>恢复会清空所列版本的当前标注和已确认无目标状态，素材、池成员和历史标注保留。</p>
+     <el-table :data="restorePlan.items" row-key="image_id" max-height="240">
+      <el-table-column label="素材" min-width="160"><template #default="{row}">{{selectedRows.get(row.image_id)?.filename||row.image_id}}</template></el-table-column>
+      <el-table-column label="标注版本" prop="version" width="96"/>
+      <el-table-column label="目标框" prop="box_count" width="88"/>
+     </el-table>
+     <el-checkbox v-model="restoreChecked">确认恢复所列正式标注版本</el-checkbox>
+    </template>
+   </template>
+   <template #footer>
+    <el-button @click="restoreOpen=false">取消</el-button>
+    <el-button type="warning" :disabled="!restorePlan?.items.length||!restoreChecked||!canChangeMembers" @click="commitRestore">确认恢复</el-button>
    </template>
   </el-dialog>
  </section>

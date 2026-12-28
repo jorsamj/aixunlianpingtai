@@ -99,6 +99,58 @@ test('an initial public-pool read failure is not rendered as an empty pool', asy
 import { expect, test, type Page } from '@playwright/test';
 import { resolve } from 'node:path';
 
+test('public pool restores a confirmed batch and reconciles a lost response without resubmitting', async ({page}) => {
+ const pool='/api/v61/projects/p/negative-pool';
+ const restore=pool+'/annotations/restore-pending';
+ const items=['m1','m2'].map((image_id,index)=>({image_id,version:3+index,box_count:index,annotation_state:index?'annotated':'confirmed_empty',
+  content_digest:`version-${index}`,source_content_sha256:`source-${index}`}));
+ let writes=0,applied=false;
+ await page.route('**/app/**',route=>{
+  const name=new URL(route.request().url()).pathname.slice(5)||'index.html';
+  return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'});
+ });
+ await page.route('**/api/**',route=>{
+  const path=new URL(route.request().url()).pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'tester'}}});
+  if(path==='/api/system/version')return route.fulfill({json:{version:'42.24.615'}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离项目'}]});
+  if(path===pool+'/categories')return route.fulfill({json:{items:[]}});
+  if(path===pool)return route.fulfill({json:{project_id:'p',items:items.map(item=>({id:item.image_id,filename:item.image_id+'.jpg',
+   negative_pool:{review_status:applied?'unannotated':item.annotation_state,categories:[]}})),total:2,page:1,page_size:48,total_pages:1,
+   has_next:false,negative_pool_revision:'8',material_revision:applied?2:1,annotation_revision:applied?2:1}});
+  if(path===restore+'/preflight'){
+   expect(route.request().postDataJSON()).toEqual({image_ids:['m1','m2'],expected_revision:'8'});
+   return route.fulfill({json:{items,already_pending:0,negative_pool_revision:'8'}});
+  }
+  if(path===restore){
+   expect(route.request().postDataJSON()).toEqual({image_ids:['m1','m2'],expected_revision:'8',items,confirmed:true,operation_id:expect.stringMatching(/^[a-f0-9]{32}$/)});
+   writes++;applied=true;return route.abort('failed');
+  }
+  if(path===restore+'/status'){
+   expect(route.request().postDataJSON()).toEqual({image_ids:['m1','m2']});
+   return route.fulfill({json:{items:items.map(item=>({...item,version:item.version+1,pending:applied}))}});
+  }
+  if(path.includes('/content'))return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>'});
+  throw new Error('Unexpected request '+path);
+ });
+ await page.goto('/app/#/projects/p/materials/negative-pool');
+ for(const material of ['m1.jpg','m2.jpg'])await page.getByRole('checkbox',{name:material}).press('Space');
+ await page.getByRole('button',{name:'批量恢复待标注',exact:true}).click();
+ const dialog=page.getByRole('dialog',{name:'批量恢复待标注'});
+ await expect(dialog.getByText('2 张将恢复为待标注，0 张已经是待标注。')).toBeVisible();
+ await expect(dialog.getByRole('button',{name:'确认恢复',exact:true})).toBeDisabled();
+ await dialog.getByRole('checkbox',{name:'确认恢复所列正式标注版本'}).press('Space');
+ await dialog.getByRole('button',{name:'确认恢复',exact:true}).click();
+ const check=page.getByRole('button',{name:'核对批量恢复结果'});
+ await expect(check).toBeEnabled();
+ await page.reload();
+ await check.click();
+ await expect(page.getByText('已核对 2 张当前为待标注。')).toBeVisible();
+ await expect(page.locator('.pool-grid').getByText('未标注',{exact:true})).toHaveCount(2);
+ await expect(check).toHaveCount(0);
+ expect(writes).toBe(1);
+});
+
 test('public pool searches 300 virtualized categories and preserves unresolved management writes', async ({page},info) => {
  const pool='/api/v61/projects/p/negative-pool';
  const categoryQueries:string[][]=[];

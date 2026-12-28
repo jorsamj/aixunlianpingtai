@@ -293,6 +293,62 @@ def test_read_does_not_initialize_optional_tables(tmp_path):
         assert db.execute("SELECT COUNT(*) FROM sqlite_master WHERE name LIKE 'negative_pool_%'").fetchone()[0]==0
 
 
+def test_restore_pending_batch_keeps_members_and_archives_confirmed_versions(tmp_path):
+    from fastapi import FastAPI, HTTPException
+    from fastapi.testclient import TestClient
+    from platform_core.annotation_repository import AnnotationRepository
+    from platform_core.negative_pool_api import create_negative_pool_router
+
+    repo, pool = setup(tmp_path)
+    repo.patch({'0': {'content_sha256': 'a'*64}, '1': {'content_sha256': 'b'*64}})
+    pool.members(['0', '1', '2'])
+    annotations = AnnotationRepository(tmp_path)
+    annotations.upsert('0', [], annotation_state='confirmed_empty', annotation_scope=['person'])
+    box = {'id':'box','label':'person','x1':1,'y1':1,'x2':8,'y2':8}
+    annotations.upsert('1', [box], annotation_state='annotated')
+    pool_revision = pool.revision()
+    base = '/api/v61/projects/demo/negative-pool/annotations/restore-pending'
+
+    def actor(request, _):
+        if request.headers.get('x-test-session') != 'present':
+            raise HTTPException(401)
+        return 'isolated-test-actor'
+
+    app = FastAPI()
+    app.include_router(create_negative_pool_router(lambda _: repo, lambda _: {}, lambda _, row: row, category_actor=actor))
+    with TestClient(app) as client:
+        request = {'image_ids':['0', '1', '2'], 'expected_revision':pool_revision}
+        assert client.post(base+'/preflight', json=request).status_code == 401
+        client.headers['x-test-session'] = 'present'
+        preview = client.post(base+'/preflight', json=request)
+        assert preview.status_code == 200, preview.text
+        assert preview.json()['already_pending'] == 1
+        assert [item['box_count'] for item in preview.json()['items']] == [0, 1]
+        packet = {**request, 'items':preview.json()['items'], 'operation_id':'a'*32, 'confirmed':True}
+        assert client.post(base, json={**packet, 'confirmed':False}).status_code == 422
+        annotations.upsert('1', [{**box, 'x2':9}], annotation_state='annotated')
+        assert client.post(base, json=packet).status_code == 409
+        assert annotations.get('0')['annotation_state'] == 'confirmed_empty'
+        assert client.post(base+'/preflight', json={**request, 'image_ids':['3']}).status_code == 409
+        current = client.post(base+'/preflight', json=request).json()['items']
+        expected_versions = {item['image_id']:item['version']+1 for item in current}
+        packet.update(items=current, operation_id='b'*32)
+        result = client.post(base, json=packet)
+        assert result.status_code == 200, result.text
+        assert {row['image_id']:row['version'] for row in result.json()['restored']} == expected_versions
+        assert client.post(base, json=packet).status_code == 409
+        readback = client.post(base+'/status', json={'image_ids':['0', '1']}).json()['items']
+        assert {row['image_id']:row['version'] for row in readback if row['pending']} == expected_versions
+
+    with sqlite3.connect(tmp_path/'annotations.sqlite3') as db:
+        assert db.execute('SELECT image_id, prior_version, actor FROM annotation_transfer_evidence ORDER BY image_id').fetchall() == [
+            (item['image_id'], item['version'], 'isolated-test-actor') for item in current
+        ]
+    assert pool.scoped_member_ids(['0', '1', '2'], scope='project') == {'0', '1', '2'}
+    assert pool.revision() == pool_revision
+    assert repo.get('0')['content_sha256'] == 'a'*64
+
+
 def test_membership_idempotence_multiple_categories_and_no_material_changes(tmp_path):
     repo,pool=setup(tmp_path)
     original=repo.get_many(['0','1'])
