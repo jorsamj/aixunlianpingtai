@@ -1993,15 +1993,16 @@ def test_rockchip_auto_conversion_fails_closed_when_multichip_resource_has_no_pe
 def test_training_truth_validation_keeps_material_reads_batched():
     import inspect
     import app as app_module
+    from platform_core.training_setup_api import resolve_training_reusable_benchmark
 
-    for function in (
-        app_module._training_reusable_benchmark,
-        app_module._training_supplement_candidate_set,
+    for function, project_path in (
+        (resolve_training_reusable_benchmark, "project"),
+        (app_module._training_supplement_candidate_set, "project_dir(project_id)"),
     ):
         source = inspect.getsource(function)
         assert "materials.get_many(" in source
         assert "materials.get(" not in source
-        assert "AnnotationRepository(project_dir(project_id)).get_many(" in source
+        assert f"AnnotationRepository({project_path}).get_many(" in source
 
 
 def test_explicit_training_rejects_cleaned_unannotated_selection_before_snapshot(
