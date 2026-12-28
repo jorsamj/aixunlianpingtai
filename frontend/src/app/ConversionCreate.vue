@@ -115,6 +115,17 @@ const vendorOptions=computed(()=>{
 const chipOptions=computed(()=>(catalog.value?.chips||[]).filter(row=>row.vendor_id===vendorId.value));
 const resourceOptions=computed(()=>resources.value.filter(row=>target.value&&((row.targets||[]).includes(target.value)||String(row.kind||'')===target.value)));
 const precisionOptions=computed(()=>contract.value?.allowed_precisions?.length?contract.value.allowed_precisions:(chipCapability.value?.allowed_precisions||[]));
+const cambriconChoices=computed(()=>{
+  if(target.value!=='cambricon'||!catalog.value)return [];
+  return catalog.value.chips.flatMap(candidate=>{
+    if(candidate.enabled===false||String(candidate.sdk_code||candidate.id).toLowerCase()!=='mlu370-s4'||
+      !vendorOptions.value.some(vendor=>vendor.id===candidate.vendor_id))return [];
+    const available=catalog.value?.chip_capabilities?.[candidate.id]?.resources||[];
+    const matches=resourceOptions.value.filter(row=>row.detection?.state==='available'&&row.status==='ready'&&
+      available.some(evidence=>evidence.resource_id===row.id&&evidence.ready===true&&evidence.allowed_precisions?.includes('fp16')));
+    return matches.length?[{chip:candidate,resources:matches}]:[];
+  });
+});
 const cscCapability=computed(()=>contract.value?.csc_capabilities||(target.value?catalog.value?.csc_capabilities_by_target?.[target.value]:undefined));
 const inputSizeError=computed(()=>{
   if(target.value==='cambricon')return '';
@@ -412,12 +423,14 @@ async function retryPending(){
   }finally{retrying.value=false}
 }
 function readCatalog(){
-  return reads.run('catalog',loadConversionCatalog,value=>{catalog.value=value});
+  return reads.run('catalog',loadConversionCatalog,value=>{catalog.value=value},
+    {projectId,group:'conversion-catalog',identity:'catalog',ttlMs:30_000});
 }
 async function readResources(){
   window.clearTimeout(resourceTimer);
   if(reads.busy.resources||controller.signal.aborted)return;
-  await reads.run('resources',loadConversionResources,value=>{resources.value=value});
+  await reads.run('resources',loadConversionResources,value=>{resources.value=value},
+    {projectId,group:'conversion-resources',identity:'available',ttlMs:30_000,showCached:resources.value.length===0});
   if(!controller.signal.aborted && !document.hidden)
     resourceTimer=window.setTimeout(readResources,15_000);
 }
@@ -481,6 +494,16 @@ async function retrySources(){
 watch(targetId,()=>{vendorId.value='';chipId.value='';resourceId.value='';precision.value='';precisionEdited.value=false;advanced.value={};confirmed.value=false});
 watch(vendorId,()=>{chipId.value='';precision.value='';precisionEdited.value=false;confirmed.value=false;resetAdvanced()});
 watch(chipId,()=>{precision.value='';precisionEdited.value=false;confirmed.value=false});
+watch([cambriconChoices,vendorId,chipId,resourceId],()=>{
+  if(cambriconChoices.value.length!==1)return;
+  const [recommendation]=cambriconChoices.value;
+  if(!vendorId.value){vendorId.value=recommendation.chip.vendor_id;return}
+  if(vendorId.value!==recommendation.chip.vendor_id)return;
+  if(!chipId.value){chipId.value=recommendation.chip.id;return}
+  if(chipId.value!==recommendation.chip.id)return;
+  precision.value='fp16';
+  if(!resourceId.value&&recommendation.resources.length===1)resourceId.value=recommendation.resources[0].id;
+},{flush:'post'});
 watch([resourceId,resourceOptions,chipId,precision,targetId],()=>{
   if(!resourceId.value)return;
   const row=resourceOptions.value.find(item=>item.id===resourceId.value);
@@ -567,6 +590,9 @@ watch(formSignature,scheduleResolve);
        <span>YOLO11s 单类检测 · 640 × 640 · 批量 1</span>
        <span>FP16 编译 · FP32 输入与输出 · 生成 .mm_model</span>
        <small>产物可归档下载，板端推理与正式交付仍需验证。</small>
+       <router-link v-if="!cambriconChoices.length" :to="{name:'conversion-environment',params:{projectId}}">
+        查看转换资源与重新检测
+       </router-link>
       </div>
       <div class="form-grid" :class="{'magicmind-fields':target==='cambricon'}">
        <label>目标格式

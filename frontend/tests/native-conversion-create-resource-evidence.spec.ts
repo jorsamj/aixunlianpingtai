@@ -164,9 +164,6 @@ test('conversion create disables resources with stale/conflicting/chip/precision
  await expect(options('转换资源').getByRole('option',{name:/昇腾显式仅FP16.*工具链未声明支持目标精度/})).toBeDisabled();
  await page.keyboard.press('Escape');
  await choose('目标格式','寒武纪 MagicMind');
- await choose('目标厂商','寒武纪');
- await choose('目标芯片',/MLU370-S4/);
- await choose('转换资源',/本机 MagicMind/);
  await expect.poll(()=>resolved.at(-1)).toMatchObject({source_id:sourceId,target:'cambricon',resource_id:'mlu-sdk',
   params:{local_vendor_id:'cam',local_chip_id:'s4'}});
  await expect(dialog.getByRole('combobox',{name:'转换精度'})).toBeDisabled();
