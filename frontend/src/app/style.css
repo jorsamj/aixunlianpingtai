@@ -78,14 +78,22 @@ button, a { touch-action: manipulation; }
 .app-page-actions .el-button{margin:0;flex:none}
 .app-page-actions :is(a:not(.el-button),.workspace-action-link){display:inline-flex;align-items:center;min-height:34px;padding:0 12px;border:1px solid var(--ui-border);border-radius:var(--ui-radius-control);background:var(--ui-surface);color:var(--ui-text);text-decoration:none}
 .app-page-actions a:hover{text-decoration:none;border-color:var(--ui-primary);color:var(--ui-primary-strong)}
-.app-header h1{margin:0;font-size:var(--ui-font-heading);line-height:1.2;font-weight:750;letter-spacing:-.02em}
+.app-header h1{margin:0;font-size:var(--ui-font-heading);line-height:1.2;font-weight:var(--ui-weight-heading);letter-spacing:-.02em}
 .app-crumb{display:flex;align-items:center;gap:var(--ui-space-1);margin-bottom:3px;color:var(--ui-shell-muted);font-size:var(--ui-font-small);font-weight:600}
 .app-crumb :where(svg){width:11px;height:11px}
 .session-tools{display:flex;align-items:center;gap:var(--ui-space-2);min-width:0}
-.session-tools .el-select{width:clamp(140px,15vw,238px)}
-.project-identity{display:inline-flex;align-items:center;gap:6px;min-width:0;max-width:clamp(140px,15vw,238px);min-height:34px;padding-inline:8px;color:var(--ui-text-secondary);font-size:12px}
+.session-tools .el-select{width:clamp(148px,15vw,248px)}
+.session-tools .el-select__wrapper{
+  border-color:var(--ui-shell-selected-border);background:var(--ui-surface);
+  color:var(--ui-text);font-weight:600;
+}
+.project-identity{
+  display:inline-flex;align-items:center;gap:6px;min-width:0;max-width:clamp(150px,17vw,268px);min-height:34px;
+  padding-inline:10px;border:1px solid var(--ui-shell-selected-border);border-radius:var(--ui-radius-control);
+  background:var(--ui-shell-selected);color:var(--ui-primary-strong);font-size:12px;
+}
 .project-identity svg{width:14px;height:14px;flex:none}
-.project-identity strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ui-text);font-weight:600}
+.project-identity strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ui-primary-strong);font-weight:700}
 .workspace-project-picker .project-option-label{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .app-version,.session-user,.app-header-action{
   display:inline-flex;align-items:center;gap:6px;flex:none;min-height:34px;
