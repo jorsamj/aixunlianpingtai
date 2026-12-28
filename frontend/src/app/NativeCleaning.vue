@@ -612,8 +612,9 @@ onBeforeUnmount(()=>{lifetime.abort();clearTimeout(timer);clearTimeout(pickerTim
                 <div class="cleaning-result-image">
                   <MaterialPreview v-if="row.thumbnail_url && !row.preview_stale" class="cleaning-thumbnail" :project-id="projectId" :image="resultImage(row)" :show-boxes="false" framed passive />
                   <div class="cleaning-result-filename">
-                    <el-button v-if="resultOriginal(row)" link type="primary" @click.stop="openResultPreview(row)" :title="resultImage(row).filename">{{resultImage(row).filename}}</el-button>
+                    <a v-if="resultOriginal(row)" :href="resultOriginal(row)" target="_blank" rel="noopener" :title="resultImage(row).filename">{{resultImage(row).filename}}</a>
                     <span v-else :title="resultImage(row).filename">{{resultImage(row).filename}}</span>
+                    <el-button v-if="resultOriginal(row)" link type="primary" @click.stop="openResultPreview(row)" :aria-label="`预览 ${resultImage(row).filename}`">预览</el-button>
                     <small v-if="row.preview_stale">原图已变化</small>
                   </div>
                 </div>

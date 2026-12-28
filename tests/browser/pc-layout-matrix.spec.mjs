@@ -187,14 +187,14 @@ test('real Chrome 125 and 150 percent zoom keeps key router-owned desktop pages 
       await expect(create.getByRole('heading',{name:'模型与训练资源',exact:true})).toBeVisible();
       await expect(create.getByRole('heading',{name:'Train / Val / Test',exact:true})).toBeVisible();
       await expect(create.locator('.training-layout')).toBeVisible();
-      const dialogBody=create.locator('.el-dialog__body');
+      const dialogBody=create.locator('.creation-scroll');
       const body=await dialogBody.evaluate(element=>({
         overflowY:getComputedStyle(element).overflowY,
         horizontal:element.scrollWidth-element.clientWidth,
         scrollHeight:element.scrollHeight,
         clientHeight:element.clientHeight,
       }));
-      expect(body.overflowY,'create dialog body must own internal scrolling').toBe('auto');
+      expect(body.overflowY,'training step content must own internal scrolling').toBe('auto');
       expect(body.horizontal,'create dialog body horizontal overflow').toBeLessThanOrEqual(1);
       await dialogBody.evaluate(element=>{element.scrollTop=element.scrollHeight});
       const createCancel=create.getByRole('button',{name:'取消',exact:true});
@@ -346,13 +346,13 @@ test('real Chrome 150 percent valid training configuration shows selected mother
     await expect(summary).toContainText('2 张');
     await expect(summary).toContainText('正式 GT 标签');
     await expect(summary).toContainText('1 项');
-    const body=create.locator('.el-dialog__body');
+    const body=create.locator('.creation-scroll');
     const metrics=await body.evaluate(element=>({
       overflowY:getComputedStyle(element).overflowY,
       scrollHeight:element.scrollHeight,clientHeight:element.clientHeight,
       horizontal:element.scrollWidth-element.clientWidth,
     }));
-    expect(metrics.overflowY,'valid create dialog body must own inner scrolling').toBe('auto');
+    expect(metrics.overflowY,'training step content must own internal scrolling').toBe('auto');
     expect(metrics.scrollHeight,'valid create dialog must really scroll at 150 percent').toBeGreaterThan(metrics.clientHeight);
     expect(metrics.horizontal).toBeLessThanOrEqual(1);
     await body.evaluate(element=>{element.scrollTop=element.scrollHeight});

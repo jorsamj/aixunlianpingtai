@@ -1,5 +1,5 @@
 import {messageFromApiError,withRequestDeadline} from '../../../static/modules/api.js';
-import {activateReadSnapshotScope,invalidateReadSnapshots} from './workspace-read-cache';
+import {activateReadSnapshotScope,invalidateReadSnapshots} from './workspace-read-cache.ts';
 export function login(){
   activateReadSnapshotScope('','');
   location.replace('/login?next='+encodeURIComponent(location.pathname+location.search+location.hash));
