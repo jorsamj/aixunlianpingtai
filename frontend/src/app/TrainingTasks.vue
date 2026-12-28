@@ -1047,12 +1047,18 @@ async function deleteTask(){
     :disabled="row.legacy_only||!hasLifecycleAction(row)||actionBlocked||reads.busy.tasks||!!reads.errors.tasks"
     @change="(value:unknown)=>selectLifecycle(row,!!value)"/></template>
 </el-table-column>
-<el-table-column v-else type="selection" width="44" :selectable="(row:TrainingTask)=>!reads.busy.tasks&&!reads.errors.tasks&&!actionBlocked&&deletableRow(row)"/><el-table-column label="算法 / 任务" :min-width="narrowTable?(tightTable?108:118):180">
+<el-table-column v-else type="selection" width="44" :selectable="(row:TrainingTask)=>!reads.busy.tasks&&!reads.errors.tasks&&!actionBlocked&&deletableRow(row)"/><el-table-column label="算法 / 任务" :min-width="narrowTable?(tightTable?108:118):196">
   <template #default="{row}">
     <strong class="task-list-name" :title="row.algorithm_name||row.algorithm_id">{{row.algorithm_name||row.algorithm_id||'—'}}</strong>
     <small v-if="row.task_name||row.version_id" class="task-version" :title="row.task_name||row.version_id">{{row.task_name||row.version_id}}</small>
   </template>
-</el-table-column><el-table-column label="状态" :min-width="narrowTable?90:100"><template #default="{row}"><TaskStatusTag :status="row.status"/></template></el-table-column><el-table-column v-if="!narrowTable" prop="task_id" label="任务 ID" min-width="146" show-overflow-tooltip/><el-table-column v-if="!compactTable" label="类型" min-width="88"><template #default="{row}">{{ kinds[row.kind]||row.kind }}</template></el-table-column><el-table-column v-if="!compactTable" label="优先级" width="80"><template #default="{row}">{{row.queue_priority??'—'}}</template></el-table-column><el-table-column label="进度 / 阶段" :min-width="narrowTable?(tightTable?126:140):150"><template #default="{row}">{{row.progress_percent==null?'未提供':row.progress_percent+'%'}} · {{rowPhase(row)||'—'}}<small v-if="row.error" class="task-error">{{taskTableIssue(row)}}</small></template></el-table-column><el-table-column v-if="!compactTable" label="运行设备" min-width="105" show-overflow-tooltip><template #default="{row}">{{row.worker_id||row.resource_key||'未提供'}}</template></el-table-column><el-table-column label="耗时" min-width="118" show-overflow-tooltip><template #default="{row}"><span :title="`${elapsed(row)} · ${elapsedHint(row)}`">{{elapsed(row)}}</span></template></el-table-column><el-table-column label="预计剩余" min-width="150" show-overflow-tooltip><template #default="{row}"><span :title="eta(row)">{{etaCell(row)}}</span></template></el-table-column><el-table-column v-if="!compactTable" prop="created_at" label="创建时间" min-width="170" show-overflow-tooltip/><el-table-column label="操作" :width="narrowTable?104:112" fixed="right">
+</el-table-column><el-table-column label="状态" :min-width="narrowTable?90:100"><template #default="{row}"><TaskStatusTag :status="row.status"/></template></el-table-column><el-table-column v-if="!narrowTable" prop="task_id" label="任务 ID" min-width="146" show-overflow-tooltip/><el-table-column v-if="!compactTable" label="类型" min-width="88"><template #default="{row}">{{ kinds[row.kind]||row.kind }}</template></el-table-column><el-table-column v-if="!compactTable" label="优先级" width="80"><template #default="{row}">{{row.queue_priority??'—'}}</template></el-table-column><el-table-column label="进度 / 阶段" :min-width="narrowTable?(tightTable?126:140):160"><template #default="{row}">
+  <div class="task-progress-cell">
+   <div class="task-progress-line"><strong class="task-progress-pct">{{row.progress_percent==null?'未提供':Math.round(row.progress_percent)+'%'}}</strong> · <span class="task-progress-phase">{{rowPhase(row)||'—'}}</span></div>
+   <el-progress v-if="detailProgress(row)!==null" :percentage="detailProgress(row)!" :stroke-width="4" :show-text="false" aria-label="任务进度"/>
+   <small v-if="row.error" class="task-error" :title="row.error">{{taskTableIssue(row)}}</small>
+  </div>
+ </template></el-table-column><el-table-column v-if="!compactTable" label="运行设备" min-width="105" show-overflow-tooltip><template #default="{row}">{{row.worker_id||row.resource_key||'未提供'}}</template></el-table-column><el-table-column label="耗时" min-width="118" show-overflow-tooltip><template #default="{row}"><span class="task-time" :title="`${elapsed(row)} · ${elapsedHint(row)}`">{{elapsed(row)}}</span></template></el-table-column><el-table-column label="预计剩余" min-width="150" show-overflow-tooltip><template #default="{row}"><span class="task-time" :title="eta(row)">{{etaCell(row)}}</span></template></el-table-column><el-table-column v-if="!compactTable" prop="created_at" label="创建时间" min-width="170" show-overflow-tooltip/><el-table-column label="操作" :width="narrowTable?104:112" fixed="right">
   <template #default="{row}">
     <div class="task-row-actions">
       <el-button link type="primary" @click="open(row.task_id)">详情</el-button>
@@ -1192,8 +1198,14 @@ async function deleteTask(){
 </section>
 </template>
 <style scoped>
-.task-list-name,.task-version{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.task-list-name{line-height:1.4}
+.task-list-name,.task-version{display:block;overflow:hidden;text-overflow:ellipsis}
+.task-list-name{color:var(--ui-text);font-size:var(--ui-font-body);font-weight:var(--ui-weight-card);line-height:1.4;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;white-space:normal;overflow-wrap:anywhere}
+.task-progress-cell{display:grid;gap:3px;min-width:0}
+.task-progress-line{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-variant-numeric:tabular-nums}
+.task-progress-pct{font-weight:700;color:var(--ui-text)}
+.task-progress-phase{color:var(--ui-text-secondary)}
+.task-progress-cell :deep(.el-progress){min-width:64px}
+.task-time{font-variant-numeric:tabular-nums;white-space:nowrap}
 
 .training-status-groups{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}
 .training-status-groups button{cursor:pointer;border:1px solid transparent;border-radius:8px;padding:7px 11px;background:transparent;color:var(--workspace-muted)}
@@ -1288,7 +1300,7 @@ footer{justify-content:flex-end;margin-top:12px;color:var(--workspace-muted);fon
 .training-batch-bar .training-batch-danger{margin-inline-start:auto}
 .training-batch-pending{background:var(--el-color-warning-light-9);border:1px solid var(--el-color-warning-light-7)}
 .task-error{display:block;margin-top:2px;max-inline-size:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--el-color-danger);font-size:12px}
-.task-version{display:block;color:var(--workspace-subtle);font-size:11px;overflow-wrap:anywhere}
+.task-version{display:block;color:var(--ui-text-secondary);font-size:var(--ui-font-small);overflow-wrap:anywhere;margin-top:1px}
 pre:focus-visible{outline:2px solid var(--el-color-primary);outline-offset:2px}
 pre{white-space:pre-wrap;overflow:auto;max-height:300px;background:var(--workspace-page);padding:12px;border:1px solid var(--workspace-line);border-radius:6px}
 </style>

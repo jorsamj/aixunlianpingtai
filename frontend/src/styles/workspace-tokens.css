@@ -9,6 +9,9 @@
   --ui-text-meta: #64748b;
   --ui-border: #dce3ed;
   --ui-border-soft: #e7edf5;
+  --ui-border-hairline: #ebf0f7;
+  --ui-table-hover: #f7f9fc;
+  --ui-table-selected: #eef3ff;
   --ui-field-border: #dce3ed;
   --ui-field-bg: #f8fafc;
   --ui-primary: #315be8;
@@ -49,8 +52,8 @@
   --ui-font-metric: 20px;
   --ui-font-code: ui-monospace, Consolas, monospace;
   --ui-leading: 1.5;
-  --ui-weight-label: 550;
-  --ui-weight-heading: 600;
+  --ui-weight-label: 600;
+  --ui-weight-heading: 700;
   --ui-weight-card: 600;
   --ui-control-height: 36px;
   --ui-action-compact-height: 30px;
@@ -132,6 +135,11 @@
   --el-disabled-bg-color: var(--ui-control-disabled);
   --el-disabled-text-color: var(--ui-control-muted);
   --el-disabled-border-color: var(--ui-border);
+  --el-button-disabled-bg-color: var(--ui-control-disabled);
+  --el-button-disabled-text-color: var(--ui-control-muted);
+  --el-button-disabled-border-color: var(--ui-border);
+  --el-table-border-color: var(--ui-border-hairline);
+  --el-table-border: 1px solid var(--ui-border-hairline);
   --el-border-color: var(--ui-border);
   --el-border-color-light: var(--ui-border);
   --el-border-radius-base: var(--ui-radius-control);

@@ -1,6 +1,26 @@
 /* Both Vue entries load this stylesheet. Popper and modal styles apply to
    Element Plus surfaces teleported outside either application container. */
 .el-button, .el-form-item__label { font-weight: var(--ui-weight-label); }
+.el-button { border-radius: var(--ui-radius-control); font-family: var(--ui-font); }
+button, input, select, textarea { font-family: var(--ui-font); }
+.el-input__inner, .el-textarea__inner, .el-select__wrapper, .el-select__input,
+.el-select__placeholder, .el-radio-button__inner, .el-checkbox__label { font-family: var(--ui-font); }
+.el-button.is-disabled, .el-button.is-disabled:hover, .el-button.is-disabled:focus-visible {
+  cursor: not-allowed;
+  box-shadow: none;
+  filter: none;
+}
+.el-button.is-disabled:not(.is-link):not(.is-text):not(.is-plain) {
+  background-color: var(--ui-control-disabled);
+  border-color: var(--ui-border);
+  color: var(--ui-control-muted);
+  opacity: 1;
+}
+.el-button.el-button--small:not(.is-link,.is-text) {
+  min-block-size: var(--ui-action-compact-height);
+  padding-inline: 10px;
+  font-size: var(--ui-font-small);
+}
 .el-button:not(.el-button--small,.el-button--large,.is-link,.is-text,.is-circle,.workspace-action-icon,.el-dropdown__caret-button) {
   min-block-size:var(--workspace-action-height,var(--ui-control-height));
   padding-inline:var(--workspace-action-inline,var(--ui-action-inline));
@@ -144,19 +164,39 @@
   outline: none;
 }
 .el-table {
-  --el-table-header-bg-color: var(--workspace-page);
-  --el-table-border-color: var(--workspace-line);
-  --el-table-row-hover-bg-color: var(--workspace-hover);
-  --el-table-header-text-color: var(--workspace-muted);
+  --el-table-header-bg-color: var(--ui-surface-muted);
+  --el-table-border-color: var(--ui-border-hairline);
+  --el-table-row-hover-bg-color: var(--ui-table-hover);
+  --el-table-current-row-bg-color: var(--ui-table-selected);
+  --el-table-header-text-color: var(--ui-text-secondary);
+  font-size: var(--ui-font-secondary);
+  line-height: var(--ui-leading);
+  font-variant-numeric: tabular-nums;
 }
-.el-table .el-table__cell { padding-block: 9px; }
-.el-table th.el-table__cell { font-weight: 600; }
+.el-table .el-table__inner-wrapper::before { background-color: var(--ui-border-soft); }
+.el-table .el-table__cell { padding-block: 10px; }
+.el-table th.el-table__cell {
+  background: var(--ui-surface-muted);
+  border-bottom: 1px solid var(--ui-border-hairline);
+  font-size: var(--ui-font-small);
+  font-weight: var(--ui-weight-label);
+  letter-spacing: .01em;
+}
 .el-table th.el-table__cell .cell {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.el-table td.el-table__cell { border-bottom-color: var(--ui-border-hairline); }
+.el-table .el-table__body tr:last-child td.el-table__cell { border-bottom-color: transparent; }
+.el-table__row:hover > td.el-table__cell { background: var(--ui-table-hover); }
+.el-table__row.current-row > td.el-table__cell,
+.el-table__row:has(.el-checkbox.is-checked) > td.el-table__cell { background: var(--ui-table-selected); }
 .el-table .el-table__cell:has(.el-button, .el-checkbox, .el-select) { vertical-align: middle; }
+.el-table .el-table__empty-text {
+  font-size: var(--ui-font-secondary);
+  color: var(--ui-text-secondary);
+}
 .el-pagination { flex-wrap: wrap; row-gap: 6px; min-inline-size: 0; }
 .el-pagination :is(.el-pagination__total,.el-pagination__jump,.el-pagination__sizes) { flex: none; white-space: nowrap; }
 .el-table .el-button, .el-dialog__footer .el-button, .el-pagination button { flex-shrink: 0; }
@@ -257,6 +297,7 @@
   background: var(--status-bg, var(--ui-status-unknown-bg));
   color: var(--status-ink, var(--ui-status-unknown));
   font: var(--ui-weight-label) var(--ui-font-small) / 1.35 var(--ui-font);
+  white-space: nowrap;
 }
 .workspace-status .el-icon { flex: none; }
 .workspace-status-dot {
