@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import {readCachedSnapshot,refreshReadSnapshot,type ReadSnapshot} from './workspace-read-cache';
 import NegativeCategorySelect from '../components/NegativeCategorySelect.vue';
 import {computed,onBeforeUnmount,ref,watch} from 'vue';
 import {useRoute,useRouter} from 'vue-router';
@@ -18,6 +19,12 @@ type AnnotationConflict={image_id:string;version:number;box_count:number};
 const {projectId}=defineProps<{projectId:string}>();
 const project=encodeURIComponent(projectId),workspace=useWorkspace(),actorKey=workspace.actorKey;
 const route=useRoute(),router=useRouter();
+let searchTimer:number|undefined;
+function schedulePoolSearch(){
+ window.clearTimeout(searchTimer);
+ searchTimer=window.setTimeout(()=>void browse(),300);
+}
+onBeforeUnmount(()=>window.clearTimeout(searchTimer));
 const hasMaterialParam=route.query.material_id!==undefined;
 const requestedSingle=typeof route.query.material_id==='string'&&route.query.material_id.trim()?route.query.material_id.trim():'';
 const hasTransferParam=route.query.pool_transfer!==undefined;
@@ -184,7 +191,17 @@ async function readRows(signal:AbortSignal,pageNumber:number,requestedSize:numbe
 }
 async function loadRows(signal:AbortSignal,pageNumber=page.value,requestedSize=pageSize.value){
  const filter=currentFilter();
- const value=await readRows(signal,pageNumber,requestedSize);
+ const snapshot:ReadSnapshot={projectId,group:'negative-pool',
+  identity:JSON.stringify([filter,pageNumber,requestedSize]),ttlMs:30_000};
+ const read=(requestSignal:AbortSignal)=>readRows(requestSignal,pageNumber,requestedSize);
+ if(!catalog.value&&!loaded.value){
+  const cached=readCachedSnapshot<Awaited<ReturnType<typeof readRows>>>(snapshot);
+  if(cached?.page===pageNumber){
+   rows.value=cached.items;total.value=cached.total;totalPages.value=cached.totalPages;
+   hasNext.value=cached.hasNext;loaded.value=true;
+  }
+ }
+ const value=await (catalog.value?read(signal):refreshReadSnapshot(snapshot,read,signal));
  if(signal.aborted)return;
  if(catalog.value&&initialSelectionPending){
   initialSelectionPending=false;
@@ -256,6 +273,7 @@ function changeBrowseDomain(value:unknown){
  void browse(1);
 }
 async function browse(pageNumber?:number,requestedSize=pageSize.value){
+ window.clearTimeout(searchTimer);
  if(pageNumber===undefined){
   const ids=uncategorized.value?[]:[...new Set(categoryIds.value.filter(Boolean))].sort();
   if(uncategorized.value)categoryIds.value=[];
@@ -424,14 +442,14 @@ const reviewName:Record<string,string>={confirmed_empty:'已确认无目标',ann
   <el-alert v-if="journalIssue" :title="journalIssue" type="warning" :closable="false"/>
   <p v-if="selectionNote" role="status">{{selectionNote}}</p>
   <el-alert v-if="error" :title="error" type="error" :closable="false"/>
-  <p v-if="error&&rows.length" class="stale-note">以下仍是上一次成功读取的结果，不代表当前筛选条件。</p>
+  <p v-if="!pageCurrent&&rows.length" class="stale-note" role="status">{{error?'显示上次读取的素材，请重新查询。':'正在核对公共池 · 显示上次读取结果'}}</p>
   <p v-if="message" role="status">{{message}}</p>
   <div v-if="pending" class="pool-tools"><el-button :disabled="busy" @click="recover">查询待确认操作回执</el-button><el-button v-if="gtPending" :disabled="busy" @click="resumeTransfer">按原请求继续处理</el-button></div>
   <form class="pool-query material-pool-controls" aria-label="公共池筛选" @submit.prevent="browse()">
-   <el-input class="pool-search" v-model="query" aria-label="搜索素材" placeholder="搜索素材名称"/>
+   <el-input class="pool-search" v-model="query" aria-label="搜索素材" placeholder="搜索素材名称" @input="schedulePoolSearch"/>
    <div v-if="!catalog" class="pool-query-filters">
     <NegativeCategorySelect v-model="categoryIds" :categories="categories" :loading="categoryBusy" :read-error="categoryError" label="分类筛选" multiple placeholder="全部分类（可多选）"/>
-    <el-select v-model="review" aria-label="审核状态" placeholder="全部审核状态"><el-option value="" label="全部审核状态"/><el-option value="confirmed_empty" label="已确认无目标"/><el-option value="annotated" label="已标注"/><el-option value="unannotated" label="未标注"/><el-option value="stale" label="待复核"/></el-select>
+    <el-select v-model="review" aria-label="审核状态" placeholder="全部审核状态" @change="()=>browse()"><el-option value="" label="全部审核状态"/><el-option value="confirmed_empty" label="已确认无目标"/><el-option value="annotated" label="已标注"/><el-option value="unannotated" label="未标注"/><el-option value="stale" label="待复核"/></el-select>
     <el-checkbox v-model="uncategorized" :disabled="categoryBusy||categoryIds.length>0">未分类</el-checkbox>
     <el-button v-if="categoryIds.length||uncategorized" class="workspace-action-ghost" @click="clearDraftCategories">清空已选分类</el-button>
    </div>
@@ -512,12 +530,17 @@ const reviewName:Record<string,string>={confirmed_empty:'已确认无目标',ann
     <MaterialPreview v-else-if="detail" full workbench :image="detail.image" :project-id="projectId" :boxes="detail.annotation.boxes"/>
     <el-skeleton v-else :rows="3" animated/>
     <p v-if="detail?.boxes_truncated">仅展示当前接口返回的标注框。正式框数 {{detail.boxes_total}}。</p>
+    <div v-if="detail&&!catalog" class="pool-tools">
+     <router-link :to="{name:'formal-annotation',params:{projectId},query:{image:detail.image.id,back:route.fullPath}}">核对标注或恢复待标注</router-link>
+     <router-link :to="{name:'materials',params:{projectId},query:{detail:detail.image.id,returnTo:route.fullPath}}">在素材库处理删除</router-link>
+    </div>
    </template>
   </el-dialog>
   <el-dialog :model-value="!!confirmation" title="确认公共池操作" width="min(620px, calc(100vw - 24px))" @close="confirmation=null">
    <p>已选 {{selected.length}} 张<span v-if="selected.length>visibleNames.length">，其中 {{selected.length-visibleNames.length}} 张来自其他页</span>。</p>
    <p v-if="visibleNames.length">{{visibleNames.join('、')}}</p>
    <p v-if="confirmation==='set'">当前选择的分类将替换这些素材的原分类。</p>
+   <p v-if="confirmation==='remove'">本操作解除公共池及算法池关联。正式标注和素材删除可从素材详情处理。</p>
    <template v-if="confirmation==='add'">
     <p v-if="preflighting" role="status">正在预检当前正式标注…</p>
     <el-alert v-else-if="preflightError" :title="preflightError" type="error" :closable="false"/>

@@ -590,7 +590,68 @@ function assertFinalActionReady(){
  const blocker=finalActionBlocker();
  if(blocker)throw new Error(blocker);
 }
-async function load(){if(!algorithmId)return;const epoch=++loadEpoch;busy.value=true;ready.value=false;try{void refreshTrainingDevices(epoch);const response=await request<any>(`/api/v12/projects/${encodeURIComponent(projectId)}/algorithms/${encodeURIComponent(algorithmId)}`,{signal:controller.signal});if(epoch!==loadEpoch)return;asset.value=response.algorithm;try{const pb:any=await request(`/api/v63/external-algorithm-platform/projects/${encodeURIComponent(projectId)}/algorithms/${encodeURIComponent(algorithmId)}/pretrained-bases`,{signal:controller.signal});pretrainedBases.value=pb.items||[];}catch{pretrainedBases.value=[];}let resolution:any=null;try{resolution=await request(`/api/v63/external-algorithm-platform/projects/${encodeURIComponent(projectId)}/algorithms/${encodeURIComponent(algorithmId)}/base-resolution`,{signal:controller.signal});}catch{resolution=null;}if(epoch!==loadEpoch)return;baseResolution.value=resolution;applyCreationBase(resolution);Object.assign(draft.config,defaults,{imgsz:null},trainingInheritedDefaults(asset.value));const [options,benchmarkView]:any=await Promise.all([trainingApi.loadTrainingOptions(projectId,algorithmId,controller.signal),trainingApi.loadTrainingBenchmark(projectId,algorithmId,controller.signal).catch((cause:Error)=>({available:false,reason:'固定 Test 基准读取失败，请刷新后再启用复用：'+cause.message}))]);if(epoch!==loadEpoch)return;targets.value=options.targets||[];serverPresets.value=options.training_presets||null;targetId.value=targets.value.find(row=>row.status==='ready')?.id||'';chooseTarget();changeMode();benchmark.value=benchmarkView;try{const saved=JSON.parse(sessionStorage.getItem(draftStorageKey.value)||'null');if(saved?.draft?.algorithmId===algorithmId){Object.assign(draft,createTrainingDraft(saved.draft));if(baseMode.value==='authoritative'){draft.baseVersionId=String(creationBase.value?.version_id||'');}else{draft.baseVersionId='';}if(saved.targetId){targetId.value=targets.value.some(t=>t.id===saved.targetId)?saved.targetId:'';engineKey.value=target.value?.algorithms?.some((a:any)=>a.key===saved.engineKey)?saved.engineKey:'';}train.value=saved.train||train.value;positive.value=saved.positive||train.value;negative.value=saved.negative||negative.value;test.value=saved.test||test.value;labels.value=train.value.summary?.positive_label_codes||[];if(saved.outputLabelScope!==outputLabelScope.value)draft.advancedLabelConfig=[];if(saved.historicalEvidence?.versionId===draft.baseVersionId&&saved.historicalEvidence.positiveRef&&saved.historicalEvidence.positiveRef===positive.value.reference)historicalEvidence.value=saved.historicalEvidence;}}catch{}await loadSource(epoch);if(epoch!==loadEpoch)return;if(trainingApi.pendingTrainingCreation(projectId,receiptScope))stage.value='unknown';legacyReceiptWarning.value=sessionStorage.getItem('training-create-pending:'+legacyReceiptScope)!==null;ready.value=true;}catch(e){if(epoch===loadEpoch)error.value=(e as Error).message}finally{if(epoch===loadEpoch)busy.value=false}}
+async function load(){
+ if(!algorithmId)return;
+ const epoch=++loadEpoch,signal=controller.signal;
+ const current=()=>epoch===loadEpoch&&!signal.aborted;
+ const project=encodeURIComponent(projectId),algorithm=encodeURIComponent(algorithmId);
+ const baseRoot=`/api/v63/external-algorithm-platform/projects/${project}/algorithms/${algorithm}`;
+ busy.value=true;ready.value=false;error.value='';
+ try{
+  void refreshTrainingDevices(epoch);
+  void request<{items?:any[]}>(`${baseRoot}/pretrained-bases`,{signal})
+   .then(result=>{if(current())pretrainedBases.value=result.items||[]})
+   .catch(()=>{if(current())pretrainedBases.value=[]});
+  const [response,resolution,options,benchmarkView]=await Promise.all([
+   request<{algorithm:any}>(`/api/v12/projects/${project}/algorithms/${algorithm}`,{signal}),
+   request(`${baseRoot}/base-resolution`,{signal}).catch(()=>null),
+   trainingApi.loadTrainingOptions(projectId,algorithmId,signal),
+   trainingApi.loadTrainingBenchmark(projectId,algorithmId,signal)
+    .catch((cause:Error)=>({available:false,reason:'固定 Test 基准读取失败，请刷新后再启用复用：'+cause.message})),
+  ]);
+  if(!current())return;
+  asset.value=response.algorithm;
+  baseResolution.value=resolution;
+  applyCreationBase(resolution);
+  Object.assign(draft.config,defaults,{imgsz:null},trainingInheritedDefaults(asset.value));
+  targets.value=options.targets||[];
+  serverPresets.value=options.training_presets||null;
+  targetId.value=targets.value.find(row=>row.status==='ready')?.id||'';
+  chooseTarget();
+  changeMode();
+  benchmark.value=benchmarkView;
+  restoreTrainingDraft();
+  await loadSource(epoch);
+  if(!current())return;
+  if(trainingApi.pendingTrainingCreation(projectId,receiptScope))stage.value='unknown';
+  legacyReceiptWarning.value=sessionStorage.getItem('training-create-pending:'+legacyReceiptScope)!==null;
+  ready.value=true;
+ }catch(cause){
+  if(current())error.value=(cause as Error).message;
+ }finally{
+  if(current())busy.value=false;
+ }
+}
+function restoreTrainingDraft(){
+ try{
+  const saved=JSON.parse(sessionStorage.getItem(draftStorageKey.value)||'null');
+  if(saved?.draft?.algorithmId!==algorithmId)return;
+  Object.assign(draft,createTrainingDraft(saved.draft));
+  draft.baseVersionId=baseMode.value==='authoritative'?String(creationBase.value?.version_id||''):'';
+  if(saved.targetId){
+   targetId.value=targets.value.some(row=>row.id===saved.targetId)?saved.targetId:'';
+   engineKey.value=target.value?.algorithms?.some((row:any)=>row.key===saved.engineKey)?saved.engineKey:'';
+  }
+  train.value=saved.train||train.value;
+  positive.value=saved.positive||train.value;
+  negative.value=saved.negative||negative.value;
+  test.value=saved.test||test.value;
+  labels.value=train.value.summary?.positive_label_codes||[];
+  if(saved.outputLabelScope!==outputLabelScope.value)draft.advancedLabelConfig=[];
+  if(saved.historicalEvidence?.versionId===draft.baseVersionId&&saved.historicalEvidence.positiveRef
+    &&saved.historicalEvidence.positiveRef===positive.value.reference)historicalEvidence.value=saved.historicalEvidence;
+ }catch{/* Unreadable local drafts cannot override verified initialization. */}
+}
 function inspect(){
  if(busy.value||legacyReceiptWarning.value||stage.value!=='idle')return;
  try{
@@ -743,16 +804,23 @@ void load();
 </script>
 <template>
 <section class="native-training-create" :class="{'is-embedded':embedded}" :aria-label="embedded?undefined:'创建训练任务'">
- <div ref="creationScroll" class="creation-scroll">
+  <div v-if="embedded&&baseMode==='authoritative'&&draft.baseVersionId" class="creation-iteration">
+    <span>迭代起点</span><div><strong>{{asset?.current_version_id===draft.baseVersionId?'从当前版本继续':'继承版本'}}：{{inheritedBaseFacts.versionLabel}}</strong>
+     <small v-if="inheritedBaseFacts.modelFile">{{inheritedBaseFacts.modelFile}}</small></div>
+  </div>
   <ol v-if="embedded" class="creation-steps" aria-label="训练创建步骤">
-    <li v-for="(label,index) in steps" :key="label" :aria-current="step===index+1?'step':undefined"><span>{{index+1}}</span> {{label}}</li>
+    <li v-for="(label,index) in steps" :key="label" :aria-current="step===index+1?'step':undefined">
+      <button type="button" :disabled="busy||!ready||stage!=='idle'" :aria-pressed="step===index+1"
+        @click="changeStep(index+1)"><span>{{index+1}}</span> {{label}}</button>
+    </li>
   </ol>
+ <div ref="creationScroll" class="creation-scroll">
   <h2 v-if="embedded" ref="stepHeading" class="creation-step-heading workspace-sr-only" tabindex="-1">{{steps[step-1]}}</h2>
   <header class="training-identity">
     <div>
       <span class="identity-caption">训练算法</span>
       <h2>{{asset?.name||algorithmId||'选择训练算法'}}</h2>
-      <p v-if="baseMode==='authoritative'&&draft.baseVersionId">继承 {{inheritedBaseFacts.versionLabel}}</p>
+      <p v-if="!embedded&&baseMode==='authoritative'&&draft.baseVersionId">继承 {{inheritedBaseFacts.versionLabel}}</p>
       <p v-if="source">来源版本 {{source.versionId}} · 冻结评测 {{source.evaluationId}}<template v-if="source.candidateSetId"> · 补数回执 {{source.candidateSetId}}</template></p>
     </div>
     <el-button v-if="!source&&algorithmId" :icon="Search" @click="choosingAlgorithm=true">切换算法</el-button>
@@ -852,14 +920,14 @@ void load();
 <el-form-item label="参数来源"><ul class="parameter-sources"><li v-for="item in parameterSources" :key="item.label">{{item.label}}：{{item.value}} · {{item.source}}</li><li>权重 dtype：{{inheritedActual.weight_dtype||inheritedActual.model_dtype||'未取得（服务端尚未记录该基座的训练权重精度）'}}</li></ul></el-form-item>
 <el-form-item v-for="[key,label] in (draft.trainingMode==='custom'?numericFields.slice(3):numericFields)" :key="key" :label="label"><el-input-number v-model="draft.config[key]" :disabled="draft.trainingMode!=='custom'"/></el-form-item><el-form-item label="Batch"><el-input-number v-model="draft.resource.batch" :disabled="draft.trainingMode!=='custom'"/></el-form-item><el-form-item label="Workers"><el-input-number v-model="draft.resource.workers" :disabled="draft.trainingMode!=='custom'"/></el-form-item><el-form-item label="Cache"><el-select v-model="draft.resource.cache" :disabled="draft.trainingMode!=='custom'"><el-option v-for="value in ['False','True','ram','disk']" :key="value" :value="value" :label="value"/></el-select></el-form-item><el-form-item label="评测指标"><el-select v-model="draft.config.eval_metric" :disabled="draft.trainingMode!=='custom'"><el-option value="map50" label="mAP50"/><el-option value="map50_95" label="mAP50-95"/></el-select></el-form-item><el-form-item label="Optimizer"><el-input v-model="draft.config.optimizer" :disabled="draft.trainingMode!=='custom'"/></el-form-item><el-checkbox v-for="[key,label] in booleanFields" :key="key" v-model="draft.config[key]" :disabled="draft.trainingMode!=='custom'">{{label}}</el-checkbox></div></details><details class="training-advanced"><summary>跨设备颜色鲁棒性</summary><p v-if="draft.splitMode==='fixed_zip_train_val_test'">固定 ZIP 划分使用已确认的原始成员。若全局启用了增强，请关闭本任务的跨设备颜色鲁棒性。</p><p v-else>仅训练集生成增强副本，Val 与 Test 保留原图；实际增强数量以 Worker 回执为准。</p><el-select v-model="draft.robustness_policy.mode" @change="robustnessMode"><el-option value="inherit" label="继承全局默认"/><el-option value="enabled" label="本任务启用"/><el-option value="disabled" label="本任务禁用"/></el-select><template v-if="draft.robustness_policy.mode==='enabled'"><el-select v-model="draft.robustness_policy.selection.mode"><el-option value="ratio" label="按训练集比例"/><el-option value="count" label="按数量"/><el-option value="manual" label="手动选图"/></el-select><el-input-number v-if="draft.robustness_policy.selection.mode==='ratio'" v-model="draft.robustness_policy.selection.ratio" :min="1" :max="100"/><el-input-number v-if="draft.robustness_policy.selection.mode==='count'" v-model="draft.robustness_policy.selection.count" :min="1"/><div v-if="draft.robustness_policy.selection.mode==='manual'"><el-button :disabled="!train.count" @click="picker='robustness'">选择训练范围内增强原图</el-button><span>已选 {{draft.robustness_policy.selection.image_ids?.length||0}} 张</span></div><el-form-item label="每图副本数"><el-input-number v-model="draft.robustness_policy.copies" :min="1" :max="3"/></el-form-item><el-form-item label="随机种子"><el-input-number v-model="draft.robustness_policy.seed" :min="0"/></el-form-item><el-checkbox-group v-model="draft.robustness_policy.presets"><el-checkbox v-for="value in ['bt601_limited','bt601_full','bt709_limited','bt709_full']" :key="value" :value="value">{{value}}</el-checkbox></el-checkbox-group></template></details><details class="training-advanced"><summary>训练结束自动转换</summary><el-checkbox-group v-model="draft.config.auto_convert_targets"><el-checkbox value="ascend">华为 Atlas</el-checkbox><el-checkbox value="rockchip">瑞芯微</el-checkbox><el-checkbox value="sophon">算能</el-checkbox></el-checkbox-group></details><section v-if="draft.splitMode!=='fixed_zip_train_val_test'"><h2>正式素材诊断</h2><el-button :disabled="busy||!train.count" @click="diagnose">执行正式素材诊断</el-button><template v-if="diagnosis"><p>问题 {{diagnosis.issue_count||0}} 项；每次最多展示 50 项。内容重叠须回到 Train / Test 选择调整，不提供直接排除。</p><el-checkbox-group v-model="diagnosisSelected"><div v-for="row in (diagnosis.items||[])" :key="row.image_id+':'+row.issue_type"><el-checkbox :value="row.image_id" :disabled="!!draft.trainSelectionRef||(diagnosis.items||[]).some((item:any)=>item.image_id===row.image_id&&item.issue_type==='content_hash_leakage')">{{row.filename||row.image_id}} · {{row.issue_type}}</el-checkbox></div></el-checkbox-group><el-button :disabled="busy||!!draft.trainSelectionRef||!diagnosisSelected.length" @click="resolveExclusion">核验人工选择的排除范围</el-button></template><el-dialog append-to-body :model-value="!!resolvedExclusion" title="确认仅调整本次训练选择" :close-on-click-modal="false" @close="resolvedExclusion=null"><p>将从本次 Train / Test 选择排除 {{resolvedExclusion?.matching_image_ids?.length||0}} 张；保留素材库、正式 GT 与历史证据。</p><el-checkbox v-model="exclusionConfirmed">我已审核上述问题，确认仅从本次训练选择中排除</el-checkbox><template #footer><el-button @click="resolvedExclusion=null">取消</el-button><el-button :disabled="!exclusionConfirmed||busy" @click="applyExclusion">确认排除并重新核验</el-button></template></el-dialog></section><section v-if="draft.splitMode!=='fixed_zip_train_val_test'"><h2>评测与背景核验</h2><p v-if="recommendation">实时建议仅作参考，不覆盖当前草稿：{{ recommendation.recommendation||recommendation }}</p><el-checkbox v-model="draft.benchmarkReuseEnabled" :disabled="!benchmark?.available||!!source">复用当前版本基准 Test · {{benchmark?.test_image_count||0}} 张</el-checkbox><p>{{benchmark?.reason}}</p><el-checkbox :model-value="backgroundConfirmed" @update:model-value="setBackgroundConfirmation">我确认审核本次训练范围内全部背景素材，允许后台正式资格核验</el-checkbox><el-button @click="previewNegatives" :disabled="busy||!train.count||(!!draft.trainSelectionRef&&(!negative.count||!!negative.reference))">预览待确认负样本证据</el-button><template v-if="negativePreview"><p>待确认 {{negativePreview.pending_count}} 张</p><ul><li v-for="row in negativePreview.pending_preview" :key="row.image_id">{{row.filename||row.image_id}}</li></ul><el-checkbox v-model="negativeConfirmed">我已人工核对当前标签目标不存在，确认以上负样本证据</el-checkbox><el-button :disabled="busy||!negativeConfirmed" @click="confirmNegatives">确认负样本</el-button></template></section></div></div>
 <aside class="training-summary" aria-label="训练摘要">
-  <h2><el-icon><Setting /></el-icon>训练摘要</h2>
+  <h2><el-icon><Setting /></el-icon>本次训练摘要</h2>
   <dl>
     <div v-if="currentVersionName"><dt>当前使用版本</dt><dd>{{currentVersionName}}</dd></div>
     <div v-if="latestVersion&&currentVersionName!==(latestVersion.version_name||latestVersion.version_id)"><dt>最新业务版本</dt><dd>{{latestVersion.version_name||latestVersion.version_id}}</dd></div>
     <div><dt>本次训练基座</dt><dd>{{baseSummaryLabel}}</dd></div>
     <div v-if="baseMode==='mother'&&draft.config.model&&selectedMotherLabel&&selectedMotherLabel!==draft.config.model"><dt>母模型资产引用</dt><dd class="workspace-ellipsis" :title="draft.config.model"><code>{{draft.config.model}}</code></dd></div>
     <div><dt>运行资源</dt><dd>{{target?.name||'尚未选择'}}</dd></div>
-    <template v-if="embedded&&step>=2">
+    <template v-if="embedded">
       <div><dt>训练算法</dt><dd>{{asset?.name||algorithmId}}</dd></div>
       <div><dt>队列优先级</dt><dd>{{draft.priority??'未设置'}}</dd></div>
       <div><dt>设备策略</dt><dd>{{devices.find(row=>row.id===draft.resource.device)?.label||draft.resource.device||'自动'}}</dd></div>
@@ -913,10 +981,15 @@ void load();
 .creation-single .training-main:empty{display:none}
 @media(min-width:800px){.creation-single .training-summary dl{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:24px}}
 
-.creation-steps{display:flex;flex-wrap:wrap;gap:8px 18px;list-style:none;margin:0;padding:0;color:var(--workspace-text-secondary,#475569)}
-.creation-steps li{display:flex;align-items:center;gap:7px}
-.creation-steps li[aria-current]{font-weight:600;color:var(--el-color-primary)}
-.creation-steps span{display:grid;place-items:center;inline-size:24px;block-size:24px;border-radius:50%;background:var(--el-fill-color-light)}
+.creation-iteration{display:flex;align-items:center;gap:12px;padding:8px 12px;margin-bottom:12px;border:1px solid var(--ui-border);border-radius:8px;background:var(--workspace-page);font-size:13px}
+.creation-iteration span,.creation-iteration small{color:var(--workspace-muted)}
+.creation-iteration small{display:block;overflow-wrap:anywhere}
+.creation-steps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;list-style:none;margin:0 0 12px;padding:0 0 12px;border-bottom:1px solid var(--ui-border);color:var(--workspace-text-secondary,#475569)}
+.creation-steps button{width:100%;min-height:42px;display:flex;justify-content:center;align-items:center;gap:6px;padding:4px 8px;border:1px solid var(--ui-border);border-radius:7px;background:var(--workspace-page);color:inherit;font:inherit;font-weight:600;cursor:pointer}
+.creation-steps button[aria-pressed="true"]{color:var(--el-color-primary);border-color:var(--el-color-primary);background:var(--el-color-primary-light-9)}
+.creation-steps button:enabled:hover{background:var(--el-fill-color-light)}
+.creation-steps button:disabled{cursor:default}
+.creation-steps span{font-variant-numeric:tabular-nums}
 .native-training-create .creation-step-heading{font-size:18px;margin:14px 0 8px}
 .creation-plan{display:grid;gap:16px}
 .priority-hint{display:block;flex-basis:100%;color:var(--workspace-muted)}
@@ -980,10 +1053,17 @@ void load();
 .training-advanced[open] summary { margin-bottom:14px; }
 .native-training-create summary { font-weight:600;cursor:pointer; }
 .native-training-create footer { position:sticky;bottom:0;z-index:2;background:var(--workspace-surface,#fff);border-top:1px solid var(--workspace-line);display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;padding:10px 12px;margin-top:4px; }
+.native-training-create.is-embedded{display:flex;flex:1;flex-direction:column;min-height:0;min-width:0;margin:0}
+.is-embedded .creation-scroll{flex:1;overflow:auto;min-height:0;overscroll-behavior:contain}
+.is-embedded .training-summary{top:0;background:var(--workspace-page);box-shadow:none}
+.is-embedded .training-summary dd{text-align:right}
+.native-training-create.is-embedded .creation-footer{position:static;margin-top:0;flex-shrink:0}
 @media(max-width:600px){
- .native-training-create.is-embedded{display:flex;flex:1;flex-direction:column;min-height:0;min-width:0;margin:0}
- .is-embedded .creation-scroll{overflow:auto;min-height:0;overscroll-behavior:contain;padding:12px}
- .native-training-create.is-embedded .creation-footer{position:static;margin-top:0;padding:8px 12px max(8px,env(safe-area-inset-bottom));flex-shrink:0;gap:6px}
+ .creation-steps{gap:4px;padding-inline:8px}
+ .creation-steps button{font-size:12px;padding-inline:4px;gap:3px}
+ .creation-iteration{margin-inline:8px}
+ .is-embedded .creation-scroll{padding:12px}
+ .native-training-create.is-embedded .creation-footer{padding:8px 12px max(8px,env(safe-area-inset-bottom));gap:6px}
  .creation-footer :deep(.el-button + .el-button){margin-left:0}
 }
 @supports (backdrop-filter:blur(8px)) {

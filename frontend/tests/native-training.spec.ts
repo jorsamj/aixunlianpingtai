@@ -1,6 +1,48 @@
 import {test,expect} from '@playwright/test';
 import {resolve} from 'node:path';
 import {uxSample} from './ux-sample-evidence';
+
+test('linked training creation uses the shared dialog and returns to its filtered algorithm page',async({page},info)=>{
+ const algorithm={id:'a',name:'高空安全带检测',algorithm_type:'yolo_ultralytics',versions:[]};
+ await page.route('**/app/**',route=>{
+  const path=new URL(route.request().url()).pathname.slice(5)||'index.html';
+  return route.fulfill({path:resolve('../static/vue-app',path),
+   contentType:path.endsWith('.js')?'text/javascript':path.endsWith('.css')?'text/css':'text/html'});
+ });
+ await page.route('**/api/**',route=>{
+  const path=new URL(route.request().url()).pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'operator'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离项目'}]});
+  if(path==='/api/v12/projects/p/algorithms/a')return route.fulfill({json:{algorithm}});
+  if(path==='/api/v12/projects/p/algorithms')return route.fulfill({json:{ok:true,project_id:'p',items:[],total:0,page:1,page_size:12}});
+  if(path.endsWith('/base-resolution'))return route.fulfill({json:{creation_base:{allowed:true,version_id:''}}});
+  if(path.endsWith('/pretrained-bases'))return route.fulfill({json:{items:[]}});
+  if(path==='/api/training_options')return route.fulfill({json:{targets:[]}});
+  if(path==='/api/v62/training-devices')return route.fulfill({json:{ok:true,options:[]}});
+  return route.fulfill({status:404,json:{detail:'unexpected '+path}});
+ });
+ const back='/projects/p/algorithms?query=fixture';
+ const query=new URLSearchParams({algorithm:'a',dialog:'1',back});
+ await page.goto('/app/#/projects/p/training/create?'+query);
+ const dialog=page.getByRole('dialog',{name:'创建训练任务',exact:true});
+ await expect(dialog.getByRole('region',{name:'模型与训练资源'})).toBeVisible();
+ for(const [width,height] of [[1366,768],[1440,900],[1920,1080]]){
+  await page.setViewportSize({width,height});
+  const body=dialog.locator('.el-dialog').boundingBox();
+  const bounds=await body;
+  expect(bounds).not.toBeNull();
+  expect(Math.abs(bounds!.x-(width-bounds!.width)/2)).toBeLessThan(2);
+  await expect(dialog.getByRole('button',{name:'下一步',exact:true})).toBeInViewport();
+  await page.screenshot({path:info.outputPath(`training-linked-${width}x${height}.png`),animations:'disabled'});
+ }
+ await dialog.getByRole('button',{name:'2 训练方案',exact:true}).click();
+ await expect(dialog.getByRole('button',{name:'2 训练方案',exact:true})).toHaveAttribute('aria-pressed','true');
+ await dialog.getByRole('button',{name:'1 数据与模型',exact:true}).click();
+ await expect(dialog.getByRole('region',{name:'模型与训练资源'})).toBeVisible();
+ await dialog.getByRole('button',{name:'取消',exact:true}).click();
+ await expect(page).toHaveURL(/algorithms\?query=fixture$/);
+});
+
 for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','union-retry','picker-cancel-race','test-picker-explicit-train','test-picker-frozen-train','fixed-zip','sel01b','transfer-preview-race','provider-scope','advanced-output-labels','device-gated','device-retry','device-unavailable','device-draft','device-stale-algorithm','device-stale-project','device-scheduler','creation-receipt-unknown','creation-rejected']) test('native training: '+variant,async({page},info)=>{
  const overlay=variant==='overlay';
  const unknownCreation=variant==='creation-receipt-unknown';

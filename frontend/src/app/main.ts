@@ -1,10 +1,11 @@
 import {createApp,ref,h} from 'vue';
 import {createPinia,defineStore} from 'pinia';
-import {createRouter,createWebHashHistory} from 'vue-router';
+import {createRouter,createWebHashHistory,type LocationQueryRaw} from 'vue-router';
 import ElementPlus from 'element-plus';
 import zhCn from 'element-plus/es/locale/lang/zh-cn';
 import 'element-plus/dist/index.css';
 import {request,login} from './http';
+import {activateReadSnapshotScope} from './workspace-read-cache';
 import App from './App.vue';
 import '../styles/workspace-tokens.css';
 import '../styles/workspace-controls.css';
@@ -19,6 +20,13 @@ export function workspaceActorKey(session:WorkspaceSession){
     ? JSON.stringify([session.provider||'',session.user.username]) : '';
 }
 export const workspaceSessionNotice='changlian-session-changed';
+const savedBrowseView=new Map<string,{query:LocationQueryRaw;top:number}>();
+const browseQueryKeys:Record<string,string[]>={
+  'training-tasks':['query','status','kind','group','algorithm','priority','cursor','previous'],
+  materials:['query','label','annotation_state','sample_kind','processing_status','quality_status',
+    'storage_source_id','source_batch_id','created_from','created_to','dataset_id','page','layout','density'],
+  algorithms:['query','algorithm_type','industry','source_type','training_state','category_ids','sort','page'],
+};
 export function notifyWorkspaceSessionChange(){
   try{
     const channel=new BroadcastChannel(workspaceSessionNotice);
@@ -53,6 +61,8 @@ export const useWorkspace=defineStore('workspace',()=>{
     projects.value=await request<Project[]>('/api/projects');
   })().catch(error=>{ready=undefined;throw error})}
   function invalidate(){
+    activateReadSnapshotScope('','');
+    savedBrowseView.clear();
     invalidated.value=true;
     projects.value=[];
     username.value='';
@@ -92,7 +102,12 @@ export const useWorkspace=defineStore('workspace',()=>{
   }
   return {projects,username,actorKey,checking,invalidated,load,refreshAccess,waitForAccess};
 });
-export const router=createRouter({history:createWebHashHistory('/app/'),routes:[
+export const router=createRouter({history:createWebHashHistory('/app/'),
+  scrollBehavior(to,from,saved){
+    if(to.path===from.path||to.query.return_scroll)return false;
+    return saved||{top:savedBrowseView.get(to.path)?.top||0};
+  },
+  routes:[
   {path:'/',component:{render:()=>h('p','当前账号没有可用项目。')}},
   {path:'/projects/:projectId/algorithms',name:'algorithms',component:()=>import('./Algorithms.vue')},
   {path:'/projects/:projectId/materials/negative-pool',name:'public-negative-pool',props:true,component:()=>import('./PublicNegativePool.vue')},
@@ -129,7 +144,7 @@ export const router=createRouter({history:createWebHashHistory('/app/'),routes:[
     mergeCompatibleReportBack(query,String(to.params.projectId),'algorithms');
     return {name:'algorithms',params:{projectId:to.params.projectId},query,state:to.state};
   }},
-  {path:'/projects/:projectId/training/create',name:'training-create',component:()=>import('./TrainingCreate.vue')},
+  {path:'/projects/:projectId/training/create',name:'training-create',component:()=>import('./TrainingCreateEntry.vue')},
   {path:'/projects/:projectId/ai/tasks',name:'ai-tasks',component:()=>import('./AiTasks.vue')},
   {path:'/projects/:projectId/ai/create',name:'ai-create',redirect:to=>({name:'ai-tasks',params:{projectId:to.params.projectId},query:{...to.query,create:'1'},state:to.state})},
   {path:'/projects/:projectId/ai/cleaning',name:'native-cleaning',component:()=>import('./NativeCleaning.vue')},
@@ -149,11 +164,27 @@ export const router=createRouter({history:createWebHashHistory('/app/'),routes:[
   {path:'/:pathMatch(.*)*',name:'not-found',component:{render:()=>h('p','页面不存在，请从侧栏选择业务入口。')}},
 ]});
 // Root layout is outside RouterView; each project/route gets a fresh page scope.
-router.beforeEach(async to=>{
+router.beforeEach(async (to,from)=>{
   const store=useWorkspace();
   try{await store.waitForAccess()}catch{return false}
   if(store.invalidated)return false;
   if(to.path==='/')return store.projects.length?{name:'algorithms',params:{projectId:store.projects[0].id}}:true;
   if(to.params.projectId&&!store.projects.some(project=>project.id===to.params.projectId))return {name:'not-found',params:{pathMatch:['unknown-project']}};
+  if(to.params.projectId!==from.params.projectId){
+    savedBrowseView.clear();
+    return;
+  }
+  if(to.path===from.path)return;
+  const keys=browseQueryKeys[String(from.name)];
+  if(keys){
+    const query=Object.fromEntries(keys.filter(key=>from.query[key]!==undefined).map(key=>[key,from.query[key]]));
+    savedBrowseView.set(from.path,{query,top:Math.max(0,window.scrollY)});
+  }
+  const previous=savedBrowseView.get(to.path);
+  if(previous&&Object.keys(previous.query).length&&!Object.keys(to.query).length)
+    return {path:to.path,query:previous.query};
+});
+router.afterEach((to,_from,failure)=>{
+  if(!failure)activateReadSnapshotScope(useWorkspace().actorKey,String(to.params.projectId||''));
 });
 createApp(App).use(createPinia()).use(router).use(ElementPlus,{locale:zhCn}).mount('#app');

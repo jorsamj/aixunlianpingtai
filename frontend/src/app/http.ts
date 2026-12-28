@@ -1,5 +1,24 @@
 import {messageFromApiError,withRequestDeadline} from '../../../static/modules/api.js';
-export function login(){location.replace('/login?next='+encodeURIComponent(location.pathname+location.search+location.hash))}
+import {activateReadSnapshotScope,invalidateReadSnapshots} from './workspace-read-cache';
+export function login(){
+  activateReadSnapshotScope('','');
+  location.replace('/login?next='+encodeURIComponent(location.pathname+location.search+location.hash));
+}
+function invalidateMutationSnapshots(url:string){
+  const path=url.split('?')[0];
+  if(/^\/api\/v39\/deploy\/resources(?:\/|$)/.test(path)){
+    invalidateReadSnapshots(['conversion-resources','conversion-catalog']);
+    return;
+  }
+  const match=/^\/api\/(?:v\d+\/)?projects\/([A-Za-z0-9_-]+)\/(.+)$/.exec(path);
+  if(!match)return;
+  const [,projectId,operation]=match;
+  if(/^algorithms(?:\/|$)/.test(operation))invalidateReadSnapshots(['algorithms','versions'],projectId);
+  if(/^(?:tasks|train|training\/jobs)(?:\/|$)/.test(operation))invalidateReadSnapshots(['training-tasks'],projectId);
+  if(/^(?:images|annotations|materials|material-batches|negative-pool|uploads)(?:\/|$)/.test(operation)&&
+    !/(?:\/preflight|\/resolve|\/preview|\/operations\/[^/]+\/status)$/.test(operation))
+    invalidateReadSnapshots(['materials','negative-pool'],projectId);
+}
 function objectRecord(value:unknown):Record<string,unknown>{
   return value&&typeof value==='object'?value as Record<string,unknown>:{};
 }
@@ -38,22 +57,24 @@ async function apiError(response:Response,mutation:boolean,allowPlainText=false)
     outcome:mutation&&(status===408||status===429||status>=500)?'UNKNOWN':undefined,
   });
 }
+export async function readApiJson<T>(response:Response,mutation=false):Promise<T>{
+  if(!response.ok)throw await apiError(response,mutation);
+  try{return await response.json() as T}
+  catch{
+    // JSON callers require a valid response, including a receipt for writes.
+    throw Object.assign(new Error(`响应缺少有效 JSON（HTTP ${response.status}）`),{
+      httpStatus:response.status,code:'INVALID_JSON_RESPONSE',outcome:mutation?'UNKNOWN':undefined,
+    });
+  }
+}
 export function request<T>(url:string,options:RequestInit={},timeoutMs?:number):Promise<T>{
   const mutation=!!options.method&&!['GET','HEAD'].includes(options.method.toUpperCase());
   return withRequestDeadline(async signal=>{
     const headers=new Headers(options.headers);
     if(!(options.body instanceof FormData)&&!headers.has('Content-Type'))headers.set('Content-Type','application/json');
     const response=await fetch(url,{...options,credentials:'same-origin',signal,headers});
-    if(!response.ok)throw await apiError(response,mutation);
-    try{return await response.json() as T}
-    catch{
-      // These callers require a JSON payload, including a receipt for writes.
-      throw Object.assign(new Error(`响应缺少有效 JSON（HTTP ${response.status}）`),{
-        httpStatus:response.status,
-        code:'INVALID_JSON_RESPONSE',
-        outcome:mutation?'UNKNOWN':undefined,
-      });
-    }
+    if(mutation&&response.ok)invalidateMutationSnapshots(url);
+    return readApiJson<T>(response,mutation);
   },{signal:options.signal||undefined,mutation,timeoutMs});
 }
 // Text responses (logs/reports) keep the same 401/deadline/cancel contract as JSON reads.

@@ -7,6 +7,7 @@ import type {MaterialContext,MaterialRow,MaterialFilters,MaterialDetail,Material
 import {materialsApi,type AnnotationCounts} from '../api/materials';
 import {getReviewLabels,type ReviewLabel} from '../api/ai-review';
 import {useReadScope} from '../composables/useReadScope';
+import {readCachedSnapshot,refreshReadSnapshot,type ReadSnapshot} from '../app/workspace-read-cache';
 import {useMaterialDelete} from '../composables/useMaterialDelete';
 import {confirmMaterialSelection,validMaterialRevision} from '../app/material-selection';
 import {storageSourcesUrl,type StorageSource} from '../app/storage-management';
@@ -231,8 +232,15 @@ function load(clamp=false,refreshCounts=false,verifyDeleteSurvivors=false){
   if(loadedContext.value!==key)page.value=null;
   const read=clamp?api.listAtOrBefore:api.list;
   const previousSelection=restoredExplicit??selected.value;
+  const filter={...applied,labels:[...(applied.labels||[])]},requestedPage=number.value;
+  const snapshot:ReadSnapshot={projectId:props.context.projectId,group:'materials',
+    identity:key,ttlMs:30_000};
+  if(!page.value&&!previousSelection.length&&!filteredAll.value){
+    const cached=readCachedSnapshot<MaterialPage>(snapshot);
+    if(cached?.page===requestedPage)page.value=cached;
+  }
   return reads.run('materials',async signal=>{
-    const value=await read(applied,number.value,signal);
+    const value=await refreshReadSnapshot(snapshot,requestSignal=>read(filter,requestedPage,requestSignal),signal);
     let verified=false;
     const revision=value.repository_revision;
     if(props.standalone&&previousSelection.length&&validMaterialRevision(revision)&&
@@ -705,6 +713,7 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
  <el-alert v-if="deletePending" type="warning" :closable="false" title="存在未完成的素材删除任务；请先核验原任务，不能新建删除计划。"><el-button size="small" @click="deletion.openTask()">查看删除任务</el-button></el-alert>
  <el-alert v-if="reads.errors.materials" :title="reads.errors.materials" type="error" :closable="false"/>
  <p v-if="reads.errors.materials&&page" role="status">当前显示上次读取结果，请重试刷新。</p>
+ <p v-else-if="reads.busy.materials&&page" role="status">正在更新素材 · 显示上次读取结果</p>
  <el-alert v-if="reads.errors.selection" :title="reads.errors.selection" type="error" :closable="false"/>
  <p v-if="selectionNote" class="selection-feedback" role="status">{{selectionNote}}</p>
  <div class="result-tools">

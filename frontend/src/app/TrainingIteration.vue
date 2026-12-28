@@ -254,7 +254,7 @@ function openTraining(){
     readTrainingSource(value,source);
     void router.push({name:'training-create',params,query:{algorithm:props.algorithmId,source_version:props.versionId,
       evaluation:source.evaluationId,action:source.actionId,supplement:source.candidateSetId||undefined,
-      back:route.fullPath,...(typeof route.query.returnTo==='string'?{returnTo:route.query.returnTo}:{})}});
+      back:route.fullPath,dialog:'1',...(typeof route.query.returnTo==='string'?{returnTo:route.query.returnTo}:{})}});
   }catch(cause){error.value=(cause as Error).message}
 }
 onMounted(()=>{

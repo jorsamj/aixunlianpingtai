@@ -107,7 +107,7 @@ function algorithmState(algorithm:AlgorithmSummary){
 }
 function dateLabel(value?:string){return value?value.replace('T',' ').slice(0,19):'未提供'}
 function integrationTarget(){return {name:'platform-integration',params:{projectId},query:{algorithm:selected.value,back:route.fullPath}};}
-function trainingTarget(id:string){return {name:'training-create',params:{projectId},query:{algorithm:id,back:route.fullPath}};}
+function trainingTarget(id:string){return {name:'training-create',params:{projectId},query:{algorithm:id,back:route.fullPath,dialog:'1'}};}
 function versionReport(algorithmId:string,versionId:string,evaluation=false){
  return {name:'version-report',params:{projectId,algorithmId,versionId},query:{tab:evaluation?'evaluation':undefined,back:route.fullPath}};
 }
@@ -185,7 +185,14 @@ async function retryCleanup(){
 }
 const readOnlyAlgorithm=computed(()=>!!editingId.value&&(!basic.value?.editable||basic.value.source_type?.toUpperCase()==='EXTERNAL'));
 const form=reactive<AlgorithmForm>({name:'',remark:'',industry:'',algorithm_type:''});
-function load(){void reads.run('algorithms',signal=>api.algorithms(appliedFilters.value,signal),value=>{algorithms.value=value})}
+let searchTimer:number|undefined;
+onUnmounted(()=>window.clearTimeout(searchTimer));
+function load(showCached=false){
+ const options={...appliedFilters.value};
+ void reads.run('algorithms',signal=>api.algorithms(options,signal),value=>{algorithms.value=value},{
+  projectId,group:'algorithms',identity:JSON.stringify(options),ttlMs:60_000,showCached,
+ });
+}
 function filterQuery(next:typeof defaults){
  const query={...route.query};
  for(const key of filterKeys)query[key]=next[key]===defaults[key]?null:next[key];
@@ -195,6 +202,7 @@ function filterQuery(next:typeof defaults){
  return query;
 }
 function applyFilters(next:typeof defaults){
+ window.clearTimeout(searchTimer);
  const query=filterQuery(next);
  delete query.algorithm;
  delete query.version;
@@ -203,6 +211,10 @@ function applyFilters(next:typeof defaults){
  void router.push({query});
 }
 function search(page=1){applyFilters({...filters,page})}
+function scheduleAlgorithmSearch(){
+ window.clearTimeout(searchTimer);
+ searchTimer=window.setTimeout(()=>search(),300);
+}
 function applyCategorySelection(value:string[]){applyFilters({...appliedFilters.value,category_ids:value.join(','),page:1})}
 function paginate(page:number){applyFilters({...appliedFilters.value,page})}
 function clearTag(key:typeof filterKeys[number]){applyFilters({...appliedFilters.value,[key]:defaults[key],page:1})}
@@ -233,11 +245,14 @@ watch(selected,async(id,previous)=>{
  const link=document.getElementById('algorithm-link-'+currentLink.value);
  (link||document.querySelector<HTMLElement>('.algorithm-library input'))?.focus();
 });
-function loadVersions(){if(selected.value)void reads.run('versions',signal=>api.versions(selected.value,versionPage.value,signal),value=>{
+function loadVersions(showCached=false){
+ const algorithmId=selected.value,requestedPage=versionPage.value;
+ if(algorithmId)void reads.run('versions',signal=>api.versions(algorithmId,requestedPage,signal),value=>{
  const lastPage=Math.max(1,Math.ceil(value.total/value.page_size));
- if(versionPage.value>lastPage){changeVersionPage(lastPage);return}
+ if(!reads.cached.versions&&versionPage.value>lastPage){changeVersionPage(lastPage);return}
  versions.value=value;
-})}
+ },{projectId,group:'versions',identity:JSON.stringify([algorithmId,requestedPage]),ttlMs:60_000,showCached});
+}
 // The newest created version is returned by the version page owner as a bounded
 // whole-algorithm identity, so paging never renames it and no extra report read is
 // issued per page.
@@ -528,9 +543,10 @@ async function initializeFilters(){
  persistFilters(JSON.stringify(appliedFilters.value));
 }
 function persistFilters(value:string){
+ window.clearTimeout(searchTimer);
  Object.assign(filters,appliedFilters.value);
  try{sessionStorage.setItem(filterStorageKey,value)}catch{/* The current URL still holds the filters. */}
- load();
+ load(true);
 }
 void initializeFilters();
 watch(()=>JSON.stringify(appliedFilters.value),persistFilters);
@@ -539,7 +555,7 @@ watch([selected,()=>route.query.version_page],()=>{
  versions.value=null;
  const page=Number(route.query.version_page);
  versionPage.value=Number.isSafeInteger(page)&&page>0?page:1;
- loadVersions();
+ loadVersions(true);
 },{immediate:true});
 watch([versions,selected,()=>route.query.retirement],([page,id,intent])=>{
  if(!page||page.algorithm.id!==id||canRetireVersion(page.algorithm)||typeof intent!=='string'||!intent)return;
@@ -576,7 +592,7 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
  <div v-if="unconfirmed"><el-alert title="保存结果尚未核验，请先核对，勿重复提交。" type="warning" :closable="false"/><p v-if="pending?.versionId">待核算法 {{ pending.algorithmId }} · 版本 {{ pending.versionId }}</p><p v-else-if="pending">{{ pending.algorithmId?'编辑或创建回执已记录，将读取该算法核对。':'创建回执未返回算法 ID，请核对原记录后填写对应 ID。' }}</p><el-input v-if="pending" v-model="checkId" aria-label="待核算法 ID" placeholder="待核算法 ID" :disabled="!!pending.algorithmId||checking"/><el-button v-if="pending" :loading="checking" :disabled="!(pending.algorithmId||checkId.trim())" @click="verifyPending">核对保存结果</el-button><el-alert v-if="pendingError" :title="pendingError" type="error" :closable="false"/></div>
   <form class="algorithm-filters workspace-panel" @submit.prevent="search()">
   <div class="algorithm-query-row">
-   <el-input v-model="filters.query" aria-label="搜索算法" placeholder="搜索算法名称 / ID" :prefix-icon="Search" clearable/>
+   <el-input v-model="filters.query" aria-label="搜索算法" placeholder="搜索算法名称 / ID" :prefix-icon="Search" clearable @input="scheduleAlgorithmSearch"/>
    <AlgorithmCategoryPicker :model-value="appliedFilters.category_ids?appliedFilters.category_ids.split(',').filter(Boolean):[]" :categories="algorithms?.categories||[]" :actor-key="workspace.actorKey" :project-id="projectId" @apply="applyCategorySelection"/>
    <el-button :aria-pressed="filters.training_state==='trainable'" :icon="Check" class="algorithm-trainable-toggle workspace-action-secondary" @click="toggleTrainable">仅看可训练</el-button>
    <div class="algorithm-filter-actions">
@@ -585,13 +601,13 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
    </div>
   </div>
   <div class="algorithm-filter-list">
-  <el-select v-for="key in ['algorithm_type','industry'] as const" :key="key" v-model="filters[key]" :aria-label="filterLabels[key]" :placeholder="filterLabels[key]" placement="top-start" :fallback-placements="['bottom-start']" filterable clearable>
+  <el-select v-for="key in ['algorithm_type','industry'] as const" :key="key" v-model="filters[key]" :aria-label="filterLabels[key]" :placeholder="filterLabels[key]" placement="top-start" :fallback-placements="['bottom-start']" filterable clearable @change="search()">
    <el-option label="全部" value=""/><el-option v-for="value in algorithms?.filter_options?.[key]||[]" :key="value" :label="key==='algorithm_type'?algorithmTypeLabel(value):value" :value="value"/>
   </el-select>
-  <el-select v-model="filters.source_type" aria-label="来源" placeholder="来源" placement="top-start" :fallback-placements="['bottom-start']" clearable>
+  <el-select v-model="filters.source_type" aria-label="来源" placeholder="来源" placement="top-start" :fallback-placements="['bottom-start']" clearable @change="search()">
    <el-option label="全部来源" value=""/><el-option v-for="(label,value) in sourceLabels" :key="value" :label="label" :value="value"/>
   </el-select>
-  <el-select v-model="filters.training_state" aria-label="训练状态" placement="top-start" :fallback-placements="['bottom-start']">
+  <el-select v-model="filters.training_state" aria-label="训练状态" placement="top-start" :fallback-placements="['bottom-start']" @change="search()">
    <el-option v-for="(label,value) in trainingLabels" :key="value" :label="value==='all'?'全部训练状态':label" :value="value"/>
   </el-select>
   </div>
@@ -613,6 +629,7 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
  </div>
  <el-alert v-if="reads.errors.algorithms" :title="reads.errors.algorithms"
   :description="algorithms?'保留上次读取成功的算法列表。':''" type="error" :closable="false"/>
+ <p v-else-if="reads.cached.algorithms" role="status">正在更新算法 · 显示上次读取结果</p>
  <el-skeleton v-if="!algorithms&&reads.busy.algorithms" :rows="6" animated/>
  <div v-else class="algorithm-cards" :aria-busy="reads.busy.algorithms">
   <article v-for="algorithm in algorithms?.items||[]" :key="algorithm.id" class="algorithm-card workspace-elevated-card"

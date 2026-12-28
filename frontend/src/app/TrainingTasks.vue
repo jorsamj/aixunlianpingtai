@@ -17,7 +17,7 @@ import {useWorkspace} from './main';
 import {trainingDisplayStatus} from '../../../static/modules/task-runtime-truth.js';
 const route=useRoute(),router=useRouter(),projectId=String(route.params.projectId),controller=new AbortController();
 const reads=useReadScope(controller),api=trainingReaderApi({projectId,get:request,memory:{}});
-const TrainingCreate=defineAsyncComponent(()=>import('./TrainingCreate.vue'));
+const TrainingCreateDialog=defineAsyncComponent(()=>import('./TrainingCreateDialog.vue'));
 const NativeTrainingReport=defineAsyncComponent(()=>import('./NativeTrainingReport.vue'));
 const NativeReportCharts=defineAsyncComponent(()=>import('./NativeReportCharts.vue'));
 const creating=ref(false);
@@ -89,6 +89,8 @@ const status = ref('');
 const kind = ref('');
 const algorithmFilter=ref('');
 const priorityFilter=ref('');
+let filterTimer:number|undefined;
+onBeforeUnmount(()=>window.clearTimeout(filterTimer));
 const narrowTable=ref(false);
 const compactTable=ref(false);
 const tightTable=ref(false);
@@ -126,15 +128,21 @@ function navigate(values: Record<string, string>) {
   });
 }
 function search() {
+  window.clearTimeout(filterTimer);
   previousCursors.clear();
   navigate({query:query.value,status:status.value,kind:kind.value,group:param('group')||'all',
     algorithm:algorithmFilter.value,priority:priorityFilter.value});
+}
+function scheduleTaskSearch(){
+  window.clearTimeout(filterTimer);
+  filterTimer=window.setTimeout(search,300);
 }
 function pickGroup(group:string){
   previousCursors.clear();
   navigate({...listParams(),group,status:'',kind:'',cursor:''});
 }
 function resetFilters(){
+  window.clearTimeout(filterTimer);
   previousCursors.clear();
   navigate({});
 }
@@ -221,9 +229,11 @@ function bridge(action = '', id = '') {
   if (!id) return base;
   return base + '&' + new URLSearchParams({...listParams(),previous:param('previous'),task_id:id});
 }
-function loadList() {
+function loadList(showCached=false) {
   const filters=listParams();
-  return reads.run('tasks',signal=>api.tasks({...filters,wall_view:'true'},signal),value=>{page.value=value});
+  return reads.run('tasks',signal=>api.tasks({...filters,wall_view:'true'},signal),value=>{page.value=value},{
+    projectId,group:'training-tasks',identity:JSON.stringify(filters),ttlMs:5000,showCached,
+  });
 }
 function loadInitialization(id:string) {
   if (param('task')!==id||task.value?.task_id!==id||task.value.kind!=='TRAINING') return;
@@ -742,13 +752,14 @@ function refresh() {
   loadDetail();
 }
 watch(()=>Object.values(listParams()).join('\0'),()=>{
+  window.clearTimeout(filterTimer);
   const filters=listParams();
   query.value=filters.query;
   status.value=filters.status;
   kind.value=filters.kind;
   algorithmFilter.value=filters.algorithm;
   priorityFilter.value=filters.priority;
-  void loadList();
+  void loadList(true);
 },{immediate:true});
 watch(()=>param('task'),(task,previous)=>{if(task&&!previous)detailInstance.value++;detailTab.value=param('detail')==='data'?'data':'curves';void loadDetail()},{immediate:true});
 watch(detailTab,tab=>{if((tab==='curves'||tab==='resources')&&task.value?.kind==='TRAINING'&&!reads.busy.curves&&!telemetry.value&&!detailHistory.value.length)loadCurves(task.value)});
@@ -992,11 +1003,11 @@ async function deleteTask(){
     {{label}} <span>{{groupCounts?.[key]??'—'}}</span>
   </button>
 </nav>
-<form @submit.prevent="search"><el-input v-model="query" aria-label="搜索任务 ID 或阶段" placeholder="搜索任务 ID 或阶段"/><div class="task-filters" role="group" aria-label="任务筛选"><el-select v-model="status" aria-label="状态" placeholder="状态"><el-option label="全部状态" value=""/><el-option v-for="v in page?.filter_options.status||[]" :key="v" :label="labels[v]||v" :value="v"/></el-select><el-select v-model="algorithmFilter" aria-label="所属算法" placeholder="所属算法" filterable>
+<form @submit.prevent="search"><el-input v-model="query" @input="scheduleTaskSearch" aria-label="搜索任务 ID 或阶段" placeholder="搜索任务 ID 或阶段"/><div class="task-filters" role="group" aria-label="任务筛选"><el-select v-model="status" @change="search" aria-label="状态" placeholder="状态"><el-option label="全部状态" value=""/><el-option v-for="v in page?.filter_options.status||[]" :key="v" :label="labels[v]||v" :value="v"/></el-select><el-select v-model="algorithmFilter" @change="search" aria-label="所属算法" placeholder="所属算法" filterable>
   <el-option value="" label="全部算法"/><el-option v-for="[id,name] in algorithmOptions" :key="id" :value="id" :label="name"/>
-</el-select><el-select v-model="priorityFilter" aria-label="优先级" placeholder="优先级">
+</el-select><el-select v-model="priorityFilter" @change="search" aria-label="优先级" placeholder="优先级">
   <el-option value="" label="全部优先级"/><el-option v-for="value in priorityOptions" :key="value" :value="String(value)" :label="String(value)"/>
-</el-select><el-select v-model="kind" aria-label="类型"  placeholder="类型"><el-option label="全部类型" value=""/><el-option v-for="v in page?.filter_options.kind||[]" :key="v" :label="kinds[v]||v" :value="v"/></el-select></div><el-button native-type="submit" class="workspace-action-secondary">查询</el-button><el-button class="workspace-action-ghost" @click="resetFilters">重置</el-button><el-button class="workspace-action-icon" :icon="Refresh" :loading="reads.busy.tasks" aria-label="刷新任务" title="刷新任务" @click="refresh"/></form>
+</el-select><el-select v-model="kind" @change="search" aria-label="类型"  placeholder="类型"><el-option label="全部类型" value=""/><el-option v-for="v in page?.filter_options.kind||[]" :key="v" :label="kinds[v]||v" :value="v"/></el-select></div><el-button native-type="submit" class="workspace-action-secondary">查询</el-button><el-button class="workspace-action-ghost" @click="resetFilters">重置</el-button><el-button class="workspace-action-icon" :icon="Refresh" :loading="reads.busy.tasks" aria-label="刷新任务" title="刷新任务" @click="refresh"/></form>
 <div v-if="managingLifecycle&&selectedLifecycle.size" class="training-batch-bar" role="group" aria-label="训练任务批量操作">
   <span>已选 {{selectedLifecycle.size}} 项，选择跨页保留</span>
   <el-button v-for="item in selectedActions" :key="item.action" size="small"
@@ -1045,11 +1056,8 @@ async function deleteTask(){
     </div>
   </template>
 </el-table-column></el-table><footer v-if="page"><span>本页 {{page.items.length}} 条<template v-if="page.total!=null"> · 共 {{page.total}} 条</template></span><el-button :disabled="reads.busy.tasks||!(page.previous_cursor??param('cursor'))" @click="prev">上一页</el-button><el-button :disabled="reads.busy.tasks||!page?.next_cursor" @click="next">下一页</el-button></footer>
-<el-dialog v-model="creating" append-to-body destroy-on-close class="training-workflow-dialog training-create-dialog"
-  title="创建训练任务" width="min(1160px, calc(100vw - 24px))" align-center :close-on-click-modal="false">
-  <TrainingCreate :key="createAlgorithm" embedded :algorithm="createAlgorithm"
-    @cancel="creating=false" @algorithm="createAlgorithm=$event" @created="loadList" @view-task="viewCreatedTask"/>
-</el-dialog>
+<TrainingCreateDialog v-if="creating" :visible="creating" :algorithm="createAlgorithm"
+  @close="creating=false" @algorithm="createAlgorithm=$event" @created="()=>loadList()" @view-task="viewCreatedTask"/>
 <el-dialog :key="detailInstance" :model-value="!!param('task')" append-to-body destroy-on-close class="training-workflow-dialog"
   title="任务详情" width="min(1000px, calc(100vw - 24px))" align-center :close-on-click-modal="false" @close="close">
   <template v-if="param('task')===lifecycleTaskId">
@@ -1196,7 +1204,6 @@ async function deleteTask(){
 :global(.training-workflow-dialog > .el-dialog__header){padding:16px 48px 14px 20px;margin:0;border-bottom:1px solid var(--el-border-color-lighter)}
 :global(.training-workflow-dialog > .el-dialog__body){padding:16px 20px;min-height:0;overflow:auto;overscroll-behavior:contain}
 @media(max-width:600px){:global(.training-workflow-dialog > .el-dialog__body){padding:12px}}
-@media(max-width:600px){:global(.el-dialog.training-create-dialog > .el-dialog__body){display:flex;flex-direction:column;overflow:hidden;padding:0}}
 
 .training-tasks{padding:0}
 .training-tasks-heading{display:flex;align-items:center;justify-content:space-between;gap:var(--ui-space-4);margin-block-end:var(--ui-space-4);flex-wrap:wrap}
