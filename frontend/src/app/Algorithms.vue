@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import {Aim, ArrowDown, Check, InfoFilled, Refresh, Search} from '@element-plus/icons-vue';
+import {Aim, Check, InfoFilled, Refresh, Search} from '@element-plus/icons-vue';
 import {computed,defineAsyncComponent,nextTick,onMounted,onUnmounted,reactive,ref,watch} from 'vue';
 import {useRoute,useRouter,type LocationQuery,type LocationQueryRaw} from 'vue-router';
 import {modelBrowseApi,browseError} from '../api/model-browse';
 import {algorithmManagementApi,type AlgorithmForm,type AlgorithmBasic} from '../api/algorithm-management';
 import {deletedVersion,retryVersionCleanup,type LifecycleTarget,type VersionOperation} from '../api/algorithm-lifecycle';
-import type {AlgorithmCategory,AlgorithmSummary,ModelVersion,Paged,VersionPage,VersionDetail} from '../types/model-browse';
+import type {AlgorithmSummary,ModelVersion,Paged,VersionPage,VersionDetail} from '../types/model-browse';
 import {useReadScope} from '../composables/useReadScope';
 import AlgorithmLifecycleDialog from '../components/AlgorithmLifecycleDialog.vue';
 import AlgorithmCatalogOperations from '../components/AlgorithmCatalogOperations.vue';
@@ -14,6 +14,7 @@ import AlgorithmReport from '../components/AlgorithmReport.vue';
 import ModelVersionDetails from '../components/ModelVersionDetails.vue';
 import ReadOnlyFacts from '../components/ReadOnlyFacts.vue';
 import AlgorithmActionsMenu from '../components/AlgorithmActionsMenu.vue';
+import AlgorithmCategoryPicker from '../components/AlgorithmCategoryPicker.vue';
 import OverflowActionMenu from '../components/OverflowActionMenu.vue';
 import WorkspaceStatus, {type StatusTone} from '../components/WorkspaceStatus.vue';
 import ChanglianSyncDialog from './ChanglianSyncDialog.vue';
@@ -52,7 +53,7 @@ const owner={projectId,algorithmLibrary:true,algorithmPageSize:10,get:<T,>(url:s
  async writeAlgorithm(method:'POST'|'PUT',id:string,body:AlgorithmForm){const result=await request<{ok:boolean;algorithm:{id:string}}>(`/api/v12/projects/${encodeURIComponent(projectId)}/algorithms${id?'/'+encodeURIComponent(id):''}?asset_view=true`,{method,body:JSON.stringify(body)});if(result.ok&&result.algorithm?.id&&(!id||id===result.algorithm.id)){savePending({algorithmId:result.algorithm.id,body});checkId.value=result.algorithm.id}return result}};
 const api=modelBrowseApi(owner),management=algorithmManagementApi(owner),reads=useReadScope(scope);
 const filterKeys=['query','algorithm_type','industry','source_type','training_state','category_ids','sort'] as const;
-const filterLabels={query:'搜索',algorithm_type:'算法类型',industry:'行业',source_type:'来源',training_state:'训练状态',category_ids:'外部分类',sort:'排序'};
+const filterLabels={query:'搜索',algorithm_type:'算法类型',industry:'行业',source_type:'来源',training_state:'训练状态',category_ids:'算法品目',sort:'排序'};
 const algorithmTypeLabel=(type:string)=>type==='yolo_ultralytics'?'YOLO / Ultralytics':type;
 const trainingLabels:Record<string,string>={all:'全部',trainable:'可训练',training:'训练中',trained:'已有训练版本',untrained:'尚未训练',blocked:'不可训练'};
 const sourceLabels:Record<string,string>={internal:'本平台',external:'外部平台'};
@@ -69,34 +70,6 @@ function routeFilters(routeQuery:LocationQuery){
 const filterStorageKey='cl_vue_algorithm_library_filters_v2:'+JSON.stringify([useWorkspace().actorKey,projectId]);
 const appliedFilters=computed(()=>routeFilters(route.query));
 const filters=reactive({...appliedFilters.value});
-const additionalFiltersOpen=ref(Boolean(filters.category_ids));
-const categorySelection=computed({
- get:()=>filters.category_ids.split(',').filter(Boolean),
- set:(value:string[])=>{filters.category_ids=(value||[]).join(',')},
-});
-const categoryProps={multiple:true,emitPath:false,checkStrictly:false};
-type CategoryNode={value:string;label:string;children?:CategoryNode[]};
-const categoryTree=computed(()=>{
- const groups=new Map<string,AlgorithmCategory[]>();
- const categories=algorithms.value?.categories||[];
- const ids=new Set(categories.map(category=>String(category.id)));
- for(const category of categories){
-  const parentId=String(category.parentId||'');
-  const parent=ids.has(parentId)?parentId:'';
-  const siblings=groups.get(parent)||[];
-  siblings.push(category);
-  groups.set(parent,siblings);
- }
- function children(parent:string,ancestors:Set<string>):CategoryNode[]{
-  return (groups.get(parent)||[]).flatMap(({id,name})=>{
-   const value=String(id);
-   if(!value||ancestors.has(value))return [];
-   const nested=children(value,new Set([...ancestors,value]));
-   return [{value,label:name,children:nested.length?nested:undefined}];
-  });
- }
- return children('',new Set());
-});
 const appliedTags=computed(()=>filterKeys.flatMap(key=>{
  const value=appliedFilters.value[key];
  if(value===defaults[key])return [];
@@ -230,6 +203,7 @@ function applyFilters(next:typeof defaults){
  void router.push({query});
 }
 function search(page=1){applyFilters({...filters,page})}
+function applyCategorySelection(value:string[]){applyFilters({...appliedFilters.value,category_ids:value.join(','),page:1})}
 function paginate(page:number){applyFilters({...appliedFilters.value,page})}
 function clearTag(key:typeof filterKeys[number]){applyFilters({...appliedFilters.value,[key]:defaults[key],page:1})}
 function toggleTrainable(){
@@ -603,6 +577,7 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
   <form class="algorithm-filters workspace-panel" @submit.prevent="search()">
   <div class="algorithm-query-row">
    <el-input v-model="filters.query" aria-label="搜索算法" placeholder="搜索算法名称 / ID" :prefix-icon="Search" clearable/>
+   <AlgorithmCategoryPicker :model-value="appliedFilters.category_ids?appliedFilters.category_ids.split(',').filter(Boolean):[]" :categories="algorithms?.categories||[]" :actor-key="workspace.actorKey" :project-id="projectId" @apply="applyCategorySelection"/>
    <el-button :aria-pressed="filters.training_state==='trainable'" :icon="Check" class="algorithm-trainable-toggle workspace-action-secondary" @click="toggleTrainable">仅看可训练</el-button>
    <div class="algorithm-filter-actions">
     <el-button native-type="submit" :loading="reads.busy.algorithms" class="workspace-action-secondary">查询</el-button>
@@ -619,12 +594,6 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
   <el-select v-model="filters.training_state" aria-label="训练状态" placement="top-start" :fallback-placements="['bottom-start']">
    <el-option v-for="(label,value) in trainingLabels" :key="value" :label="value==='all'?'全部训练状态':label" :value="value"/>
   </el-select>
-  <el-button class="algorithm-advanced-trigger workspace-action-ghost" :icon="ArrowDown" :aria-expanded="additionalFiltersOpen"
-    aria-controls="algorithm-advanced-filters" @click="additionalFiltersOpen=!additionalFiltersOpen">更多筛选</el-button>
-  </div>
-  <div v-show="additionalFiltersOpen" id="algorithm-advanced-filters" class="algorithm-advanced-filters">
-   <el-cascader v-model="categorySelection" :options="categoryTree" :props="categoryProps" aria-label="外部分类"
-    placeholder="选择外部分类" placement="top-start" clearable filterable collapse-tags collapse-tags-tooltip/>
   </div>
  </form>
  <div class="algorithm-results-bar">
@@ -859,7 +828,7 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
 }
 .algorithm-filters :deep(.el-input__wrapper), .algorithm-filters :deep(.el-select__wrapper) { background:var(--ui-field-bg); }
 .algorithm-filters :deep(.el-input__wrapper.is-focus), .algorithm-filters :deep(.el-select__wrapper.is-focused) { background:var(--ui-surface); }
-.algorithm-query-row { display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:var(--ui-space-2);align-items:center; }
+.algorithm-query-row { display:grid;grid-template-columns:minmax(180px,1.6fr) minmax(160px,1fr) auto auto;gap:var(--ui-space-2);align-items:center; }
 .algorithm-trainable-toggle{min-inline-size:116px;justify-content:center}
 .algorithm-trainable-toggle[aria-pressed=true] {
   --action-ink:#fff;--action-bg:var(--ui-primary);--action-border:var(--ui-primary);
@@ -872,11 +841,8 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
 .algorithm-trainable-toggle[aria-pressed=false] :deep(.el-icon)::after{
   content:"";position:absolute;inset:1px;box-sizing:border-box;border:1.5px solid currentColor;border-radius:50%;
 }
-.algorithm-filter-list { display:grid;grid-template-columns:repeat(4,minmax(0,1fr)) auto;gap:var(--ui-space-2);align-items:center; }
-.algorithm-query-row .el-input,.algorithm-filter-list :is(.el-select,.el-cascader),.algorithm-filter-list :deep(.el-cascader .el-input){width:100%;min-inline-size:0;}
-.algorithm-advanced-filters{display:flex;justify-content:flex-end;}
-.algorithm-advanced-filters .el-cascader{inline-size:min(100%,280px);}
-.algorithm-advanced-trigger[aria-expanded=true] :deep(.el-icon){rotate:180deg;}
+.algorithm-filter-list { display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--ui-space-2);align-items:center; }
+.algorithm-query-row>.el-input,.algorithm-filter-list :is(.el-select,.el-cascader),.algorithm-filter-list :deep(.el-cascader .el-input){width:100%;min-inline-size:0;}
 .algorithm-results-bar,.algorithm-result-tools{display:flex;align-items:center;gap:var(--ui-space-2);flex-wrap:wrap;}
 .algorithm-results-bar{justify-content:space-between;margin-block-end:var(--ui-space-2);}
 .algorithm-result-tools .el-select{inline-size:128px;}
@@ -957,7 +923,7 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
 .algorithm-library .pagination {justify-content:flex-end;margin-block:14px 0;}
 @media (min-width:761px) and (max-width:1150px) {
   .algorithm-filter-list{grid-template-columns:repeat(2,minmax(0,1fr));}
-  .algorithm-filter-list .algorithm-advanced-trigger{grid-column:1/-1;justify-self:start;}
+  .algorithm-query-row{grid-template-columns:minmax(160px,1.4fr) minmax(150px,1fr) auto auto;}
   .algorithm-card-overview{grid-template-columns:minmax(155px,1fr) minmax(0,1.1fr);}
   .algorithm-card footer{grid-column:1/-1;}
 }
@@ -965,8 +931,10 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
   .algorithm-library-heading{align-items:flex-start;flex-wrap:wrap;}
   .algorithm-toolbar{justify-content:flex-start;}
   .algorithm-filter-list{grid-template-columns:repeat(2,minmax(0,1fr));}
-  .algorithm-query-row{grid-template-columns:1fr auto;}
-  .algorithm-query-row .el-input{grid-column:1/-1;}
+  .algorithm-query-row{grid-template-columns:minmax(0,1fr) auto;}
+  .algorithm-query-row>.el-input{grid-column:1/-1;}
+  .algorithm-query-row :deep(.algorithm-category-picker){grid-column:1/-1;}
+  .algorithm-query-row :deep(.category-selected-tags){display:none;}
   .algorithm-query-row .algorithm-filter-actions{justify-content:flex-end;}
   .algorithm-card-overview { grid-template-columns: minmax(0, 1fr); }
   .algorithm-card-status,.algorithm-card-actions{justify-content:flex-start;}
