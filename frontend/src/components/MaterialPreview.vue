@@ -3,12 +3,32 @@ import {computed,ref,watch} from 'vue';
 import {ZoomIn} from '@element-plus/icons-vue';
 import type {MaterialRow,MaterialBox} from '../types/materials';
 import {materialMediaUrl} from '../api/materials';
-const props=withDefaults(defineProps<{image:MaterialRow;projectId:string;boxes?:MaterialBox[];full?:boolean;showBoxes?:boolean;framed?:boolean;passive?:boolean;workbench?:boolean;openable?:boolean;nativeSize?:boolean;verifiedObjectUrl?:string;stagedFrame?:{taskId:string;frameIndex:number};zipScan?:{jobId:string;path:string;digest:string}}>(),{full:false,showBoxes:true,framed:false});
+const props=withDefaults(defineProps<{image:MaterialRow;projectId:string;boxes?:MaterialBox[];full?:boolean;showBoxes?:boolean;framed?:boolean;passive?:boolean;workbench?:boolean;openable?:boolean;nativeSize?:boolean;pannable?:boolean;verifiedObjectUrl?:string;stagedFrame?:{taskId:string;frameIndex:number};zipScan?:{jobId:string;path:string;digest:string}}>(),{full:false,showBoxes:true,framed:false});
 const emit=defineEmits<{open:[]}>();
 const failed=ref(false),retry=ref(0),zoom=ref(1),natural=ref({width:0,height:0});
 const originalSize=ref(false);
 const surface=ref<HTMLElement>(),fullscreen=ref(false),fullscreenError=ref(false);
 const fullscreenAvailable=typeof document!=='undefined'&&document.fullscreenEnabled;
+let pan:{pointerId:number;x:number;y:number;left:number;top:number}|undefined;
+function beginPan(event:PointerEvent){
+  const viewport=event.currentTarget as HTMLElement;
+  if(!props.pannable||!props.full||event.button!==0||!event.isPrimary||
+    (event.target as Element)?.closest('button')||
+    (viewport.scrollWidth<=viewport.clientWidth&&viewport.scrollHeight<=viewport.clientHeight))return;
+  pan={pointerId:event.pointerId,x:event.clientX,y:event.clientY,left:viewport.scrollLeft,top:viewport.scrollTop};
+  viewport.setPointerCapture(event.pointerId);
+  event.preventDefault();
+}
+function movePan(event:PointerEvent){
+  if(!pan||pan.pointerId!==event.pointerId)return;
+  const viewport=event.currentTarget as HTMLElement;
+  viewport.scrollLeft=pan.left+pan.x-event.clientX;
+  viewport.scrollTop=pan.top+pan.y-event.clientY;
+  event.preventDefault();
+}
+function stopPan(event:PointerEvent){
+  if(pan?.pointerId===event.pointerId)pan=undefined;
+}
 async function toggleFullscreen(){
   fullscreenError.value=false;
   try{
@@ -68,8 +88,9 @@ function imageFailed(event:Event){if((event.target as HTMLImageElement).dataset.
      @click="toggleFullscreen">{{fullscreen?'退出全屏':'全屏'}}</button>
   </div>
   <p v-if="fullscreenError" class="preview-status" role="status">当前浏览器无法打开全屏。</p>
-  <div class="media-scroll" :aria-busy="!!url&&!failed&&!ready"
-    :tabindex="workbench?0:undefined" :aria-label="workbench?'图片画布':undefined">
+  <div class="media-scroll" :class="{pannable:pannable&&full}" :aria-busy="!!url&&!failed&&!ready"
+    :tabindex="workbench||pannable?0:undefined" :aria-label="workbench||pannable?'图片画布':undefined"
+    @pointerdown="beginPan" @pointermove="movePan" @pointerup="stopPan" @pointercancel="stopPan" @lostpointercapture="stopPan">
    <div v-if="url&&!failed" class="media-world" :style="full?{'--media-zoom':zoom,'--media-original-width':originalSize?natural.width+'px':undefined}:undefined">
     <img :key="imageKey" :data-identity="imageKey" :src="url" :alt="image.filename" :loading="full?'eager':'lazy'" decoding="async" @load="loaded" @error="imageFailed">
     <svg v-if="ready&&!mismatched&&showBoxes&&width>0&&height>0" class="box-layer" :viewBox="`0 0 ${width} ${height}`" preserveAspectRatio="none" aria-label="标注框预览">
@@ -92,6 +113,8 @@ function imageFailed(event:Event){if((event.target as HTMLImageElement).dataset.
  </div>
 </template>
 <style scoped>
+.media-scroll.pannable{cursor:grab;touch-action:none}
+.media-scroll.pannable:active{cursor:grabbing}
 .material-media{background:var(--ui-field-bg);border-radius:10px;overflow:hidden}.media-scroll{overflow:auto;max-height:65vh}.media-world{position:relative;line-height:0;margin:auto}.full .media-world{width:calc(var(--media-zoom,1)*min(100%,var(--media-fit-height,10000px)*var(--media-ratio,1)))}.media-world img{width:100%;height:auto;display:block}.material-media:not(.full) .media-world img{aspect-ratio:auto}.box-layer{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}.box-layer rect{fill:transparent;stroke:#16a34a;stroke-width:2}.box-layer text{fill:#14532d;stroke:white;stroke-width:2;paint-order:stroke}.media-failed{min-height:130px;display:grid;place-content:center;gap:12px;color:var(--workspace-muted)}.zoom-tools{display:flex;gap:10px;align-items:center;padding:8px;background:var(--ui-surface)}.zoom-tools button,.media-failed button{border:1px solid var(--ui-border);background:var(--ui-surface);border-radius:6px;padding:6px 12px;cursor:pointer}.full .media-scroll{min-height:180px}.preview-status{padding:10px;margin:0;font-size:13px;line-height:1.5;color:var(--workspace-muted)}
 .material-media.framed { background: var(--ui-field-bg); }
 .framed .media-scroll {

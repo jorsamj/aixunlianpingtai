@@ -10,8 +10,10 @@ import {useReadScope} from '../composables/useReadScope';
 import {request} from './http';
 import {annotationTaskView,type AnnotationTaskViewModel} from '../../../static/modules/annotation-task-view.js';
 import ReadOnlyFacts from '../components/ReadOnlyFacts.vue';
+import MaterialPreview from '../components/MaterialPreview.vue';
 import AiCreateDialog from './AiCreateDialog.vue';
 import { Refresh } from '@element-plus/icons-vue';
+import type {MaterialRow} from '../types/materials';
 
 const route=useRoute(),router=useRouter(),projectId=String(route.params.projectId);
 const controller=new AbortController(),reads=useReadScope(controller),api=aiTaskReaderApi({projectId,get:request});
@@ -53,6 +55,9 @@ function previous(){if(index.value<1)return;index.value-=1;page.value=null;void 
 // no list row is optimistically promoted to a done/failed state.
 const detailOpen=ref(false),detail=ref<AiTask|null>(null),detailBusy=ref(false),detailError=ref(''),manualDetailRefreshing=ref(false);
 const failures=ref<AiFailure[]>([]),failuresTotal=ref(0),failuresNext=ref<string|null>(null),failuresBusy=ref(false),failuresError=ref('');
+const failurePreviewId=ref('');
+const failurePreviewIndex=computed(()=>failures.value.findIndex(row=>row.image_id===failurePreviewId.value));
+const failurePreview=computed(()=>failurePreviewIndex.value>=0?failures.value[failurePreviewIndex.value]:undefined);
 const actionBusy=ref(''),actionError=ref(''),actionNotice=ref('');
 const exportBusy=ref(false),exportNotice=ref(''),exportError=ref(''),exportDone=ref(0),exportTotal=ref<number|null>(null);
 let alive=true,detailTimer:number|undefined;
@@ -117,7 +122,26 @@ function closeDetail(){
  failureController?.abort();failureController=null;
  resetFailureExport();
  detailBusy.value=false;failuresBusy.value=false;
- detail.value=null;failures.value=[];failuresNext.value=null;failuresError.value='';
+ detail.value=null;failures.value=[];failuresNext.value=null;failuresError.value='';failurePreviewId.value='';
+}
+function failureImage(row:AiFailure):MaterialRow{
+ const id=encodeURIComponent(row.image_id);
+ return {id:row.image_id,filename:row.filename||row.image_id,width:row.width,height:row.height,
+  thumbnail_url:row.thumbnail_url,content_url:`/api/v61/projects/${encodeURIComponent(projectId)}/materials/${id}/content`};
+}
+function openFailurePreview(row:AiFailure){failurePreviewId.value=row.image_id}
+function closeFailurePreview(){failurePreviewId.value=''}
+async function shiftFailurePreview(delta:-1|1){
+ const current=failurePreviewId.value,task=detail.value?.id;
+ const next=failurePreviewIndex.value+delta;
+ if(!current||next<0)return;
+ if(next<failures.value.length){failurePreviewId.value=failures.value[next].image_id;return}
+ const cursor=failuresNext.value,before=failures.value.length;
+ if(delta===1&&cursor&&!failuresBusy.value){
+  await loadFailures(cursor);
+  if(detail.value?.id===task&&failurePreviewId.value===current&&failures.value.length>before)
+   failurePreviewId.value=failures.value[before].image_id;
+ }
 }
 function stopDetailPoll(){if(detailTimer!==undefined){window.clearTimeout(detailTimer);detailTimer=undefined}}
 function scheduleDetailPoll(id:string){
@@ -342,13 +366,23 @@ onMounted(async()=>{
    <p v-else-if="exportNotice" class="ai-export-status" role="status">{{exportNotice}}</p>
    <el-alert v-if="failuresError" :title="failuresError" type="error" :closable="false"/>
    <el-table v-loading="failuresBusy" :data="failures" size="small" empty-text="没有可核验的失败素材（候选未生成或全部成功）">
-    <el-table-column label="文件名" min-width="170" show-overflow-tooltip><template #default="{row}">{{row.filename||row.image_id}}</template></el-table-column>
+    <el-table-column label="文件名 / 状态" min-width="220"><template #default="{row}"><el-button link type="primary" @click.stop="openFailurePreview(row)">{{row.filename||row.image_id}}</el-button><small class="ai-failure-status">条目状态：{{row.status||'未提供'}}</small></template></el-table-column>
     <el-table-column label="错误证据" min-width="220" show-overflow-tooltip><template #default="{row}">{{row.retry_suggestion||row.error||row.error_code||'未提供'}}</template></el-table-column>
     <el-table-column label="操作" width="200"><template #default="{row}"><el-button link type="primary" @click="locateMaterial(row.image_id)">在素材库定位</el-button><el-button v-if="detailView.canRetry" link :loading="actionBusy==='retry:'+row.image_id" :disabled="!!actionBusy" @click="runRetryFailed(row.image_id)">重试该图</el-button></template></el-table-column>
    </el-table>
    <el-button v-if="failuresNext" size="small" :disabled="failuresBusy" @click="loadFailures(failuresNext)">加载更多失败素材</el-button>
   </template>
 <template #footer><el-button @click="closeDetail">关闭详情</el-button></template>
+ </el-dialog>
+ <el-dialog :model-value="!!failurePreview" :title="failurePreview?.filename||'失败素材详情'" width="min(1000px,96vw)" append-to-body @close="closeFailurePreview">
+  <template v-if="failurePreview">
+   <div class="ai-failure-preview-nav"><el-button :disabled="failurePreviewIndex<=0" @click="shiftFailurePreview(-1)">上一张</el-button><span>已加载记录 {{failurePreviewIndex+1}} / {{failures.length}} · 总失败记录 {{failuresTotal}}</span><el-button :disabled="(!failuresNext&&failurePreviewIndex>=failures.length-1)||failuresBusy" @click="shiftFailurePreview(1)">下一张</el-button></div>
+   <div class="ai-failure-preview-pan">
+    <MaterialPreview :key="failurePreview.image_id" :project-id="projectId" :image="failureImage(failurePreview)" full pannable :show-boxes="false"/>
+   </div>
+   <dl class="ai-failure-preview-facts"><div><dt>服务端条目状态</dt><dd>{{failurePreview.status||'未提供'}}</dd></div><div><dt>失败阶段</dt><dd>{{failurePreview.error_stage||'未提供'}}</dd></div><div><dt>失败原因</dt><dd>{{failurePreview.retry_suggestion||failurePreview.error||failurePreview.error_code||'未提供'}}</dd></div><div><dt>已审核数量</dt><dd>{{shown(detail?.counts?.accepted)}}</dd></div><div><dt>待审核数量</dt><dd>{{shown(detail?.counts?.unreviewed)}}</dd></div></dl>
+  </template>
+  <template #footer><el-button @click="closeFailurePreview">关闭图片</el-button><el-button v-if="detailView?.canReview" type="primary" @click="enterReview">进入正式审核工作台</el-button></template>
  </el-dialog>
  <AiCreateDialog v-model="createOpen"/>
 </section></template>
@@ -363,4 +397,5 @@ onMounted(async()=>{
 .ai-detail-counts dt{color:var(--workspace-muted);font-size:12px}
 .ai-detail-counts dd{margin:0;font-weight:650}
 .ai-detail-actions{padding-block:var(--ui-space-2);border-block:1px solid var(--workspace-line)}
+.ai-failure-status{display:block;color:var(--workspace-muted);font-size:12px}.ai-failure-preview-nav{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px}.ai-failure-preview-nav span{font-size:12px;color:var(--workspace-muted);text-align:center}.ai-failure-preview-facts{display:flex;flex-wrap:wrap;gap:8px 18px;margin:12px 0 0}.ai-failure-preview-facts>div{min-width:140px}.ai-failure-preview-facts dt{font-size:12px;color:var(--workspace-muted)}.ai-failure-preview-facts dd{margin:2px 0 0;overflow-wrap:anywhere}
 </style>

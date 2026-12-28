@@ -14,7 +14,8 @@ import {cleanScopeRequest,cleanTaskView} from '../../../static/modules/cleaning.
 
 const route=useRoute(),router=useRouter(), projectId=String(route.params.projectId);
 function resultImage(row:CleaningItem){
-  return {id:row.image_id,filename:row.name||row.filename||row.image_id,thumbnail_url:row.thumbnail_url,content_sha256:row.content_sha256};
+  return {id:row.image_id,filename:row.name||row.filename||row.image_id,thumbnail_url:row.thumbnail_url,
+    content_url:row.preview_stale?'':materialMediaUrl(row.url,projectId,row.image_id,'content'),content_sha256:row.content_sha256};
 }
 function resultOriginal(row:CleaningItem){
   const url=materialMediaUrl(row.url,projectId,row.image_id,'content');
@@ -93,6 +94,9 @@ const resultTab=ref('image'), resultFilter=ref('all'), issueFilter=ref(''), resu
 type ResultIdentity={taskId:string;page:number;review:string;issue:string};
 const resultLoading=ref(false), resultError=ref('');
 const resultData=ref<ResultIdentity|null>(null), resultRequest=ref<ResultIdentity|null>(null);
+const resultPreviewId=ref('');
+const resultPreviewIndex=computed(()=>detail.value?.result.items.findIndex(row=>row.image_id===resultPreviewId.value)??-1);
+const resultPreview=computed(()=>resultPreviewIndex.value>=0?detail.value?.result.items[resultPreviewIndex.value]:undefined);
 const resultIdentityKey=(value:ResultIdentity|null)=>value?JSON.stringify([value.taskId,value.page,value.review,value.issue]):'';
 const resultDataMatches=computed(()=>!!task.value&&!!detail.value&&detail.value.task.id===task.value.id&&!!resultData.value
   &&resultData.value.taskId===task.value.id&&resultData.value.page===resultPage.value
@@ -258,6 +262,12 @@ async function loadResult(row:CleaningTask,page=resultPage.value,range?:{review?
     resultData.value=data;resultRequest.value=data;
   }catch(cause){if(generation===resultGeneration){resultError.value=browseError(cause);resultRequest.value=request}}
   finally{if(generation===resultGeneration)resultLoading.value=false}
+}
+function openResultPreview(row:CleaningItem){if(resultOriginal(row))resultPreviewId.value=row.image_id}
+function closeResultPreview(){resultPreviewId.value=''}
+function shiftResultPreview(delta:-1|1){
+  const next=resultPreviewIndex.value+delta;
+  if(next>=0&&next<(detail.value?.result.items.length||0))resultPreviewId.value=detail.value!.result.items[next].image_id;
 }
 function retryResult(){
   const row=task.value, request=resultRequest.value;
@@ -492,6 +502,7 @@ function resolveCreate(){
 watch([scope,annotation],()=>{clearFilteredSelection();if(scope.value==='selected'){void loadDatasets();void loadPicker()}});
 watch([form,scope,annotation,labelCodes,imageIds,filtered,excludedIds,datasetId],()=>void preflight());
 watch([resultFilter,issueFilter],()=>{if(task.value&&detail.value?.task.id===task.value.id)void loadResult(task.value,1)});
+watch(()=>resultIdentityKey(resultRequest.value),()=>{resultPreviewId.value=''});
 watch(resultTab,value=>{if(value==='annotation'&&!audit.value)void loadAudit(1)});
 onMounted(()=>{void refresh();void deletion.recover();if(inherited){form.value=true;void preflight()}});
 onBeforeUnmount(()=>{lifetime.abort();clearTimeout(timer)});
@@ -579,7 +590,7 @@ onBeforeUnmount(()=>{lifetime.abort();clearTimeout(timer)});
                 <div class="cleaning-result-image">
                   <MaterialPreview v-if="row.thumbnail_url && !row.preview_stale" class="cleaning-thumbnail" :project-id="projectId" :image="resultImage(row)" :show-boxes="false" framed passive />
                   <div class="cleaning-result-filename">
-                    <a v-if="resultOriginal(row)" :href="resultOriginal(row)" target="_blank" rel="noopener" :title="resultImage(row).filename">{{resultImage(row).filename}}</a>
+                    <el-button v-if="resultOriginal(row)" link type="primary" @click.stop="openResultPreview(row)" :title="resultImage(row).filename">{{resultImage(row).filename}}</el-button>
                     <span v-else :title="resultImage(row).filename">{{resultImage(row).filename}}</span>
                     <small v-if="row.preview_stale">原图已变化</small>
                   </div>
@@ -632,6 +643,18 @@ onBeforeUnmount(()=>{lifetime.abort();clearTimeout(timer)});
         <p v-if="confirmationUnknown===task.id">确认结果待核对，请刷新任务。</p>
       </template>
     </section>
+
+    <el-dialog :model-value="!!resultPreview" :title="resultPreview?.name||resultPreview?.filename||resultPreview?.image_id||'清洗素材详情'"
+      width="min(1000px,96vw)" append-to-body @close="closeResultPreview">
+      <template v-if="resultPreview">
+        <div class="cleaning-preview-nav"><el-button :disabled="resultPreviewIndex<=0" @click="shiftResultPreview(-1)">上一张</el-button><span>当前结果页 {{resultPreviewIndex+1}} / {{detail?.result.items.length||0}} · 第 {{resultPage}} 页</span><el-button :disabled="resultPreviewIndex>=((detail?.result.items.length||1)-1)" @click="shiftResultPreview(1)">下一张</el-button></div>
+        <div class="cleaning-preview-pan">
+          <MaterialPreview :key="resultPreview.image_id" :project-id="projectId" :image="resultImage(resultPreview)" :show-boxes="false" full pannable/>
+        </div>
+        <dl class="cleaning-preview-facts"><div><dt>服务端条目状态</dt><dd>{{resultPreview.status||resultPreview.item_state||'未提供'}}</dd></div><div><dt>清洗建议</dt><dd>{{resultPreview.suggest_delete?'建议剔除':'未建议剔除'}}</dd></div><div><dt>当前任务</dt><dd>{{task?.status_text||task?.status||'未提供'}}</dd></div><div><dt>问题</dt><dd>{{resultPreview.issues?.map(issue=>issue.name||issue.code||issue.message).filter(Boolean).join('、')||resultPreview.item_error||'未提供'}}</dd></div><div v-if="task?.status==='awaiting_confirmation'"><dt>当前复核选择</dt><dd>{{deleteSelection.includes(resultPreview.image_id)?'已选为剔除':'未选为剔除'}}</dd></div></dl>
+      </template>
+      <template #footer><el-button @click="closeResultPreview">关闭图片</el-button></template>
+    </el-dialog>
 
     <el-dialog :model-value="deletion.state.dialog" title="清洗素材删除" width="min(560px, 94vw)"
       :close-on-click-modal="false" :show-close="!busy && !deletion.state.busy" @close="deletion.close()">
@@ -728,6 +751,7 @@ onBeforeUnmount(()=>{lifetime.abort();clearTimeout(timer)});
 .cleaning-result-filename{min-width:0}
 .cleaning-result-filename :is(a,span){display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .cleaning-result-filename small{display:block;color:var(--workspace-muted)}
+.cleaning-preview-nav{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px}.cleaning-preview-nav span{font-size:12px;color:var(--workspace-muted);text-align:center}.cleaning-preview-facts{display:flex;flex-wrap:wrap;gap:8px 18px;margin:12px 0 0}.cleaning-preview-facts>div{min-width:140px}.cleaning-preview-facts dt{font-size:12px;color:var(--workspace-muted)}.cleaning-preview-facts dd{margin:2px 0 0;overflow-wrap:anywhere}
 .cleaning-detail-actions{margin-block:var(--ui-space-3)}
 .cleaning-detail-actions :deep(.el-button){margin:0}
 .cleaning-result-summary>div{background:var(--workspace-page)}
