@@ -5,9 +5,7 @@ import type {PreviewContext} from '../types/catalog';
 import PilotServiceNodes from '../views/ServiceNodesOverview.vue';
 import {request} from './http';
 import '../styles/theme.css';
-// Native wrapper around the existing read-only node overview. It keeps the
-// pilot's manual refresh, local filters and request cancellation; no node
-// connectivity test, token rotation or other write action is exposed.
+// Native entry for the shared node overview and its existing management actions.
 const props=defineProps<{projectId:string}>();
 const router=useRouter(),controller=new AbortController();
 onBeforeUnmount(()=>controller.abort());
