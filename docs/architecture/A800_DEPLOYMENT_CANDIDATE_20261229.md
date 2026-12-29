@@ -1,6 +1,6 @@
 # A800 部署候选与交接准备（2026-12-29）
 
-> 状态：`CI_PENDING` · `A800_PREFLIGHT_REQUIRED` · `PRODUCTION_NOT_VERIFIED` · `HARDWARE_PENDING`
+> 候选 A 已核验 CI、P1Z 及离线制品。现场状态 `A800_PREFLIGHT_REQUIRED` · `PRODUCTION_NOT_VERIFIED` · `HARDWARE_PENDING`。
 >
 > 本文只做本地/CI 证据整理、候选卡和现场操作准备。**没有**连接 A800、执行现场预检、上传制品、部署、升级、重启、备份或回滚；这些操作均需另行取得用户明确授权。
 
@@ -10,35 +10,31 @@
 |---|---|
 | 唯一开发分支 | `feature/external-algorithm-publishing` |
 | VERSION.txt | `42.24.615`（未改） |
-| **当前代码候选 SHA（40 位）** | `87b2e8fe1eb927d0d23ef2000c86102230f7c217` |
+| **候选 A SHA（40 位）** | `87b2e8fe1eb927d0d23ef2000c86102230f7c217` |
 | 当前候选包含 | `e39e0345e`（ZIP 单会话复用 + 上传/按钮矩阵回归）、`459ed3384`（图片上传回归断言）、`87b2e8fe1`（素材缓存回显/滚动/选中恢复 + 回归） |
 | **经过 CI 验证的基线 SHA** | `ae12c2b348a045af6ebe4b60b9ad8be2935f5bf2`（仅 Remote Conversion / Portable Deployment 通过；Frontend/P1Z 当时未完成） |
-| **发布候选 SHA** | **暂未冻结**。`87b2e8fe1` 的 CI/同 SHA 制品尚未齐备，不能用 `ae12` 的成功替代；文档提交单独于代码候选记录 |
+| **候选 B** | 本轮有效快进推送的准确 SHA。须取得独立的 CI、P1Z 与前端制品及内部回执。 |
 | 本地隔离验证 | `LOCALLY_VERIFIED`：定向 ZIP/图片上传、素材缓存返回、真实隔离后端切页、A800 替换工具只读检查；详见第 6 节 |
 | 现场与硬件 | `NOT_VERIFIED` / `HARDWARE_PENDING`；Sophon、寒武纪 SDK、板端和真实 A800 GPU 均未运行 |
 
-### 1.1 CI 与制品（单次准确 SHA 查询）
+### 1.1 候选 A 的 CI 与原始制品
 
-- **`87b2e8fe1`**（查询一次，`GET /actions/runs?head_sha=87b2e8fe1...&per_page=100`）：命中 26 条 workflow runs，`conclusion=null`，无通过结论。
-  - push 4 条：Frontend Runtime Stabilization `52348765753`（queued，https://github.com/jorsamj/aixunlianpingtai/actions/runs/52348765753 ）；Label Normalization Contract `52348765874`（in_progress）；ZIP Import Durable Runtime `52348766267`（in_progress，https://github.com/jorsamj/aixunlianpingtai/actions/runs/52348766267 ）；Local and ChangLian Login Auth `52348766071`（in_progress）。
-  - PR #18 22 条均 queued/in_progress（含 Remote Conversion Runtime `52348778615`、Portable Deployment `52348778706`；未完成前不能按 push 通过计）。
-  - **P1Z 结果：尚缺**（Frontend 任务仍在 queued，互赖的 `P1Z isolated real-entry acceptance` 尚未完成）。**制品：尚缺**；没有 `vue-catalog-preview-<sha>`、`p1z-workbench-<sha>` 或可绑定到 `87b2e8fe1` 的前端离线回执/制品身份。
-- **`ae12c2b34`**（基线验收查询）：
-  - Remote Conversion Runtime push `52333533738`：completed **success**，5 个 job 均 success（含 `Portable creation and result commit contracts`），无 artifact。
-  - Portable Deployment push `52333533998`：completed **success**，3 个 job 均 success，无 artifact。
-  - Frontend Runtime Stabilization push `52333533778`：当时 `in_progress`；失败风险步骤为 `Focused Vue preview Chrome interactions`（步骤 26）；P1Z job 尚未创建。已取得 5 个 artifact（均不是离线预览制品，且不能当作 `87b2` 制品）：`ai-annotation-ui-ae12...-shard-1/2/3`、`browser-fonts-ae12...`、`vue-app-perf-ae12...`；缺少 `vue-catalog-preview-ae12...`、`p1z-workbench-ae12...`。
-  - 该 SHA 只可作为历史已观察证据，不能宣布 P1Z 通过或作为当前最终发布候选；旧失败 Run 链接保留在 `AI_DEVELOPMENT_HANDOFF.md`。
-- **结论**：当前没有同时满足“准确 SHA CI 通过 + P1Z 通过 + 同 SHA 制品/离线回执匹配”的候选；暂不能提交「候选已准备好，可申请 A800 放行」。
+- 项目指挥官提供同 SHA 共 26 条成功记录，其中 push 4 条，PR #18 事件 22 条。Frontend Runtime Stabilization push [52348765753](https://github.com/jorsamj/aixunlianpingtai/actions/runs/52348765753)，P1Z Job 161923457353，ZIP Import Durable Runtime push [52348766267](https://github.com/jorsamj/aixunlianpingtai/actions/runs/52348766267)，Label Normalization push [52348765874](https://github.com/jorsamj/aixunlianpingtai/actions/runs/52348765874)，登录认证 push [52348766071](https://github.com/jorsamj/aixunlianpingtai/actions/runs/52348766071)，Remote Conversion PR [52348778615](https://github.com/jorsamj/aixunlianpingtai/actions/runs/52348778615)，Portable Deployment PR [52348778706](https://github.com/jorsamj/aixunlianpingtai/actions/runs/52348778706)。PR 的实际 checkout 以各对应 Job 证据为准。
+- 本轮从 GitHub 取得 Run 52348765753 的两个未过期原始 ZIP。前端 18075070191 归档 SHA256 为 `e2b4e8b724fc2339c5817f31da5a1b610bff6d2d28cc0c946e231a72b1e5c02e`，P1Z 18072444609 为 `5eab05503c0b27d481bf14c7b5a1384bc70d3ba7cca48a3720e83607308c8508`，均实测匹配 GitHub 声明。
+- 前端仅复制回执及其声明资产到隔离目录，`resolve_frontend_build_identity(..., expected_code_sha=...)` 返回 `ok`、`matches_code_sha=true`、`github-actions`，两个回执共核验 173 个文件、7,267,546 字节，身份 `3591c110b74e64b760cc4ae82d9bd9e1ed642a002f80fe5b848a1071fb742b9c`。P1Z 原始 `receipt.json` 的 SHA 相同，证据记录七步、六视口，错误与写操作清单为空。脱敏结果在 `artifacts/test-runs/requirements-12-27/candidate-a/verification.json`。
+- 候选 A 可用于申请独立只读现场预检，范围截至候选 A 的准确 SHA。实际放行取决于现场工作树和版本、任务及资源空闲、离线资源、备份及回退条件。候选 B 需独立核验。
 
 ### 1.2 前端离线回执与制品身份要求
 
 - 部署前必须核对 `static/vue-catalog/offline-assets.json` 和 `static/vue-app/offline-assets.json` 的 `sha` 等于冻结候选 SHA、逐资源 sha256/bytes 校验通过，并与 CI artifact receipt 一致。
 - 当前 `web` 构建目录为 gitignored 输出，`production_upgrade.py` 文档明确 Git 无法恢复它们；历史备份工具只绑定/校验身份，不会重建或恢复前端构建目录。须在现场选择：使用通过 CI 验证的同 SHA 离线制品，或按批准流程重建并重新记录回执身份；不得用无 SHA 身份的回执上线。
-- 当前 `87b2e8fe1` 尚未取得上述同 SHA 制品/回执，列为阻断项。
+- 候选 A 的原始归档与离线回执已经核验。现场安装后的健康接口与实际前端资产须独立复核。
 
 ## 2. A800 现场只读预检表
 
 历史路径仅作参考：仓库 `/data/platform/aixunlianpingtai`、数据 `/data/platform-data`、Web `http://127.0.0.1:8010/api/health`（以现场为准）。以下每项均由获授权运维在现场只读核对；旧记录中没有的现场值一律标 **待确认**，不得推测或修改现场来“凑通过”。
+
+在单独获批后，先在已确认的应用仓库运行 `git status --short --branch` 和 `git rev-parse HEAD`，核对实际运行的解释器、应用策略及候选身份。读取已确认本机健康地址的 `/api/health`，使用 `systemctl is-active changlian-web.service changlian-worker.service` 核对已确认单元，再执行第 2.1 节只读检查。Python 基础依赖以候选同 SHA 的 `requirements.txt` 为准，使用实际服务解释器执行 `python -m pip check`。磁盘以现场检查及独立备份、升级和回退所需剩余空间裁决，避免用隔离磁盘数据推断现场容量。
 
 | 检查项 | 现场只读检查 | 通过标准 / 记录值 | 当前状态 |
 |---|---|---|---|
@@ -98,7 +94,5 @@
 
 ## 5. 验收结论
 
-- **当前结论：尚未满足申请 A800 放行条件。**
-- 已具备：代码候选 SHA、本地隔离功能/视觉/切页证据、工具只读准备与预检表。
-- 尚缺 / 阻断：`87b2e8fe1` 同 SHA 的 GitHub Actions 完成结果（尤其 Frontend/P1Z、Remote Conversion、Portable Deployment 等必须 Flow）、同 SHA 前端离线制品回执与制品身份匹配、P1Z 结果；以及全部现场只读预检值、任务空闲证明、独立备份/回退负责人和明确部署授权。
-- 取得上述证据后，交付回执应写为「候选已准备好，可申请 A800 放行」；在此之前只能作为候选准备材料，不能作为部署授权或生产验收。
+- 候选 A 的代码、CI 和制品证据已齐，可申请独立只读现场预检。本轮新增功能对应候选 B，需核验该 SHA 的 CI、P1Z 和原始制品。
+- 首次获批的现场步骤为核对主机、仓库工作树、版本和服务身份，再执行第 2.1 节只读检查。任务或资源非空闲、数据库不可读、资产或服务身份不符时停止。独立备份及回退负责人、维护窗口和部署授权仍待确认。
