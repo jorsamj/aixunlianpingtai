@@ -1769,6 +1769,228 @@ test('native training: an unreadable base blocks instead of offering a mother mo
  await page.screenshot({path:'../test-results/vue-catalog/training-base-blocked-1440x900.png',animations:'disabled'});
 });
 
+async function installTrainingPickerScopeFixture(page:any,options:any={}){
+ const revision={repository_revision:1,annotation_revision:1,usage_revision:1,negative_pool_revision:1,negative_confirmation_revision:1};
+ const rowsByPage:Record<number,string[]>=options.rowsByPage||{1:['m1','m2','m3','m4']};
+ const allIds=[...new Set(Object.values(rowsByPage).flat())];
+ const total=options.total??allIds.length;
+ const extraRowsByQuery:Record<string,string[]>=options.extraRowsByQuery||{};
+ const state:any={freezeBodies:[],deriveBodies:[],summaryBodies:[],membershipBodies:[],
+  freezeRefs:new Map<string,string>(),deriveRequests:new Map<string,any>(),
+  selectionMembers:new Map<string,string[]>(),failNextFreeze:false};
+ await page.route('**/app/**',(route:any)=>{const name=new URL(route.request().url()).pathname.slice(5)||'index.html';return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'})});
+ await page.route('**/api/**',async(route:any)=>{
+  const request=route.request(),path=new URL(request.url()).pathname,data=request.postDataJSON?.();
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'tester'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离项目'}]});
+  if(path.endsWith('/algorithms'))return route.fulfill({json:{ok:true,project_id:'p',items:[{id:'a',name:'选材范围算法',algorithm_type:'yolo_ultralytics',source_type:'local',versions:[]}],total:1,page:1,page_size:20}});
+  if(path.endsWith('/algorithms/a'))return route.fulfill({json:{ok:true,algorithm:{id:'a',name:'选材范围算法',algorithm_type:'yolo_ultralytics',source_type:'local',versions:[]}}});
+  if(path.endsWith('/base-resolution'))return route.fulfill({json:{ok:true,project_id:'p',algorithm_id:'a',latest_version:null,latest_trainable_version:null,effective_base_version:null,blocked_reason:'NO_HISTORY',latest_block_detail:'',unorderable_version_ids:[],version_count:0,creation_base:{allowed:true,version_id:'',code:'',message:'',solution:''}}});
+  if(path.endsWith('/pretrained-bases'))return route.fulfill({json:{ok:true,items:[]}});
+  if(path.endsWith('/benchmark-reuse'))return route.fulfill({json:{available:false,reason:'首次训练无历史基准'}});
+  if(path==='/api/training_options')return route.fulfill({json:{targets:[{id:'cpu',name:'隔离CPU',type:'local',status:'ready',framework:'ultralytics',algorithms:[{key:'yolo_detect',base_model:'yolo11n.pt',default_imgsz:640}],base_models:[{value:'yolo11n.pt',model_status:'FOUND',trainable:true,public_mother_eligible:true,source:'upload'}]}]}});
+  if(path==='/api/v62/training-devices')return route.fulfill({json:{recommended:'auto',options:[{id:'auto',label:'自动',available:true}]}});
+  if(path==='/api/system/recommendation')return route.fulfill({json:{device:'cpu',batch:1,workers:0}});
+  if(path.endsWith('/labels'))return route.fulfill({json:{items:[{code:'smoke'}]}});
+  if(path.endsWith('/compatibility'))return route.fulfill({json:{compatible:true,issue_count:0,issue_counts:{},material_revision:1,annotation_revision:1}});
+  if(path.endsWith('/revision'))return route.fulfill({json:revision});
+  if(path.endsWith('/negative-pool/categories'))return route.fulfill({json:{items:[]}});
+  if(path.endsWith('/selection-reference')){
+   state.freezeBodies.push(data);
+   if(state.failNextFreeze){state.failNextFreeze=false;return route.fulfill({status:503,json:{detail:'暂时无法冻结'}});}
+   if(!state.freezeRefs.has(data.request_id))state.freezeRefs.set(data.request_id,`frozen-ref-${state.freezeRefs.size+1}`);
+   const ref=state.freezeRefs.get(data.request_id);
+   if(!state.selectionMembers.has(ref))state.selectionMembers.set(ref,[...allIds]);
+   return route.fulfill({json:{selection_ref:ref,count:state.selectionMembers.get(ref).length,role:data.role||'train',history_policy:data.history_policy||'new_for_algorithm'}});
+  }
+  if(path.endsWith('/selection-membership')){
+   state.membershipBodies.push(data);
+   const members=state.selectionMembers.get(data.selection_ref)||[];
+   return route.fulfill({json:{items:(data.image_ids||[]).filter((id:string)=>members.includes(id))}});
+  }
+  if(path.endsWith('/selection-derive')){
+   state.deriveBodies.push(data);
+   if(state.deriveRequests.has(data.request_id))return route.fulfill({json:state.deriveRequests.get(data.request_id)});
+   const parentMembers=state.selectionMembers.get(data.parent_ref)||[...allIds];
+   const excluded=new Set(data.excluded_image_ids||[]);
+   const members=parentMembers.filter((id:string)=>!excluded.has(id));
+   const ref=`child-${data.request_id}`;
+   state.selectionMembers.set(ref,members);
+   const receipt={selection_ref:ref,parent_ref:data.parent_ref,role:data.role||'train',count:members.length};
+   state.deriveRequests.set(data.request_id,receipt);
+   return route.fulfill({json:receipt});
+  }
+  if(path.endsWith('/selection-summary')){
+   state.summaryBodies.push(data);
+   const ref=data.train_selection_ref||data.test_selection_ref;
+   const frozen=Boolean(ref);
+   const count=frozen?(state.selectionMembers.get(ref)?.length??0):(data.image_ids?.length||0);
+   return route.fulfill({json:{...revision,requested_count:count,matched_count:count,eligible_count:count,pending_annotation_count:0,positive_label_codes:['smoke'],label_counts:{smoke:count},selection_reference:frozen,...(frozen?{}:{selection_validation:{...revision,requested_count:count,eligible_count:count,excluded_count:0,unknown_count:0}})}});
+  }
+  if(path.endsWith('/selection-union')){
+   const source=data.source_refs||[];
+   const ids=[...new Set(source.flatMap((row:any)=>row.image_ids||state.selectionMembers.get(row.selection_ref)||[]))];
+   return route.fulfill({json:{selection_ref:`union-${data.request_id}`,count:ids.length,sources:source,requested_count:ids.length,deduplicated_count:0}});
+  }
+  if(path.endsWith('/page')||path.endsWith('/role-page')){
+   if(data?.query&&String(data.query).includes('failed'))return route.fulfill({status:503,json:{detail:'隔离素材读取失败'}});
+   const extra=data?.query?extraRowsByQuery[String(data.query)]:undefined;
+   const pageNumber=Number(data?.page)||1;
+   const ids=extra||rowsByPage[pageNumber]||[];
+   const pageTotal=extra?extra.length:total;
+   return route.fulfill({json:{...revision,items:ids.map((id:string)=>({id,filename:id+'.jpg',annotation_state:'annotated',box_count:1,selectable:true})),page:pageNumber,page_size:40,has_next:!extra&&Boolean(rowsByPage[pageNumber+1]),total:pageTotal}});
+  }
+  if(path.endsWith('/transfer-plan'))return route.fulfill({json:{ok:true,preview:{resolved_strategy:'mapped_transfer',requested_strategy:'auto',explanation:'',mapped_class_count:0,new_class_count:1,plan_digest:'vue-fixture-plan',source:{label:'母模型',asset_id:'pt-fixture',nc:2},target:{nc:1},classes:[{target_class_id:0,target_code:'smoke',target_output_name:'smoke',source_class_id:null,source_name:null,status:'newly_initialized',decision:'unmatched'}],source_classes:[{class_id:0,name:'smoke'}]}}});
+  if(path.endsWith('/train/start'))return route.fulfill({json:{ok:true,task:{task_id:data.task_id,kind:'TRAINING',status:'QUEUED',project_id:'p'}}});
+  if(path==='/api/system/version')return route.fulfill({json:{version:'42.24.592'}});
+  throw new Error('Unexpected API '+path);
+ });
+ await page.addInitScript(([key,value]:[string,string])=>sessionStorage.setItem(key,value),[
+  'native-training:'+JSON.stringify([JSON.stringify(['training-v2',JSON.stringify(['','tester']),'p','a','','','','']), '']),
+  JSON.stringify({draft:{algorithmId:'a',materialIds:[],testMaterialIds:[],newLabelCodes:['smoke'],config:{},trainingMode:'full',history_policy:'new_for_algorithm'},train:{ids:[],count:0}}),
+ ]);
+ return state;
+}
+
+test('native training materials: filter edits keep old rows read-only and failed search preserves reviewed cross-page selection',async({page})=>{
+ const state=await installTrainingPickerScopeFixture(page,{rowsByPage:{1:['one'],2:['two']},total:2});
+ await page.goto('/app/#/projects/p/training/create?algorithm=a');
+ await expect(page.getByRole('button',{name:'核验并创建训练',exact:true})).toBeVisible();
+ await page.getByRole('button',{name:/选择训练素材/}).click();
+ const picker=page.locator('.training-materials');
+ await expect(picker.locator('[data-testid="effective-filter-line"]')).toContainText('当前已生效筛选');
+ await expect(picker.locator('[data-testid="effective-filter-line"]')).toContainText('标注状态 已标注');
+ await expect(picker.locator('[data-testid="effective-filter-line"]')).toContainText('训练历史策略 仅本算法未训练素材');
+ const counts=picker.locator('.picker-count-facts');
+ await expect(counts).toContainText('匹配总数 2 张');
+ await expect(counts).toContainText('冻结总数 0 张');
+ await expect(counts).toContainText('排除数 0 张');
+ await expect(counts).toContainText('最终确认数 0 张');
+ await expect(counts).toContainText('多来源去重后 0 张');
+ const countRow=(name:string)=>page.locator('label.el-checkbox').filter({has:page.getByRole('checkbox',{name:`选择 ${name}.jpg`,exact:true})});
+ const first=picker.getByRole('checkbox',{name:'选择 one.jpg',exact:true});
+ await expect(first).toBeEnabled();
+ await countRow('one').click();
+ await picker.getByRole('button',{name:'下一页',exact:true}).click();
+ await expect(picker.getByText('two.jpg',{exact:true})).toBeVisible();
+ await countRow('two').click();
+ await expect(picker.getByRole('button',{name:'查看已选 2',exact:true})).toBeVisible();
+ const search=picker.getByRole('textbox',{name:'图片名称'});
+ await search.fill('not applied');
+ await expect(picker.locator('[data-testid="effective-filter-line"]')).toContainText('编辑中的筛选待应用');
+ await expect(picker.locator('.read-only-rows')).toContainText('仅供只读参考');
+ await expect(picker.getByRole('button',{name:'选择本页',exact:true})).toBeDisabled();
+ await expect(picker.getByRole('button',{name:'冻结全部筛选结果',exact:true})).toBeDisabled();
+ await expect(picker.getByRole('checkbox',{name:'选择 two.jpg',exact:true})).toBeDisabled();
+ await expect(picker.getByRole('button',{name:'查看已选 2',exact:true})).toBeVisible();
+ await search.fill('failed read');
+ await picker.getByRole('button',{name:'搜索',exact:true}).click();
+ await expect(picker.getByRole('alert').first()).toContainText('隔离素材读取失败');
+ await expect(picker.getByText('two.jpg',{exact:true})).toBeVisible();
+ await expect(picker.getByRole('checkbox',{name:'选择 two.jpg',exact:true})).toBeDisabled();
+ await expect(picker.getByRole('button',{name:'选择本页',exact:true})).toBeDisabled();
+ await expect(picker.getByRole('button',{name:'冻结全部筛选结果',exact:true})).toBeDisabled();
+ await expect(picker.getByRole('button',{name:'查看已选 2',exact:true})).toBeVisible();
+ const stale=picker.locator('.stale-selection-confirm');
+ await expect(stale).toContainText('此前跨页逐张已选 2 张');
+ const confirm=picker.getByRole('button',{name:'确认选择',exact:true});
+ await expect(confirm).toBeDisabled();
+ await stale.locator('label.el-checkbox').filter({hasText:'我确认沿用此前已有选择，不依赖当前筛选结果'}).click();
+ await expect(confirm).toBeEnabled();
+ await confirm.click();
+ await expect(picker).toBeHidden();
+ expect(state.summaryBodies.at(-1)?.image_ids).toEqual(['one','two']);
+ await expect(page.getByText(/最终确认 2 张 · 合并后 2 张/)).toBeVisible();
+ await expect(page.getByRole('button',{name:/选择训练素材.*正样本组 2 张/})).toBeVisible();
+ await expect(page.getByRole('complementary',{name:'训练摘要'})).toContainText(/已选训练素材\s*2 张/);
+});
+
+test('native training materials: duplicate freeze preserves one excluded member and replacement only swaps after a verified receipt',async({page})=>{
+ const state=await installTrainingPickerScopeFixture(page,{rowsByPage:{1:['m1','m2','m3','m4']},total:4});
+ await page.goto('/app/#/projects/p/training/create?algorithm=a');
+ await expect(page.getByRole('button',{name:'核验并创建训练',exact:true})).toBeVisible();
+ const openTrain=()=>page.getByRole('button',{name:/选择训练素材/}).click();
+ const picker=page.locator('.training-materials');
+ const counts=()=>picker.locator('.picker-count-facts');
+ await openTrain();
+ const freeze=picker.getByRole('button',{name:'冻结全部筛选结果',exact:true});
+ await freeze.click();
+ await expect(picker.locator('.frozen-range')).toContainText('已冻结 4 张');
+ await expect(counts()).toContainText('冻结总数 4 张');
+ await expect(counts()).toContainText('排除数 0 张');
+ await expect(counts()).toContainText('最终确认数 4 张');
+ const firstFreezeId=state.freezeBodies[0].request_id;
+ await picker.getByRole('checkbox',{name:'选择 m2.jpg',exact:true}).press('Space');
+ await expect(picker.locator('.frozen-range')).toContainText('已选 3 张 · 已排除 1 张');
+ await expect(counts()).toContainText('冻结总数 4 张');
+ await expect(counts()).toContainText('排除数 1 张');
+ await expect(counts()).toContainText('最终确认数 3 张');
+ await freeze.click();
+ await expect.poll(()=>state.freezeBodies.length).toBe(2);
+ expect(state.freezeBodies[1].request_id).toBe(firstFreezeId);
+ await expect(picker.locator('.frozen-range')).toContainText('已选 3 张 · 已排除 1 张');
+ await expect(counts()).toContainText('最终确认数 3 张');
+ const confirm=picker.getByRole('button',{name:'确认选择',exact:true});
+ await confirm.click();
+ await expect(picker).toBeHidden();
+ expect(state.deriveBodies).toHaveLength(1);
+ expect(state.deriveBodies[0].excluded_image_ids).toEqual(['m2']);
+ const childRef=state.deriveBodies.length?`child-${state.deriveBodies[0].request_id}`:'';
+ expect(state.summaryBodies.at(-1)?.train_selection_ref).toBe(childRef);
+ expect(state.summaryBodies.at(-1)?.image_ids||[]).toEqual([]);
+ await expect(page.getByText(/最终确认 3 张 · 合并后 3 张/)).toBeVisible();
+ await expect(page.getByRole('button',{name:/选择训练素材.*正样本组 3 张/})).toBeVisible();
+ await expect(page.getByRole('complementary',{name:'训练摘要'})).toContainText(/已选训练素材\s*3 张/);
+
+ // Reopening and repeating the same freeze must keep the exclusion and confirmed receipt.
+ await openTrain();
+ await expect(picker.locator('.frozen-range')).toContainText('已选 3 张 · 已排除 1 张');
+ await freeze.click();
+ await expect.poll(()=>state.freezeBodies.length).toBe(3);
+ expect(state.freezeBodies[2].request_id).toBe(firstFreezeId);
+ await expect(picker.locator('.frozen-range')).toContainText('已选 3 张 · 已排除 1 张');
+ await confirm.click();
+ await expect(picker).toBeHidden();
+ expect(state.deriveBodies).toHaveLength(1);
+ expect(state.summaryBodies.at(-1)?.train_selection_ref).toBe(childRef);
+ await expect(page.getByText(/最终确认 3 张 · 合并后 3 张/)).toBeVisible();
+
+ // A genuinely new filter requires explicit replacement confirmation; failure keeps the old range.
+ const search=picker.getByRole('textbox',{name:'图片名称'});
+ await page.getByRole('button',{name:/选择训练素材/}).click();
+ await expect(picker.locator('.frozen-range')).toContainText('已选 3 张');
+ await search.fill('replacement');
+ await picker.getByRole('button',{name:'搜索',exact:true}).click();
+ await expect(picker.locator('[data-testid="effective-filter-line"]')).toContainText('关键词 replacement');
+ const replacementFreeze=picker.getByRole('button',{name:'冻结全部筛选结果',exact:true});
+ await replacementFreeze.click();
+ const replaceDialog=page.getByRole('dialog',{name:'替换已冻结的选材范围'});
+ await expect(replaceDialog).toContainText('冻结总数 4 张');
+ await expect(replaceDialog).toContainText('排除 1 张');
+ await expect(replaceDialog).toContainText('已确认 3 张');
+ await expect(replaceDialog).toContainText('失败或结果未知时保留原范围');
+ await replaceDialog.getByRole('button',{name:'保留原范围',exact:true}).click();
+ await expect(replaceDialog).toBeHidden();
+ expect(state.freezeBodies).toHaveLength(3);
+ await expect(picker.locator('.frozen-range')).toContainText('已选 3 张 · 已排除 1 张');
+ state.failNextFreeze=true;
+ await replacementFreeze.click();
+ await replaceDialog.getByRole('button',{name:'确认替换并重新冻结',exact:true}).click();
+ await expect(picker.getByRole('alert').first()).toContainText('暂时无法冻结');
+ expect(state.freezeBodies).toHaveLength(4);
+ await expect(picker.locator('.frozen-range')).toContainText('已选 3 张 · 已排除 1 张');
+ await expect(counts()).toContainText('最终确认数 3 张');
+ await replacementFreeze.click();
+ await replaceDialog.getByRole('button',{name:'确认替换并重新冻结',exact:true}).click();
+ await expect(picker.locator('.frozen-range')).toContainText('已冻结 4 张');
+ await expect(counts()).toContainText('排除数 0 张');
+ await expect(counts()).toContainText('最终确认数 4 张');
+ await confirm.click();
+ await expect(picker).toBeHidden();
+ await expect(page.getByText(/最终确认 4 张 · 合并后 4 张/)).toBeVisible();
+ await expect(page.getByRole('button',{name:/选择训练素材.*正样本组 4 张/})).toBeVisible();
+});
+
 test('native training: external algorithm without versions offers only eligible public and own scoped weights',async({page})=>{
  const asset={id:'a',name:'无版本外部算法',algorithm_type:'yolo_ultralytics',source_type:'EXTERNAL_IMPORT',versions:[]};
  const scoped=(name:string,suffix:string,project_id:string,algorithm_id:string,trainable=true)=>({
