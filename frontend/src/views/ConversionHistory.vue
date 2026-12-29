@@ -54,11 +54,19 @@ function nativeDetailHref(id:string){
 }
 type WeightStatus={weight_id:string;file_name?:string;processing_status?:string;processing_label?:string;processing_reason?:string};
 const weightIssues=ref<WeightStatus[]>([]);
-function readWeightIssues(page:ConversionPage){
- if(!['EXTERNAL','EXTERNAL_IMPORT'].includes(String(page.version.source_type||'')))return;
+function weightIssuesUrl(page:ConversionPage){
+ if(!['EXTERNAL','EXTERNAL_IMPORT'].includes(String(page.version.source_type||'')))return '';
  const [project,algorithm,version]=[props.context.projectId,page.algorithm_id,page.version_id].map(encodeURIComponent);
+ return `/api/v63/external-algorithm-platform/projects/${project}/algorithms/${algorithm}/versions/${version}/external-weights`;
+}
+function readWeightIssues(url:string){
+ if(!url){
+  reads.cancel('externalWeights');
+  weightIssues.value=[];
+  return;
+ }
  void reads.run('externalWeights',
-  signal=>request<{items:WeightStatus[]}>(`/api/v63/external-algorithm-platform/projects/${project}/algorithms/${algorithm}/versions/${version}/external-weights`,{signal}),
+  signal=>request<{items:WeightStatus[]}>(url,{signal}),
   data=>{weightIssues.value=data.items.filter(row=>!['ARCHIVED','TRAINABLE'].includes(row.processing_status||''));});
 }
 function historySnapshot(showCached=true):ReadSnapshot{return {projectId:props.context.projectId,group:'conversion-history',
@@ -67,8 +75,16 @@ function historyFilters(force=false){return {...filters,import_page:importPage.v
 function load(force=false){
  if(!selection?.algorithmId||!selection.versionId)return;
  close();props.context.memory.history={...filters};
+ let requestedWeights:string|undefined;
  return reads.run('history',signal=>api.history(selection.algorithmId!,selection.versionId!,historyFilters(force),signal),
-  value=>{history.value=value;readWeightIssues(value)},historySnapshot(!force));
+  value=>{
+   history.value=value;
+   const url=weightIssuesUrl(value);
+   if(url!==requestedWeights){
+    requestedWeights=url;
+    readWeightIssues(url);
+   }
+  },historySnapshot(!force));
 }
 function search(){filters.page=1;importPage.value=1;void load()}
 function resetFilters(){

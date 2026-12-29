@@ -148,7 +148,7 @@ const publicSamplesHref=computed(()=>route.name==='public-negative-pool'?route.f
  },
 });
 function openPublicSamples(event:MouseEvent, navigate:(event?:MouseEvent)=>void){
- if(route.name==='materials'){
+ if(route.name==='materials'&&!event.defaultPrevented&&event.button===0&&!event.ctrlKey&&!event.metaKey&&!event.shiftKey&&!event.altKey){
   event.preventDefault();
   const query:Record<string,string>={back:route.fullPath,return_scroll:String(Math.max(0,Math.round(window.scrollY)))};
   if(returnToHref.value)query.returnTo=returnToHref.value;
