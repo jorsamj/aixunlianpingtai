@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2026-12-29 · 训练创建选材范围正确性 P0（Vue）
+
+- **实现提交** `becabfbb891769c26982d5534307f285bf4a62f2`（`feature/external-algorithm-publishing`，VERSION `42.24.615` 未改；受保护四文档哈希未变）。根因与修改：`frontend/src/app/TrainingMaterials.vue` 原先 `filtersPending` 只比较编辑筛选与已提交筛选，`applyFilters()` 在请求成功前就覆盖目标筛选，`load()` 失败后 `listReady=false` 但 `toggle()`/批量按钮/行勾选未统一受保护；旧行仍可能被逐张/批量操作或冻结。现在独立维护 `draftFilters`（编辑中）、`loadedFilters`（最近成功加载）、`appliedFilters`（请求目标）、`listState` 与 `rowsCurrent`；仅在最近成功加载且筛选一致时允许行勾选/批量/冻结/排除，事件处理器和按钮同时 fail-closed。旧行保留只读；此前跨页逐张选择与冻结范围保留，旧行不可用时显示沿用批次/引用/冻结总数/排除数/确认数/跨页数量，并要求显式勾选确认沿用后才可确认。
+- **重复冻结/替换**：冻结 request_id 按 draft/项目/角色/来源/筛选范围持久化；同来源同筛选同冻结引用重复冻结或回执重放复用原 request_id，后端回执核验一致后保留 `excluded/attempt/confirmed` 不重置（排除 1 张后重复冻结仍确认 3 张）；新范围替换旧范围显示“替换已冻结的选材范围”弹窗列明原引用/来源/冻结总数/排除数/确认数，失败或未知保留旧范围并按原请求 ID 重试，新回执身份与数量核验成功后才替换。
+- **筛选与数量展示**：结果附近显示当前已生效关键词/标注状态/历史策略及数量汇总（匹配总数、冻结总数、排除数、最终确认数、多来源去重后）；`TrainingCreate.vue` 接收结果后明确显示最终确认数量；保留正式 GT、负样本资格、独立 Test 防泄漏、跨页选择、服务端 `selection-reference`/`selection-derive`/`selection-summary` 与大范围冻结引用。后端/API/Schema/Owner 未改。
+- **定向验证（LOCALLY_VERIFIED）**：`frontend/tests/native-training.spec.ts` 全文件 **34 passed**（含新增改筛选未搜索、新查询失败保留旧列表、冻结 4 排除 1 重复冻结确认 3、跨页已选保留、selection-summary 收到实际 ID/子引用及创建页最终数量、替换失败保留/成功后替换）；`vue-tsc --noEmit` 通过；`npm run build:app` 通过；小规模隔离后端 `tests/api/test_training_material_freeze_replay_scope.py` **1 passed**（冻结 4 → 排除 1 派生 3、父/子回执与 membership 重放一致、同请求 ID 改变范围被拒且成员不变）。CI 仍需推送后按准确 SHA 查询；未做生产/现场人工验收。
+
 ## 2026-12-29 · P0-SOPHON-NUMERIC 低值概率 TOP 验证修复
 
 - **实现提交** `71738104dba9a845b4fd35f8c43ee21fc3e81514`（`feature/external-algorithm-publishing`，VERSION `42.24.615` 未改；仅本专项，未改 SDK/官方容差/训练或其他芯片规则；受保护四文档哈希未变）。生产任务 `511e27eaa3434b21c55d3d75` 的 TOP 官方比较 306 张量中仅 `/model.23/Sigmoid_output_0_Sigmoid` 失败（cosine `0.9994929`、euclidean `0.968199`、SQNR `29.8968`），最终输出 `output0_Concat` 通过；失败根因是 `compare_detector_outputs()` 旧 `NEAR_ZERO = 2**-16`（FP16 最小正规值四分之一）过窄，而生产两侧 Sigmoid/类别概率最大值约 `1.958e-5 / 1.958e-5`，仍处于 FP16 次正规区间（`< 2**-14 = 6.1035e-5`），导致 `verify_top_samples()` 误判 `near_zero=False` 并抛出合并错误“失败张量未被证实为最终输出中的低值类别概率”。两侧 Sigmoid 与最终输出 `final[:,4:]` 的 shape/dtype/逐元素一致及 ONNX Sigmoid 节点拼接身份均已核对。
