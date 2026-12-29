@@ -31,8 +31,8 @@ onMounted(() => { void loadPreflight(); void loadStatus(); });
 </script>
 
 <template>
-  <el-drawer :model-value="true" title="外部版本退役预检" size="min(760px,100vw)"
-    class="retirement-drawer" :close-on-click-modal="false" @close="emit('close')">
+  <el-dialog :model-value="true" title="外部版本退役预检" width="min(840px, calc(100vw - 32px))"
+    align-center append-to-body class="retirement-dialog" :close-on-click-modal="false" @close="emit('close')">
     <div class="retirement-shell">
       <header class="retirement-head">
         <div class="retirement-identity">
@@ -194,20 +194,24 @@ onMounted(() => { void loadPreflight(); void loadStatus(); });
         <p v-else-if="diagnosis" class="hint">该算法没有进行中的退役操作。</p>
       </section>
 
-      <footer class="retirement-foot">
+    </div>
+    <template #footer>
+      <div class="retirement-foot">
+        <span v-if="!canConfirm" class="hint">{{ confirmDisabledReason }}</span>
         <el-button @click="emit('close')">关闭</el-button>
         <el-tooltip :content="confirmDisabledReason" placement="top">
           <span class="confirm-wrap">
             <el-button type="primary" disabled>确认退役</el-button>
           </span>
         </el-tooltip>
-        <span class="hint">{{ canConfirm ? '' : confirmDisabledReason }}</span>
-      </footer>
-    </div>
-  </el-drawer>
+      </div>
+    </template>
+  </el-dialog>
 </template>
 
 <style scoped>
+:global(.retirement-dialog.el-dialog) { max-height:calc(100dvh - 32px); display:flex; flex-direction:column; }
+:global(.retirement-dialog > .el-dialog__body) { min-height:0; overflow:auto; }
 .retirement-shell { display: flex; flex-direction: column; gap: var(--ui-space-3); min-width: 0; }
 .retirement-head { display: flex; flex-direction: column; gap: var(--ui-space-2); }
 .retirement-identity { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-width: 0; padding: 12px 14px; border: 1px solid var(--ui-border-soft); border-radius: var(--ui-radius-panel); background: var(--ui-surface); }
@@ -255,7 +259,8 @@ onMounted(() => { void loadPreflight(); void loadStatus(); });
 .hint { margin: 0; font-size: var(--ui-font-small); color: var(--ui-text-secondary); }
 .error { margin: 0; font-size: 13px; color: var(--ui-danger); }
 .warning-text { margin: 0; font-size: 13px; color: var(--ui-warning); }
-.retirement-foot { position: sticky; bottom: 0; display: flex; align-items: center; gap: var(--ui-space-2); padding: var(--ui-space-3) 0; background: var(--ui-surface); border-top: 1px solid var(--ui-border); flex-wrap: wrap; }
+.retirement-foot { display:flex; align-items:center; justify-content:flex-end; gap:var(--ui-space-2); flex-wrap:wrap; }
+.retirement-foot > .hint { margin:0 auto 0 0; text-align:start; }
 .confirm-wrap { display: inline-flex; }
 @media (max-width: 640px) {
   .stat-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }

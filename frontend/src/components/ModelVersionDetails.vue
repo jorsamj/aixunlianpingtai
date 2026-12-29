@@ -59,6 +59,26 @@ const relatedVersions=computed(()=>presentFields([
  ['基础版本',resolve(props.detail.version.base_version_id)||props.detail.version.base_version_id],
 ]));
 const metricGroups=[['metrics','版本保存指标'],['val_metrics','Val 指标'],['test_metrics','Test / 独立评测指标']] as const;
+const metricAliases=[
+ ['mAP@0.50',['map50','mAP50','metrics/mAP50(B)']],
+ ['mAP@0.50:0.95',['map50_95','mAP50_95','metrics/mAP50-95(B)']],
+ ['精确率',['precision','metrics/precision(B)']],
+ ['召回率',['recall','metrics/recall(B)']],
+] as const;
+const displayedMetrics=computed(()=>metricGroups.map(([key,label])=>{
+ const metrics=props.detail.version[key];
+ const fields=Object.entries(metrics||{});
+ const primary:[string,unknown][]=[];
+ const hasValue=(value:unknown)=>value!=null&&!(typeof value==='string'&&!value.trim());
+ for(const [name,aliases] of metricAliases){
+  const values=aliases.map(alias=>metrics?.[alias]).filter(hasValue);
+  const value=values[0];
+  if(typeof value==='number'&&Number.isFinite(value)&&values.every(entry=>entry===value)){
+   primary.push([name,value]);
+  }
+ }
+ return {key,label,primary,fields,hasValues:fields.some(([,value])=>hasValue(value))};
+}));
 const artifactTypes:Record<string,string>={original:'原始模型',conversion:'转换产物',converted:'转换产物'};
 const storageStatuses:Record<string,string>={PENDING:'待上传',UPLOADING:'上传中',UPLOADED:'已上传',FAILED:'上传失败'};
 interface ExternalWeight {weight_id:string;file_name?:string;file_path?:string;chip_code?:string;compute_platform_code?:string;file_size?:number;file_sha256?:string;local_sha256?:string;download_status?:string;download_error?:string;processing_label?:string;processing_reason?:string;artifact_id?:string;storage_status?:string;remote_sha256_verified?:boolean;remote_sha256_missing?:boolean;}
@@ -282,10 +302,14 @@ onBeforeUnmount(()=>{workspaceEpoch++;workspaceAbort?.abort();emit('workspaceGua
  <section class="version-section metrics-section" aria-label="质量指标">
   <h3>质量指标</h3>
   <div class="version-metrics">
-   <section v-for="[key,label] in metricGroups" :key="key" class="metric-group" :aria-label="label">
-    <h4>{{label}}</h4>
-    <ReadOnlyFacts v-if="Object.keys(detail.version[key]||{}).length" :fields="Object.entries(detail.version[key]||{})"/>
-    <p v-else class="evidence-note">未提供</p>
+   <section v-for="group in displayedMetrics" :key="group.key" class="metric-group" :aria-label="group.label">
+    <h4>{{group.label}}</h4>
+    <ReadOnlyFacts v-if="group.primary.length" :fields="group.primary"/>
+    <p v-else-if="!group.hasValues" class="evidence-note">未提供</p>
+    <details v-if="group.fields.length">
+     <summary>查看原始指标</summary>
+     <ReadOnlyFacts :fields="group.fields"/>
+    </details>
    </section>
   </div>
  </section>

@@ -653,25 +653,25 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
       <span v-if="algorithm.algorithm_type">{{algorithmTypeLabel(algorithm.algorithm_type)}}</span>
       <span>{{sourceLabel(algorithm)}}</span>
       <span v-if="algorithm.industry">{{algorithm.industry}}</span>
+      <span v-if="algorithm.version_count!=null">{{algorithm.version_count}} 个版本</span>
      </div>
      <p v-if="algorithm.remark" class="algorithm-meta algorithm-card-remark" :title="algorithm.remark">{{ algorithm.remark }}</p>
-     <p v-if="algorithm.trainable===false&&algorithm.trainability_message" class="algorithm-blocked">{{ algorithm.trainability_message }}</p></div>
+     </div>
     </div>
     <div class="algorithm-summary" aria-label="版本与训练">
      <dl class="algorithm-metrics">
       <div><dt>当前版本</dt>
        <dd v-if="algorithm.current_version?.version_name||algorithm.current_version_id" :title="algorithm.current_version?.version_name||algorithm.current_version_id">{{algorithm.current_version?.version_name||algorithm.current_version_id}}</dd>
-       <dd v-else class="algorithm-metric-status"><WorkspaceStatus :tone="algorithmTone(algorithm)" :label="algorithmState(algorithm)"/></dd>
-       <dd v-if="(algorithm.current_version?.version_name||algorithm.current_version_id)&&algorithm.training_status" class="algorithm-metric-status"><WorkspaceStatus :tone="algorithmTone(algorithm)" :label="algorithmState(algorithm)"/></dd>
-       <dd v-if="algorithm.version_count!=null" class="algorithm-metric-detail">模型版本 {{algorithm.version_count}} 个</dd>
+       <dd v-else class="algorithm-metric-missing">未设置</dd>
       </div>
       <div><dt>当前版本 mAP50</dt><dd v-if="algorithm.map50_percent!=null" class="algorithm-metric-value">{{algorithm.map50_percent.toFixed(1)}}%</dd><dd v-else class="algorithm-metric-missing">暂无指标</dd></div>
       <div><dt>成功训练</dt><dd v-if="algorithm.successful_training_count!=null" class="algorithm-metric-value">{{algorithm.successful_training_count}} <span>次</span></dd><dd v-else class="algorithm-metric-missing">未提供</dd></div>
-      <div v-if="algorithm.latest_created_version?.version_name||algorithm.latest_created_version?.id"><dt>最新创建</dt><dd :title="algorithm.latest_created_version?.version_name||algorithm.latest_created_version?.id">{{algorithm.latest_created_version?.version_name||algorithm.latest_created_version?.id}}</dd></div>
+      <div><dt>最新创建</dt><dd v-if="algorithm.latest_created_version?.id" :title="algorithm.latest_created_version.version_name||algorithm.latest_created_version.id">{{algorithm.latest_created_version.version_name||algorithm.latest_created_version.id}}</dd><dd v-else class="algorithm-metric-missing">未提供</dd></div>
      </dl>
     </div>
     <footer>
      <div class="algorithm-card-status">
+      <WorkspaceStatus v-if="algorithm.training_status" :tone="algorithmTone(algorithm)" :label="algorithmState(algorithm)"/>
       <WorkspaceStatus :tone="algorithm.trainable===true?'ready':algorithm.trainable===false?'disabled':'unknown'"
        :label="algorithm.trainable===true?'可训练':algorithm.trainable===false?'不可训练':'训练条件未提供'" :title="algorithm.trainability_message"/>
       <small v-if="algorithm.updated_at" class="algorithm-update">更新于 {{ dateLabel(algorithm.updated_at) }}</small>
@@ -683,6 +683,7 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
        @remove="openCatalogOperations({id:algorithm.id,name:algorithm.name,mode:'deletion'})"/>
      </div>
     </footer>
+    <p v-if="algorithm.trainable===false&&algorithm.trainability_message" class="algorithm-blocked">{{ algorithm.trainability_message }}</p>
    </div>
   </article>
  </div>
@@ -889,8 +890,8 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
 
 .algorithm-card-overview {
   display: grid;
-  grid-template-columns:minmax(200px,1fr) minmax(310px,1.1fr) minmax(154px,auto);
-  align-items: center;
+  grid-template-columns:minmax(0,3fr) minmax(0,7fr) minmax(150px,2fr);
+  align-items:start;
   gap:clamp(16px,2.2vw,30px);
   min-block-size:104px;
   padding:var(--ui-space-4);
@@ -933,14 +934,14 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
 .algorithm-identity-meta span+span::before{display:inline-block;content:"";inline-size:3px;block-size:3px;border-radius:50%;background:currentColor;margin-inline-end:7px;vertical-align:middle;}
 .algorithm-meta, .algorithm-blocked { margin:6px 0 0;font-size:var(--ui-font-secondary);color:var(--ui-text-secondary); }
 .algorithm-remark, .algorithm-blocked { white-space:pre-wrap;overflow-wrap:anywhere; }
-.algorithm-blocked { color: var(--ui-warning); }
+.algorithm-blocked { grid-column:1/-1;margin:0;color:var(--ui-status-warning);line-height:1.5; }
 .algorithm-summary { min-width:0; }
-.algorithm-card .algorithm-metrics { display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,98px),1fr));gap:10px 12px;margin:0; }
+.algorithm-card .algorithm-metrics { display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px 12px;margin:0; }
 .algorithm-card .algorithm-metrics > div { display:grid;align-content:start;gap:4px;min-width:0; }
-.algorithm-metrics dt { color:var(--ui-text-meta);font-size:var(--ui-font-small);white-space:nowrap; }
+.algorithm-metrics dt { color:var(--ui-text-meta);font-size:var(--ui-font-small); }
 .algorithm-metrics dd { margin:0;font-size:var(--ui-font-secondary);font-weight:600;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;line-height:1.25; }
 .algorithm-metrics dd.algorithm-metric-value { font-size:var(--ui-font-metric); }
-.algorithm-metrics .algorithm-metric-value > span,.algorithm-metrics dd.algorithm-metric-missing,.algorithm-metrics dd.algorithm-metric-detail {
+.algorithm-metrics .algorithm-metric-value > span,.algorithm-metrics dd.algorithm-metric-missing {
   color:var(--ui-text-meta);font-size:var(--ui-font-small);font-weight:400;
 }
 .algorithm-version-actions > a { color: var(--ui-primary-strong); font-weight: 550; }
@@ -983,6 +984,7 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
   .algorithm-query-row :deep(.category-selected-tags){display:none;}
   .algorithm-query-row .algorithm-filter-actions{justify-content:flex-end;}
   .algorithm-card-overview { grid-template-columns: minmax(0, 1fr); }
+  .algorithm-card .algorithm-metrics { grid-template-columns:repeat(2,minmax(0,1fr)); }
   .algorithm-card-status,.algorithm-card-actions{justify-content:flex-start;}
 }
 @media (prefers-reduced-motion: reduce) { .sync-spinning .el-icon { animation:none; } }
