@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2026-12-30 · Vue 全站 UI/UX 精细化（样式层，逐页截图未完成）
+- **实现提交** `40f14e8f0`（`feature/external-algorithm-publishing`，VERSION `42.24.615` 未改；受保护四文档哈希未变）。仅修改 `frontend/src/` 下 19 个正式入口组件；未改菜单、路由、API、字段、权限、Store、请求次数、后端、数据库、CI、锁文件、static 旧页面或 ZIP 导入任务区。
+- **实际修改**：训练任务状态入口改六列等宽分段（窄屏 3×2/2×3）与进度行列对齐；训练创建四模式等宽单选、步骤状态语义与摘要右对齐；选材计数/只读旧行/沿用确认/池卡片样式；素材卡片底部状态允许换行增高；AI 审核范围两列；标注编辑器缩放分组、快捷键键帽、画布底色语义化；训练策略阶段双列与参数三列/双列/单列；AiTasks 查询栏；Labels/VideoTasks/ConversionEnvironment/ServiceNodesOverview/TrainingEnvironments/StorageManagement/Overview/QualityCentre/AiConfiguration/PlatformIntegration/MigrationCenter 的同类只读统计合并为单一浅面板细分隔；平台对接自动开关修复为 `minmax(0,1fr) auto` 并补 hover/focus-within；存储长地址允许局部换行。
+- **保持不变**：居中业务弹窗、训练三步与最终核验、选材筛选/生效条件分离、冻结引用、排除、跨页确认、算法库卡片定位、图片上传 Uppy/回执/用途确认、人工标注与 AI 审核业务合同、ZIP 导入任务区、菜单/权限/快捷键/路由/API。`MaterialUpload.vue` 现行 `.is-uploading :deep(.uppy-StatusBar){display:none}` 未改动，需下一轮真实上传场景核对是否违反“不隐藏整条状态栏”要求。
+- **本地验证（LOCALLY_VERIFIED）**：`npx --no-install vue-tsc --noEmit` 退出码 0；`npm run build:app` 退出码 0（仅存量 chunk >500kB 警告，`Verified independent SPA: 135 local resources`）；`frontend/tests/native-training.spec.ts` 选材两项 + linked creation + ordinary 共 5 passed；`app-shell.spec.ts` 算法三项 4 passed；`native-platform-integration.spec.ts` 两项 2 passed。未执行 P1Z、完整回归、真实隔离后端逐页验证（交 CI/后续）。
+- **尚未完成 / 下一项**：逐页真实隔离后端 + Chrome 1440×900/1366×768 的整改前后截图、DOM 几何与窄屏/异常态验收未执行，全部页面视觉标 `尚未核实`；证据入口 `artifacts/test-runs/deepseek-ui-night/a347a83a8/index.html` 与 `progress.md`（本地忽略，无截图）。推送后按准确 SHA 单次查询 CI，最终状态见同证据目录交付记录。真实训练/转换/发布/硬件与生产验证仍独立授权边界，`HARDWARE_PENDING`。
+
 ## 2026-12-29 · 训练创建选材范围正确性 P0（Vue）
 
 - **实现提交** `becabfbb891769c26982d5534307f285bf4a62f2`（`feature/external-algorithm-publishing`，VERSION `42.24.615` 未改；受保护四文档哈希未变）。根因与修改：`frontend/src/app/TrainingMaterials.vue` 原先 `filtersPending` 只比较编辑筛选与已提交筛选，`applyFilters()` 在请求成功前就覆盖目标筛选，`load()` 失败后 `listReady=false` 但 `toggle()`/批量按钮/行勾选未统一受保护；旧行仍可能被逐张/批量操作或冻结。现在独立维护 `draftFilters`（编辑中）、`loadedFilters`（最近成功加载）、`appliedFilters`（请求目标）、`listState` 与 `rowsCurrent`；仅在最近成功加载且筛选一致时允许行勾选/批量/冻结/排除，事件处理器和按钮同时 fail-closed。旧行保留只读；此前跨页逐张选择与冻结范围保留，旧行不可用时显示沿用批次/引用/冻结总数/排除数/确认数/跨页数量，并要求显式勾选确认沿用后才可确认。

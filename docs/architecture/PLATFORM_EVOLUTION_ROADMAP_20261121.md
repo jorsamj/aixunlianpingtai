@@ -675,3 +675,9 @@ VERSION 42.24.592；未启用正式 PG Picker，未操作生产或 4070/A800。
 - **#14 菜单切换与返回**：真实隔离后端 3 路径×5 次记录见 `artifacts/test-runs/real-switch-perf/measurements.json`；修复素材库有选中时的缓存回显、滚动恢复与后台失败保留（`87b2e8fe1`），外部权重查询热开为缓存回显+后台刷新各一次，训练结果更新后累计统计由缓存 3→后台 4，迟到 page=1 响应被 page=2 取消不覆盖。模拟 API 数据仍保留 `artifacts/test-runs/vue-visual-polish/after/menu-return-performance.json` 以并列对照。状态 `LOCALLY_VERIFIED`，现场/完整权限矩阵与同 SHA CI 待核实。
 - **#12/#13/#15/#16/#17/#18/#19/#20 视觉**：基于 `89884943b` 与当前构建重采六组前后对照（`artifacts/test-runs/visual-pairs/index.html` 与 `before/after/`，1440×900；训练任务/版本详情/外壳补 1366×768）。训练任务、版本详情、操作历史/外部退役诊断、素材列表/空态、菜单与项目/账号/退出、图片/ZIP 上传状态差异清晰；外壳 1440/1366 无溢出且当前项目、账号、刷新、退出清楚，**不再改布局/隐藏入口**。状态 `LOCALLY_VERIFIED`，现场人工目视与同 SHA 制品仍待核实。
 - **A800 候选准备**：见 `docs/architecture/A800_DEPLOYMENT_CANDIDATE_20261229.md`。当前结论**尚不可申请 A800 放行**；阻断为 `87b2e8fe1` 同 SHA CI/P1Z/前端离线制品身份未齐备，以及现场只读预检/任务空闲/磁盘/任务库与历史库/服务/配置/独立备份与回退负责人均待授权确认。`tools/a800_replacement_check.py` 本地隔离只读结果仅证明版本匹配/隔离库检查与工具参数，`environment_ready=false`、`PRODUCTION_NOT_VERIFIED`、`HARDWARE_PENDING`；未执行现场预检或任何部署/备份/回滚。
+
+## 2026-12-30 · Vue 全站 UI/UX 精细化（样式层进展）
+
+- 实现提交 `40f14e8f0`：按逐页卡片在 19 个 `frontend/src/` 组件完成样式层调整（训练任务状态分段与进度列、创建模式与步骤、选材提示、素材卡片底部状态、审核范围与标注工具、训练策略网格、多页只读统计单面板、平台自动开关布局、存储长地址换行）；未改业务逻辑、API、权限、字段、路由、ZIP 导入任务区或受保护文档。VERSION 保持 `42.24.615`。
+- 本地验证：`vue-tsc --noEmit` 通过、`npm run build:app` 通过（存量 chunk 警告）、定向 Playwright 10 项通过；证据入口 `artifacts/test-runs/deepseek-ui-night/a347a83a8/index.html`。
+- 剩余需求：逐页真实隔离后端 Chrome 1440×900 / 1366×768 整改前后截图、DOM 几何、窄屏/长文本/异常态验收全部未执行（`尚未核实`）；P1Z/完整回归与同 SHA 制品待 CI；真实硬件/生产仍 `HARDWARE_PENDING` / 未验证。A800、真实训练/转换/发布与生产操作仍需独立授权。
