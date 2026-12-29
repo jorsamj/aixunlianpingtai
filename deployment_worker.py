@@ -1092,7 +1092,8 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
             write_json_atomic(supplemental_path, supplemental)
         except Exception as verification_error:
             append_log(log_file, f"TOP MLIR 补充验证未通过：{verification_error}")
-            raise ConversionError("SOPHON_TRANSFORM_NUMERIC_FAILED", "算能 ONNX 与 MLIR 官方数值对照未通过",
+            raise ConversionError("SOPHON_TRANSFORM_NUMERIC_FAILED",
+                                  f"算能 ONNX 与 MLIR 官方数值对照未通过：{verification_error}",
                                   solution="请检查完整比较日志和 TOP MLIR 补充验证记录。") from error
     if reference_available:
         try:

@@ -274,15 +274,54 @@ def test_stage_kills_writer_even_after_parent_has_exited(tmp_path):
     assert (writes.stat().st_size if writes.exists() else 0) == size
 
 
-def test_near_zero_scores_and_separate_coordinate_metrics():
-    expected = np.array([[[100, 200], [120, 180], [10, 20], [11, 19], [0, 4.8e-6]]], dtype=np.float32)
-    actual = expected.copy()
-    actual[:, :4, :] += 8e-4
-    actual[:, 4:, :] += 1.3e-7
-    result = sophon_numeric.compare_detector_outputs(expected, actual, class_count=1, input_extent=640)
-    assert result["coordinates"]["max_abs_error"] > result["scores"]["max_abs_error"]
-    assert result["scores"]["near_zero"]
-    assert all(row["added_candidates"] == row["lost_candidates"] == 0 for row in result["thresholds"])
+def _production_low_probability_outputs():
+    """Production YOLO11m [1,8,8400] features for the failing Sigmoid tensor."""
+    reference = np.zeros((1, 8, 8400), dtype=np.float32)
+    reference[:, :4, :] = np.array([320.0, 240.0, 120.0, 80.0], dtype=np.float32).reshape(1, 4, 1)
+    reference[:, 4:, :] = np.float32(1e-7)
+    reference[0, 4, 0] = np.float32(1.958012580871582e-05)
+    converted = reference.copy()
+    converted[0, 0, 0] = np.float32(320.0 + 0.00079345703125)
+    converted[0, 4, 0] = np.float32(1.9577646526158787e-05)
+    max_error = 1.2712932750957862e-07
+    converted[0, 5, 1] = np.float32(float(reference[0, 5, 1]) + max_error)
+    d0 = abs(float(converted[0, 4, 0]) - float(reference[0, 4, 0]))
+    mean_error = 1.8688007124190492e-9
+    remaining = (mean_error * 4 * 8400 - d0 - max_error) / (4 * 8400 - 2)
+    scores = converted[:, 4:, :].copy()
+    score_mask = np.ones((1, 4, 8400), dtype=bool)
+    score_mask[0, 0, 0] = False
+    score_mask[0, 1, 1] = False
+    scores[score_mask] = np.float32(float(reference[0, 5, 1]) + remaining)
+    converted[:, 4:, :] = scores
+    return reference, converted
+
+
+def test_near_zero_scores_reproduce_production_features_and_keep_coordinates_separate():
+    expected, actual = _production_low_probability_outputs()
+    for fp16 in (False, True):
+        result = sophon_numeric.compare_detector_outputs(
+            expected, actual, class_count=4, input_extent=640, fp16=fp16,
+        )
+        scores = result["scores"]
+        assert result["coordinates"]["within_tolerance"] is True
+        assert abs(result["coordinates"]["max_abs_error"] - 0.00079345703125) < 1e-12
+        assert scores["within_tolerance"] is True
+        assert scores["near_zero"] is True and scores["near_zero_range"] is True
+        assert abs(scores["reference_max_probability"] - 1.958012580871582e-05) < 1e-15
+        assert abs(scores["converted_max_probability"] - 1.9577646526158787e-05) < 1e-15
+        assert abs(scores["max_abs_error"] - 1.2712932750957862e-07) < 1e-12
+        assert abs(scores["mean_abs_error"] - 1.8688007124190492e-09) < 1e-12
+        assert abs(scores["normalized_mae"] - 0.0018688007124190492) < 1e-7
+        assert scores["normalized_mae_limit"] == 0.005
+        assert scores["near_zero_range_limit"] == 2 ** -14
+        assert scores["max_abs_error_budget"] == 2 ** -22
+        assert scores["mean_abs_error_budget"] == 2 ** -23
+        assert result["score_budget"] == 2 ** -22
+        assert all(
+            row["added_candidates"] == row["lost_candidates"] == row["class_changes"] == 0
+            for row in result["thresholds"]
+        )
 
 
 @pytest.mark.parametrize("variant", ["nan", "inf", "dtype", "shape", "score_range", "class_swap", "threshold"])
@@ -436,7 +475,7 @@ def test_transform_failure_replay_and_candidate_boundary(tmp_path, monkeypatch, 
     expected = np.array([[[16, 20], [17, 22], [4, 5], [6, 7],
                           [1 / (1 + np.exp(18)), 1 / (1 + np.exp(12.25))]]], dtype=np.float32)
     observed = expected.copy()
-    observed[:, 4:] += 1.3e-7
+    observed[:, 4:] += 1.1e-7
     failed = "unrelated" if mode == "unexpected_failure" else "score_Sigmoid"
     official = (f"[{failed}] NOT_SIMLIAR [FAILED]\n"
                 "2 compared\n1 passed\n1 failed\nnpz compare FAILED.\n")

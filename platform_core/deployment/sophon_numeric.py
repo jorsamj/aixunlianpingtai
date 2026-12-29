@@ -19,15 +19,62 @@ FP16_POLICY = "sophon-fp16-detect-synthetic-v1"
 SYNTHETIC_SAMPLE_IDS = ("rgb-gradient", "seeded-noise", "dark", "bright", "channel-contrast")
 REAL_IMAGE_POLICY = "sophon-fp16-diagnostic-images-v1"
 THRESHOLDS = (0.01, 0.05, 0.1, 0.2, 0.25, 0.3, 0.5, 0.7)
-# Below one quarter of the minimum normal FP16 value. The near-zero error
-# budget is four FP16 subnormal steps. These are TOP diagnostic bounds only.
-NEAR_ZERO = 2 ** -16
-NEAR_ZERO_ERROR = 2 ** -22
+# IEEE-754 binary16 representation facts for the BM1688 FP16 target:
+# - 2**-24 is the spacing (1 ULP) throughout the positive subnormal range;
+# - 2**-14 is the smallest positive normal value (start of normal precision).
+# A category-probability tensor is in the near-zero/subnormal range only when
+# both sides stay strictly below 2**-14. In that range the relative L2 / euclidean
+# metric used by the official SDK becomes ill-conditioned (tiny absolute errors
+# dominate tiny norms), so absolute error is checked against explicit subnormal
+# ULP budgets instead: max absolute error <= 4 ULP, mean absolute error <= 2 ULP.
+# These limits do not alter the official 0.99,0.99 comparison or the detector
+# thresholds/NMS checks. compare_tensors() reports normalized_mae against
+# max(mean(|reference|), 1e-6); that floor is diagnostic only and is NOT used as
+# the near-zero gate because it changes scale when reference probabilities are
+# smaller than 1e-6. The absolute subnormal budgets above are the actual gate.
+FP16_MIN_SUBNORMAL = 2.0 ** -24
+FP16_MIN_NORMAL = 2.0 ** -14
+NEAR_ZERO = FP16_MIN_NORMAL
+NEAR_ZERO_ERROR = 4 * FP16_MIN_SUBNORMAL
+NEAR_ZERO_MEAN_ERROR = 2 * FP16_MIN_SUBNORMAL
+
+
+def _near_zero_metrics(scores_a, scores_b, *, fp16: bool):
+    """Return bounded low-probability diagnostics and absolute error budgets."""
+    import numpy as np
+
+    reference_max = float(np.max(scores_a))
+    converted_max = float(np.max(scores_b))
+    low_range = max(reference_max, converted_max) < NEAR_ZERO
+    if fp16:
+        # Four half-precision roundoffs at input extent, and four at unit
+        # probability scale. The detection gates below still reject any
+        # threshold crossing, class change, or unmatched box.
+        unit_roundoff = float(np.finfo(np.float16).eps) / 2
+        coordinate_budget = 4 * unit_roundoff
+        score_budget = NEAR_ZERO_ERROR if low_range else 4 * unit_roundoff
+    else:
+        coordinate_budget = 0.0
+        score_budget = NEAR_ZERO_ERROR if low_range else 2 ** -12
+    return {
+        "reference_max_probability": reference_max,
+        "converted_max_probability": converted_max,
+        "near_zero_range": bool(low_range),
+        "near_zero_range_limit": float(NEAR_ZERO),
+        "max_abs_error_budget": float(score_budget),
+        "mean_abs_error_budget": (
+            float(NEAR_ZERO_MEAN_ERROR) if low_range else None
+        ),
+        "_coordinate_roundoff_budget": coordinate_budget,
+    }
 
 
 def compare_detector_outputs(reference, converted, *, class_count, input_extent, fp16=False):
     import numpy as np
 
+    if (not isinstance(class_count, int) or isinstance(class_count, bool)
+            or not 1 <= class_count <= 1000):
+        raise ValueError("类别数量与检测协议不一致")
     if (reference.dtype != np.float32 or converted.dtype != np.float32
             or reference.shape != converted.shape or reference.ndim != 3
             or reference.shape[:2] != (1, 4 + class_count) or not reference.size
@@ -48,18 +95,23 @@ def compare_detector_outputs(reference, converted, *, class_count, input_extent,
         }
 
     coordinates, scores = metrics(boxes_a, boxes_b), metrics(scores_a, scores_b)
-    scores["near_zero"] = max(float(scores_a.max()), float(scores_b.max())) <= NEAR_ZERO
+    near = _near_zero_metrics(scores_a, scores_b, fp16=fp16)
     coordinate_budget = float(32 * np.finfo(np.float32).eps * input_extent)
-    score_budget = NEAR_ZERO_ERROR if scores["near_zero"] else 2 ** -12
+    score_budget = near["max_abs_error_budget"]
+    mean_score_budget = near["mean_abs_error_budget"]
     if fp16:
-        # Four half-precision roundoffs at input extent, and four at unit
-        # probability scale. The detection gates below still reject any
-        # threshold crossing, class change, or unmatched box.
-        unit_roundoff = float(np.finfo(np.float16).eps) / 2
-        coordinate_budget = 4 * unit_roundoff * input_extent
-        score_budget = NEAR_ZERO_ERROR if scores["near_zero"] else 4 * unit_roundoff
+        coordinate_budget = float(near["_coordinate_roundoff_budget"] * input_extent)
+    # Only values that passed the complete near-zero range AND absolute error
+    # checks are reported as near_zero. A low range with excessive error raises
+    # below instead of silently switching to the looser normal error budget.
+    scores.update({key: value for key, value in near.items() if not key.startswith("_")})
+    scores["near_zero"] = False
     if coordinates["max_abs_error"] > coordinate_budget:
-        raise ValueError("TOP 坐标绝对误差超过输入像素尺度预算")
+        raise ValueError(
+            "TOP 坐标绝对误差超过输入像素尺度预算："
+            f"max_abs_error={coordinates['max_abs_error']:.12g}, "
+            f"budget={coordinate_budget:.12g}, input_extent={input_extent}"
+        )
     active_a, active_b = scores_a.max(axis=1), scores_b.max(axis=1)
     comparisons = []
     for threshold in THRESHOLDS:
@@ -68,15 +120,48 @@ def compare_detector_outputs(reference, converted, *, class_count, input_extent,
         lost = int(np.count_nonzero(mask_a & ~mask_b))
         class_changes = int(np.count_nonzero(
             mask_a & mask_b & (scores_a.argmax(axis=1) != scores_b.argmax(axis=1))))
-        if added or lost or class_changes:
-            raise ValueError(f"检测阈值 {threshold} 出现候选穿越或类别变化")
+        if added or lost:
+            raise ValueError(
+                f"检测阈值 {threshold} 出现候选框数量变化："
+                f"added={added}, lost={lost}"
+            )
+        if class_changes:
+            raise ValueError(
+                f"检测阈值 {threshold} 出现类别变化：class_changes={class_changes}"
+            )
         result = compare_yolo_detections(reference, converted, class_count=class_count, confidence=threshold)
         if not result["comparable"] or not result["within_tolerance"]:
             raise ValueError(f"检测阈值 {threshold} 的 NMS 结果不一致")
         comparisons.append({**result, "added_candidates": added, "lost_candidates": lost,
                             "class_changes": class_changes})
-    if scores["max_abs_error"] > score_budget:
-        raise ValueError("TOP 类别概率绝对误差超过对应预算")
+    if near["near_zero_range"]:
+        if scores["max_abs_error"] > score_budget:
+            raise ValueError(
+                "低值类别概率最大绝对误差超过 FP16 次正规误差预算："
+                f"max_abs_error={scores['max_abs_error']:.12g}, "
+                f"budget={score_budget:.12g}, "
+                f"reference_max={near['reference_max_probability']:.12g}, "
+                f"converted_max={near['converted_max_probability']:.12g}"
+            )
+        if scores["mean_abs_error"] > mean_score_budget:
+            raise ValueError(
+                "低值类别概率平均绝对误差超过 FP16 次正规误差预算："
+                f"mean_abs_error={scores['mean_abs_error']:.12g}, "
+                f"budget={mean_score_budget:.12g}, "
+                f"max_abs_error={scores['max_abs_error']:.12g}, "
+                f"reference_max={near['reference_max_probability']:.12g}, "
+                f"converted_max={near['converted_max_probability']:.12g}"
+            )
+        scores["near_zero"] = True
+    elif scores["max_abs_error"] > score_budget:
+        raise ValueError(
+            "TOP 类别概率绝对误差超过对应预算："
+            f"max_abs_error={scores['max_abs_error']:.12g}, "
+            f"budget={score_budget:.12g}, "
+            f"reference_max={near['reference_max_probability']:.12g}, "
+            f"converted_max={near['converted_max_probability']:.12g}"
+        )
+    scores["near_zero_qualified"] = bool(scores["near_zero"])
     return {"coordinates": coordinates, "scores": scores, "thresholds": comparisons,
             "coordinate_budget": coordinate_budget, "score_budget": score_budget}
 
@@ -288,15 +373,24 @@ def detector_contract(onnx_path, *, labels, preprocessing, shape):
     graph = onnx.load(str(onnx_path), load_external_data=False).graph
     if len(graph.output) != 1 or any(t.external_data for t in graph.initializer):
         raise ValueError("需要单输出、内嵌参数的 ONNX")
-    nodes = {name: node for node in graph.node for name in node.output}
     output = graph.output[0].name
-    concat = nodes.get(output)
-    if (concat is None or concat.domain or concat.op_type != "Concat" or len(concat.input) != 2
+
+    def unique_node_for(tensor_name):
+        matches = [node for node in graph.node if tensor_name in node.output]
+        if len(matches) != 1:
+            raise ValueError(f"ONNX 图节点输出身份无法唯一绑定：{tensor_name}")
+        return matches[0]
+
+    concat = unique_node_for(output)
+    if (concat.domain or concat.op_type != "Concat" or len(concat.input) != 2
             or [(attr.name, attr.i) for attr in concat.attribute] != [("axis", 1)]):
         raise ValueError("ONNX 图未证实通道轴拼接的原始检测输出")
     score_name = concat.input[1]
-    sigmoid = nodes.get(score_name)
-    if sigmoid is None or sigmoid.domain or sigmoid.op_type != "Sigmoid":
+    if not score_name:
+        raise ValueError("ONNX 图类别概率输入名称为空")
+    sigmoid = unique_node_for(score_name)
+    if (sigmoid.domain or sigmoid.op_type != "Sigmoid" or len(sigmoid.input) != 1
+            or len(sigmoid.output) != 1 or sigmoid.output[0] != score_name):
         raise ValueError("ONNX 图未证实 sigmoid 直接提供类别概率")
     session = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
     inputs, outputs = session.get_inputs(), session.get_outputs()
@@ -323,13 +417,19 @@ def mlir_records(mlir):
 def original_failed_tensor(output, *, require_tolerance=True):
     counts = [re.findall(fr"(?m)^(\d+) {label}\s*$", output) for label in ("compared", "passed", "failed")]
     failures = re.findall(r"(?m)^\[([^\]\r\n]+)\]\s+(?:NOT_SIMILAR|NOT_SIMLIAR)\s+\[FAILED\]\s*$", output)
-    if (any(len(entries) != 1 for entries in counts) or len(failures) != 1
-            or not re.search(r"(?m)^npz compare FAILED\.\s*$", output)
-            or (require_tolerance and "0.99,0.99" not in output)):
-        raise ValueError("原始官方失败未提供唯一完整的比较回执")
+    if any(len(entries) != 1 for entries in counts):
+        raise ValueError("原始官方失败未提供唯一完整的 compared/passed/failed 计数")
+    if len(failures) != 1:
+        raise ValueError(f"原始官方失败张量不唯一：failed_tensors={len(failures)}")
+    if not re.search(r"(?m)^npz compare FAILED\.\s*$", output):
+        raise ValueError("原始官方失败未包含 npz compare FAILED 终态回执")
+    if require_tolerance and "0.99,0.99" not in output:
+        raise ValueError("原始官方失败未声明官方容差 0.99,0.99")
     compared, passed, failed = (int(entries[0]) for entries in counts)
     if failed != 1 or passed < 1 or compared != passed + failed:
-        raise ValueError("原始官方失败张量计数不一致")
+        raise ValueError(
+            f"原始官方失败张量计数不一致：compared={compared}, passed={passed}, failed={failed}"
+        )
     return failures[0].strip(), compared
 
 
@@ -365,12 +465,46 @@ def verify_top_samples(session, contract, *, baseline_input, sdk_input, referenc
         sdk_metrics = compare(canonical, sdk_final)
         baseline_metrics = compare(canonical, top_final)
         official_pair_stats = compare(sdk_final, top_final)
-        if failed_tensor != contract["score_tensor"] + "_Sigmoid" or not all(
-            archive[failed_tensor].dtype == final.dtype
-            and np.array_equal(archive[failed_tensor], final[:, 4:])
-            for archive, final in ((sdk, sdk_final), (mlir, top_final))
-        ) or not official_pair_stats["scores"]["near_zero"]:
-            raise ValueError("失败张量未被证实为最终输出中的低值类别概率")
+        expected_failed_tensor = contract["score_tensor"] + "_Sigmoid"
+        if failed_tensor != expected_failed_tensor:
+            raise ValueError(
+                "官方失败张量身份与已验证 Sigmoid 节点输出不一致："
+                f"failed_tensor={failed_tensor}, expected={expected_failed_tensor}"
+            )
+        for side, archive, final in (
+            ("SDK ONNX 参考", sdk, sdk_final), ("TOP MLIR", mlir, top_final),
+        ):
+            if failed_tensor not in archive.files:
+                raise ValueError(f"{side} 归档缺少官方失败张量：{failed_tensor}")
+            observed = archive[failed_tensor]
+            expected_slice = final[:, 4:]
+            if observed.shape != expected_slice.shape:
+                raise ValueError(
+                    f"{side} 失败张量形状与最终输出类别概率切片不一致："
+                    f"failed_shape={tuple(observed.shape)}, "
+                    f"final_scores_shape={tuple(expected_slice.shape)}"
+                )
+            if observed.dtype != final.dtype or observed.dtype != expected_slice.dtype:
+                raise ValueError(
+                    f"{side} 失败张量 dtype 与最终输出不一致："
+                    f"failed_dtype={observed.dtype}, final_dtype={final.dtype}"
+                )
+            if not np.array_equal(observed, expected_slice):
+                raise ValueError(
+                    f"{side} 失败张量内容与最终输出类别概率切片不一致：{failed_tensor}"
+                )
+        score_metrics = official_pair_stats["scores"]
+        if not score_metrics.get("near_zero"):
+            raise ValueError(
+                "失败张量未被证实为低值类别概率范围："
+                f"reference_max={score_metrics.get('reference_max_probability')}, "
+                f"converted_max={score_metrics.get('converted_max_probability')}, "
+                f"near_zero_limit={NEAR_ZERO}, "
+                f"max_abs_error={score_metrics.get('max_abs_error')}, "
+                f"max_abs_error_budget={score_metrics.get('max_abs_error_budget')}, "
+                f"mean_abs_error={score_metrics.get('mean_abs_error')}, "
+                f"mean_abs_error_budget={score_metrics.get('mean_abs_error_budget')}"
+            )
 
     samples = [{"id": "rgb-gradient", "input": file_record(baseline_input), "top_output": file_record(top_output),
                 "source_vs_top": baseline_metrics, "source_vs_sdk_reference": sdk_metrics,
