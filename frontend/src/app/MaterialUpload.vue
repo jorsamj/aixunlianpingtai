@@ -29,6 +29,7 @@ const labels=ref<{code:string;display_name?:string;name?:string}[]>([]);
 const failedFiles=ref<FailedFile[]>([]),batchIds=ref<string[]>([]),uploadedIds=ref<string[]>([]);
 const session=ref<UploadSessionRecord|null>(null),unowned=ref<UploadSessionRecord|null>(null);
 const retryNames=ref<string[]|null>(null),preview=ref<PreviewImage|null>(null);
+const ambiguousNames=ref(new Set<string>());
 const stage=ref('选择图片后开始上传；网络传输完成不等于服务器入库。');
 const summary=reactive({total:0,confirmed:0,uploaded:0,failed:0,chunks:0,chunk:0,ratio:0,loaded:0,totalBytes:0});
 let handle:{uppy:unknown;destroy:()=>void}|null=null;
@@ -80,7 +81,10 @@ function aiBatchTarget(){
 }
 const aiBatchHref=computed(()=>router.resolve(aiBatchTarget()).href);
 const pct=computed(()=>summary.total?Math.round(summary.confirmed/summary.total*100):0);
-const hasUploadResult=computed(()=>summary.total>0&&summary.confirmed===summary.total&&!uploading.value&&!uploadBlocked.value);
+const hasCompleteReceipt=computed(()=>summary.total>0&&summary.confirmed===summary.total&&!unresolved.value);
+const hasUploadResult=computed(()=>hasCompleteReceipt.value&&!uploading.value);
+const retryableFailureNames=computed(()=>[...new Set(failedFiles.value.map(row=>row.name)
+  .filter(name=>name&&!ambiguousNames.value.has(name)))]);
 
 
 function loadSession(){
@@ -148,6 +152,12 @@ async function runUpload(rows:File[],options:ImageUppyUploadOptions){
   summary.total=rows.length;summary.confirmed=0;summary.uploaded=0;summary.failed=0;
   summary.chunk=0;summary.ratio=0;summary.loaded=0;summary.totalBytes=0;
   failedFiles.value=[];uploadedIds.value=[];batchIds.value=[];error.value='';notice.value='';
+  const seenNames=new Set<string>(),duplicateNames=new Set<string>();
+  for(const file of rows){
+    if(seenNames.has(file.name))duplicateNames.add(file.name);
+    seenNames.add(file.name);
+  }
+  ambiguousNames.value=duplicateNames;
   // The identity is durable before the first POST.  If the browser cannot
   // persist it, no upload request may be sent.
   if(!saveSession({totalFiles:rows.length,requestIds,batchIds:[],status:'UPLOADING',failed:0,
@@ -196,6 +206,7 @@ async function runUpload(rows:File[],options:ImageUppyUploadOptions){
       summary.confirmed=aggregate.confirmedFiles;summary.uploaded=aggregate.uploaded.length;
       summary.failed=aggregate.failed.length;summary.chunks=aggregate.chunks;
       batchIds.value=aggregate.batchIds;
+      retryNames.value=null;
       const proven=saveSession({status:'SUCCEEDED',batchIds:aggregate.batchIds,
         totalFiles:aggregate.totalFiles,failed:aggregate.failed.length,deferred:false,
         pendingDecision:aggregate.uploaded.length,
@@ -256,7 +267,7 @@ async function fallbackUpload(event:Event){
   finally{busy.value=false;(event.target as HTMLInputElement).value=''}
 }
 function retryFailed(){
-  const names=[...new Set(failedFiles.value.map(row=>row.name).filter(Boolean))];
+  const names=retryableFailureNames.value;
   if(!names.length)return;
   retryNames.value=names;
   notice.value='仅允许重试服务器已确认失败的文件名；无法区分的同名文件不会被猜测。';
@@ -280,6 +291,8 @@ async function recoverSessionLocked(){
   const current=()=>alive()&&actorKey.value===owner;
   busy.value=true;error.value='';notice.value='';
   const batches:string[]=[],failed:FailedFile[]=[];const recoverUploaded:string[]=[];
+  const successfulNames=new Set<string>();
+  let confirmedFiles=0,failedCount=0;
   let unknown=0,missing=0,pending=0;
   try{
     for(const requestId of value.requestIds){
@@ -290,9 +303,13 @@ async function recoverSessionLocked(){
         const status=String(receipt.upload_request_status||'SUCCEEDED').toUpperCase();
         if(status==='SUCCEEDED'){
           batches.push(String(receipt.id||requestId));
+          const accounted=(receipt.items?.length||0)+(receipt.upload_failed?.length||0);
+          confirmedFiles+=Math.max(accounted,receipt.upload_request_manifest?.length||0);
+          failedCount+=receipt.upload_failed?.length||0;
           for(const row of receipt.items||[]){
             const id=String(row.image?.id||row.image_id||'');
             if(id&&!recoverUploaded.includes(id))recoverUploaded.push(id);
+            if(row.image?.filename)successfulNames.add(row.image.filename);
             if(String((row as {decision?:string}).decision||'pending')==='pending')pending+=1;
           }
           for(const row of receipt.upload_failed||[]){
@@ -310,14 +327,15 @@ async function recoverSessionLocked(){
     uploadedIds.value=recoverUploaded;
     batchIds.value=[...new Set(batches)];
     failedFiles.value=failed;
+    ambiguousNames.value=new Set([...ambiguousNames.value,...successfulNames]);
     const allConfirmed=batchIds.value.length===value.requestIds.length;
     saveSession({status:allConfirmed?'SUCCEEDED':'INTERRUPTED',batchIds:batchIds.value,
-      totalFiles:value.totalFiles,failed:failed.length,pendingDecision:pending,
+      totalFiles:value.totalFiles,failed:failedCount,pendingDecision:pending,
       confirmationState:pending?'PENDING':'DONE'},{protectCurrent:true});
     if(batchIds.value.length){
-      summary.total=value.totalFiles||recoverUploaded.length;
-      summary.confirmed=recoverUploaded.length+failed.length;
-      summary.uploaded=recoverUploaded.length;summary.failed=failed.length;
+      summary.total=value.totalFiles||confirmedFiles;
+      summary.confirmed=confirmedFiles;
+      summary.uploaded=recoverUploaded.length;summary.failed=failedCount;
       stage.value=`已核验 ${batchIds.value.length}/${value.requestIds.length} 个上传请求`;
       notice.value=allConfirmed
         ?'已按原 request_id 核验；不会重新上传已确认批次。'
@@ -469,6 +487,7 @@ function installConfirmation(){
   if(!confirmationHost.value)return null;
   return installUploadConfirmationRuntime({
     title:'确认素材用途',
+    showReceiptTotals:()=>!hasCompleteReceipt.value,
     getState:()=>({project:{id:projectId,labels:labels.value},labels:labels.value,
       page:'数据集',actorKey:actorKey.value}),
     api:(url,options)=>request(url,options),
@@ -536,10 +555,10 @@ onBeforeRouteLeave(()=>!uploading.value||(notice.value='上传正在进行中，
   </div>
   <p v-if="hasUploadResult" class="upload-result" role="status">服务器已确认 {{ summary.confirmed }} / {{ summary.total }} 张 · 成功 {{ summary.uploaded }} · 失败 {{ summary.failed }}</p>
  </section>
- <section v-if="failedFiles.length" class="failed"><h3>失败文件（{{ failedFiles.length }}）</h3><ul><li v-for="row in failedFiles" :key="row.name+row.reason"><b>{{ row.name }}</b>：{{ row.reason }}</li></ul><small>仅展示前 50 条；重试只能基于服务器已确认的失败范围。</small><el-button size="small" @click="retryFailed">重试失败文件</el-button></section>
+ <section v-if="failedFiles.length" class="failed"><h3>失败文件（{{ summary.failed }}）</h3><ul><li v-for="(row,index) in failedFiles" :key="index"><b>{{ row.name }}</b>：{{ row.reason }}</li></ul><small v-if="summary.failed>failedFiles.length">仅展示前 {{failedFiles.length}} 条。</small><small v-if="!retryableFailureNames.length">同名文件需先核对批次回执。</small><el-button size="small" :disabled="uploading||uploadBlocked||!retryableFailureNames.length" @click="retryFailed">重试失败文件</el-button></section>
   <section v-if="!uploading&&(uploadedIds.length||batchIds.length||hasUploadResult)" class="after-upload"><el-button v-if="uploadedIds.length" @click="viewUploaded">查看已上传素材（{{ uploadedIds.length }} 张）</el-button><el-button v-if="batchIds.length" @click="openBatchFilter">按批次筛选</el-button><el-button v-if="batchIds.length" tag="a" :href="aiBatchHref">本批次 AI 预标注</el-button><el-button v-if="!uploadBlocked&&(batchIds.length||hasUploadResult)" :disabled="busy" @click="fresh">再选一批</el-button></section>
  <section ref="confirmationHost" class="confirmation-host" aria-label="上传后处理"></section>
- <el-dialog :model-value="!!preview" :title="preview?.name||'素材预览'" width="min(960px,94vw)" @close="preview=null"><img v-if="preview" :src="preview.url" :alt="preview.name" class="preview-image"></el-dialog>
+ <el-dialog :model-value="!!preview" :title="preview?.name||'素材预览'" width="min(960px,94vw)" align-center append-to-body @close="preview=null"><img v-if="preview" :src="preview.url" :alt="preview.name" class="preview-image"></el-dialog>
 </section></template>
 <style scoped>
 .material-upload-page{min-width:0}.upload-head{display:flex;justify-content:space-between;gap:16px;align-items:flex-start;margin-bottom:16px}.upload-head h2{margin:8px 0 6px;font-size:22px}.upload-head p{margin:0;color:var(--workspace-muted);line-height:1.7;max-width:820px}.upload-head code{background:var(--ui-surface-muted);padding:1px 5px;border-radius:4px}.back{border:0;background:transparent;color:var(--el-color-primary);cursor:pointer;padding:0}.upload-shell{background:var(--ui-surface);border:1px solid var(--ui-border);border-radius:12px;padding:16px;margin:16px 0}.upload-loading{margin:0 0 8px;color:var(--ui-text-secondary);font-size:13px}.uppy-host{min-height:390px}.uppy-host :deep(.uppy-Dashboard-inner){border-color:var(--ui-border);border-radius:10px}.blocked{padding:28px;border:1px dashed var(--el-color-danger-light-5);border-radius:10px;background:var(--el-color-danger-light-9);color:var(--el-color-danger)}.blocked p{line-height:1.7}.upload-progress{margin-top:16px}.progress-line{display:flex;justify-content:space-between;gap:12px;margin-bottom:8px;font-size:14px}.upload-progress p{margin:8px 0 0;color:var(--workspace-muted);font-size:13px}.fallback{margin-top:12px;padding:12px;border:1px dashed var(--ui-border);border-radius:8px;display:grid;gap:8px}.failed{margin:16px 0;background:var(--el-color-warning-light-9);border:1px solid var(--el-color-warning-light-5);border-radius:10px;padding:14px}.failed h3{margin:0 0 8px;font-size:15px}.failed ul{margin:0 0 8px;padding-left:20px;max-height:220px;overflow:auto}.failed li{margin:4px 0;overflow-wrap:anywhere}.failed small{display:block;margin-bottom:8px;color:var(--el-color-warning)}.after-upload{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:16px 0}.after-upload a{color:var(--el-color-primary);font-size:13px}.confirmation-host:empty{display:none}.preview-image{display:block;max-width:100%;max-height:75vh;margin:0 auto;object-fit:contain}@media(max-width:720px){.material-upload-page{padding:14px}.upload-head{flex-direction:column}}
@@ -558,6 +577,17 @@ onBeforeRouteLeave(()=>!uploading.value||(notice.value='上传正在进行中，
 .upload-progress,.upload-result{font-variant-numeric:tabular-nums}
 .upload-progress details{margin-top:8px;color:var(--ui-text-secondary);font-size:13px}
 .upload-result{margin:0;color:var(--ui-text);line-height:1.6}
+.confirmation-host :deep(.upload-confirmation .btn){
+  min-height:var(--ui-control-height);padding:0 12px;border:1px solid var(--ui-field-border);
+  border-radius:var(--ui-radius-control);background:var(--ui-surface);color:var(--ui-text);
+  font:inherit;font-size:var(--ui-font-secondary);font-weight:500;cursor:pointer;
+}
+.confirmation-host :deep(.upload-confirmation .btn:not(:disabled):hover){background:var(--ui-action-neutral-hover)}
+.confirmation-host :deep(.upload-confirmation .btn.primary:not(:disabled)){border-color:transparent;background:var(--ui-primary);color:var(--ui-surface)}
+.confirmation-host :deep(.upload-confirmation .btn.primary:not(:disabled):hover){background:var(--ui-primary-strong)}
+.confirmation-host :deep(.upload-confirmation .btn:disabled){background:var(--ui-surface-muted);color:var(--ui-text-secondary);cursor:not-allowed}
+.confirmation-host :deep(.upload-confirmation :is(button,input):focus-visible){outline:2px solid var(--ui-focus);outline-offset:2px}
+.confirmation-host :deep(.uc-summary){margin-block:12px;font-variant-numeric:tabular-nums}
 :deep(.uppy-Dashboard-browse){display:inline-flex;align-items:center;min-block-size:30px;padding-inline:10px;border:1px solid var(--ui-border);border-radius:var(--ui-radius-control);background:var(--ui-surface);color:var(--ui-primary-strong);font:inherit;font-weight:650;text-decoration:none;cursor:pointer}
 :deep(.uppy-Dashboard-browse:hover){border-color:var(--ui-primary);background:var(--ui-action-neutral-hover)}
 :deep(.uppy-Dashboard-browse:focus-visible){outline:2px solid var(--ui-focus);outline-offset:2px}

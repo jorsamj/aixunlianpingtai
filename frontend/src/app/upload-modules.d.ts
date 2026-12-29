@@ -271,6 +271,7 @@ declare module '*static/modules/upload-confirmation.js' {
   }
   export function installUploadConfirmationRuntime(options: {
     title?: string;
+    showReceiptTotals?: () => boolean;
     getState: () => Record<string, unknown>;
     api: (url: string, options?: RequestInit) => Promise<unknown>;
     getContainer: () => HTMLElement | null;

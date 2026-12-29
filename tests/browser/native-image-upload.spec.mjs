@@ -91,7 +91,7 @@ image.save(sys.stdout.buffer, "JPEG")
 `]);
     await chooseAndUpload(page, files(5).map(file=>({...file,buffer:sample})));
     await expect(page.getByText(/服务器已确认 5 \/ 5 张/)).toBeVisible({timeout: 90000});
-    await expect(page.locator('.upload-confirmation')).toContainText('成功入库', {timeout: 30000});
+    await expect(page.locator('.upload-confirmation')).toContainText('等待处理', {timeout: 30000});
     await expect(page.locator('.uppy-Dashboard')).toBeHidden();
     await expect(page.locator('.upload-progress')).toHaveCount(0);
     await expect(page.getByText(/原上传请求尚未核验/)).toHaveCount(0);
@@ -193,7 +193,7 @@ test('a partially failed server batch keeps the confirmed successes and exposes 
     await page.getByRole('button', {name: '重试失败文件', exact: true}).click();
     await expect(page.locator('.uppy-Dashboard')).toBeVisible({timeout: 30000});
     await expect(page.getByText(/仅允许重试服务器已确认失败的文件名/)).toBeVisible();
-    await expect(page.locator('.upload-confirmation')).toContainText(/上传失败\s*1\s*张/);
+    await expect(page.locator('.upload-confirmation')).toContainText('bad.jpg');
     const stored = await session(page);
     expect(stored.failed).toBe(1);
     const receipt = await (await request.get(
@@ -231,7 +231,7 @@ test('a lost upload response is recovered by the original request_id without a s
     await expect(page.getByText(/失败 0/).first()).toBeVisible();
     await expect(page.locator('.uppy-Dashboard')).toBeHidden();
     await expect(page.locator('.upload-progress')).toHaveCount(0);
-    await expect(page.locator('.upload-confirmation')).toContainText('成功入库', {timeout: 30000});
+    await expect(page.locator('.upload-confirmation')).toContainText('等待处理', {timeout: 30000});
     expect(posts).toBe(1);
     expect(receipts).toBeGreaterThanOrEqual(1);
     const list = await (await request.get(
@@ -564,14 +564,14 @@ test('two upload sessions are indexed while another account and owner-less legac
     await chooseAndUpload(page, files(1, 'first'));
     await expect(page.getByText(/服务器已确认 1 \/ 1 张/)).toBeVisible({timeout: 90000});
     await expect(page.locator('.uppy-Dashboard')).toBeVisible({timeout: 30000});
-    await expect(page.locator('.upload-confirmation')).toContainText('成功入库', {timeout: 30000});
+    await expect(page.locator('.upload-confirmation')).toContainText('等待处理', {timeout: 30000});
     const firstId = (await session(page)).requestIds[0];
     await page.getByRole('button', {name: '再选一批', exact: true}).click();
     await expect(page.locator('.uppy-Dashboard')).toBeVisible({timeout: 45000});
     await chooseAndUpload(page, files(1, 'second'));
     await expect(page.getByText(/服务器已确认 1 \/ 1 张/)).toBeVisible({timeout: 90000});
     await expect(page.locator('.uppy-Dashboard')).toBeVisible({timeout: 30000});
-    await expect(page.locator('.upload-confirmation')).toContainText('成功入库', {timeout: 30000});
+    await expect(page.locator('.upload-confirmation')).toContainText('等待处理', {timeout: 30000});
     const secondId = (await session(page)).requestIds[0];
     expect(secondId).not.toBe(firstId);
     for (const requestId of [firstId, secondId]) {
