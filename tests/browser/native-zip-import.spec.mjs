@@ -262,6 +262,56 @@ test('formal ZIP upload stays actionable across reopen, drag/drop, removal and t
   } finally { child.kill(); child.worker?.kill(); }
 });
 
+test('mixed ZIP selection keeps a valid uppercase archive and rejects an empty archive locally', async ({page, request}, info) => {
+  const data = mkdtempSync(join(tmpdir(), 'xjalgo-native-zip-mixed-'));
+  const env = {...process.env, MC_TRAIN_DATA_DIR: data, MC_PLATFORM_VERSION: 'browser-test',
+    MC_ALLOW_MULTIPLE_PROJECTS_FOR_TESTS: '1', YOLO_CONFIG_DIR: join(data, 'ultralytics')};
+  const {origin, child} = await startIsolated(env);
+  const validName = '样本 A.ZIP';
+  const storedName = '样本_A.ZIP';
+  const sessionRequests = [];
+  page.on('request', req => {
+    if (req.method() === 'POST' && new URL(req.url()).pathname.endsWith('/datasets/default/import/uploads')) {
+      sessionRequests.push(req.postDataJSON().file_name);
+    }
+  });
+  try {
+    const created = await request.post(origin + '/api/projects', {
+      data: {name: 'ZIP 混合文件回归', labels: [{code: 'part', display_name: '零件'}]},
+    });
+    expect(created.ok()).toBe(true);
+    const project = await created.json();
+    await page.goto(`${origin}/app/#/projects/${project.id}/materials/zip`);
+    const dialog = page.getByRole('dialog', {name: '上传素材', exact: true});
+    const tab = dialog.getByRole('tabpanel', {name: 'ZIP 导入', exact: true});
+    await expect(tab.getByRole('button', {name: '选择文件', exact: true})).toBeEnabled();
+    await tab.getByLabel('选择 ZIP 文件').setInputFiles([
+      {name: validName, mimeType: 'application/octet-stream', buffer: storedZip([
+        {name: 'one.jpg', buffer: zipFixtureImage('one')},
+      ])},
+      {name: 'empty.zip', mimeType: 'application/zip', buffer: Buffer.alloc(0)},
+      {name: 'not-an-archive.txt', mimeType: 'text/plain', buffer: Buffer.from('invalid extension')},
+    ]);
+    const files = tab.getByRole('list', {name: '本地文件传输'});
+    await expect(files.locator('.zip-file').filter({hasText: validName})).toHaveAttribute('data-phase', 'ready');
+    await expect(files.locator('.zip-file').filter({hasText: 'not-an-archive.txt'})).toHaveCount(0);
+    expect(sessionRequests).toEqual([]);
+    await tab.getByRole('button', {name: '上传待传文件', exact: true}).click();
+    const rejected = files.locator('.zip-file').filter({hasText: 'empty.zip'});
+    await expect(rejected).toHaveAttribute('data-phase', 'failed');
+    await expect(rejected).toContainText('文件为空，无法上传');
+    await expect.poll(async () => {
+      const response = await request.get(`${origin}/api/v19/projects/${project.id}/import/jobs`);
+      const {items} = await response.json();
+      return items?.map(job => [job.file_name, job.status]);
+    }).toEqual([[storedName, 'selecting']]);
+    expect(sessionRequests).toEqual([validName]);
+    writeFileSync(info.outputPath('zip-mixed-selection.json'), JSON.stringify({
+      accepted: validName, storedName, sessionRequests, rejected: ['empty.zip', 'not-an-archive.txt'], serverStatus: 'selecting',
+    }, null, 2));
+  } finally { child.kill(); child.worker?.kill(); }
+});
+
 test('ZIP readiness waits for adapter initialization, fails closed and recovers after reload', async ({page, request}) => {
   test.setTimeout(240_000);
   const data = mkdtempSync(join(tmpdir(), 'xjalgo-native-zip-init-'));
