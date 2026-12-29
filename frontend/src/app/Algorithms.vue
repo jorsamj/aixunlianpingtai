@@ -671,7 +671,7 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
     </div>
     <footer>
      <div class="algorithm-card-status">
-      <WorkspaceStatus v-if="algorithm.training_status" :tone="algorithmTone(algorithm)" :label="algorithmState(algorithm)"/>
+      <WorkspaceStatus v-if="algorithm.training_status||(!algorithm.current_version&&!algorithm.current_version_id&&algorithm.trainable!==false)" :tone="algorithmTone(algorithm)" :label="algorithmState(algorithm)"/>
       <WorkspaceStatus :tone="algorithm.trainable===true?'ready':algorithm.trainable===false?'disabled':'unknown'"
        :label="algorithm.trainable===true?'可训练':algorithm.trainable===false?'不可训练':'训练条件未提供'" :title="algorithm.trainability_message"/>
       <small v-if="algorithm.updated_at" class="algorithm-update">更新于 {{ dateLabel(algorithm.updated_at) }}</small>
