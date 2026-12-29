@@ -35,7 +35,7 @@ const summary=reactive({total:0,confirmed:0,uploaded:0,failed:0,chunks:0,chunk:0
 let handle:{uppy:unknown;destroy:()=>void}|null=null;
 let confirmation:UploadConfirmationRuntime|null=null;
 const uploading=ref(false);
-let uploadPromise:Promise<unknown>|null=null,generation=0;
+let uploadPromise:Promise<unknown>|null=null,generation=0,transferConfirming=false;
 const controller=new AbortController();
 const alive=()=>!controller.signal.aborted;
 const actorKey=computed(()=>String(workspace.actorKey||workspace.username||''));
@@ -119,9 +119,11 @@ function observe(event:ImageUppyEvent){
   if(typeof event.loadedBytes==='number')summary.loaded=event.loadedBytes;
   if(typeof event.totalBytes==='number')summary.totalBytes=event.totalBytes;
   if(typeof event.ratio==='number')summary.ratio=event.ratio;
-  if(event.type==='chunk-start')stage.value='正在上传图片';
-  else if(event.type==='transfer')stage.value=(event.ratio||0)>=1?'正在确认上传结果':'正在上传图片';
-  else if(event.type==='chunk-committed'||event.type==='complete')stage.value='正在确认上传结果';
+  if(event.type==='chunk-start'){transferConfirming=false;stage.value='正在上传图片';}
+  else if(event.type==='transfer'){
+    if((event.ratio||0)>=1)transferConfirming=true;
+    stage.value=transferConfirming?'正在确认上传结果':'正在上传图片';
+  } else if(event.type==='chunk-committed'||event.type==='complete'){transferConfirming=true;stage.value='正在确认上传结果';}
 }
 
 async function withUploadLock<T>(work:()=>Promise<T>):Promise<T>{
@@ -176,6 +178,18 @@ async function runUpload(rows:File[],options:ImageUppyUploadOptions){
           return requestMaterialChunkRecoverable(chunk,{
             projectId,storageSourceId:options.storageSourceId||'default_local',
             requestId:requestIds[context.chunkIndex],onTransfer:context.onTransfer,
+            xhrFactory:()=>{
+              const xhr=new XMLHttpRequest();
+              const confirming=()=>{
+                if(ticket===generation&&alive()){
+                  transferConfirming=true;
+                  stage.value='正在确认上传结果';
+                }
+              };
+              xhr.upload.addEventListener('load',confirming);
+              xhr.upload.addEventListener('loadend',confirming);
+              return xhr;
+            },
           });
         },
         onEvent:event=>{
@@ -573,7 +587,12 @@ onBeforeRouteLeave(()=>!uploading.value||(notice.value='上传正在进行中，
 /* Compact surfaces retain the existing upload and recovery hosts. */
 .upload-head h2{font-size:20px;line-height:1.3}.upload-head p{font-size:13px;line-height:1.6}.back:focus-visible{outline:2px solid var(--el-color-primary,var(--ui-primary));outline-offset:3px;border-radius:2px}.upload-shell{border-color:var(--el-border-color-light,var(--ui-border));border-radius:8px;padding:16px;background:var(--el-bg-color,var(--ui-surface))}.upload-progress{padding:12px 14px;border:1px solid var(--el-border-color-light,var(--ui-border));border-radius:8px;background:var(--el-fill-color-light,var(--ui-surface-muted))}.progress-line{align-items:baseline;line-height:1.5}.fallback,.failed,.blocked{overflow-wrap:anywhere}.after-upload{gap:8px}.after-upload :deep(.el-button + .el-button){margin-left:0}
 .material-upload-embedded .upload-shell{margin:0 0 12px}.material-upload-embedded .uppy-host{min-height:196px}.material-upload-embedded :deep(.uppy-Dashboard-inner){min-height:196px}.material-upload-embedded .after-upload{margin:12px 0 0}
-.is-uploading :deep(.uppy-StatusBar){display:none}
+.is-uploading :deep(.uppy-StatusBar){height:auto;min-height:36px;line-height:1.4;background:var(--ui-surface)}
+.is-uploading :deep(.uppy-StatusBar::before),
+.is-uploading :deep(.uppy-StatusBar-progress),
+.is-uploading :deep(.uppy-StatusBar-status){display:none}
+.is-uploading :deep(.uppy-StatusBar-content){min-height:36px}
+.is-uploading :deep(.uppy-StatusBar-actions){position:static;padding-inline-end:10px}
 .upload-progress,.upload-result{font-variant-numeric:tabular-nums}
 .upload-progress details{margin-top:8px;color:var(--ui-text-secondary);font-size:13px}
 .upload-result{margin:0;color:var(--ui-text);line-height:1.6}

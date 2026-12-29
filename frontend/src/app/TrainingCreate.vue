@@ -67,6 +67,42 @@ const creationBase=computed<any>(()=>baseResolution.value?.creation_base||null);
 const draftScope=computed(()=>JSON.stringify([receiptScope,creationBase.value?.version_id||'']));
 const draftStorageKey=computed(()=>'native-training:'+draftScope.value);
 const unionStorageKey=computed(()=>'training-selection-union:'+draftScope.value);
+const splitPercentStorageKey=computed(()=>'native-training-split-percentages:'+draftScope.value);
+const DEFAULT_SPLIT_PERCENT=20;
+type SplitPercentMemory={validationPercent:number|null;experimentPercent:number|null};
+let splitPercentMemory:SplitPercentMemory={validationPercent:null,experimentPercent:null};
+function validSplitPercent(value:unknown):number|null{
+ if(value===null||value===undefined||value==='')return null;
+ const parsed=Number(value);
+ return Number.isFinite(parsed)&&parsed>0&&parsed<100?parsed:null;
+}
+function loadSplitPercentMemory(){
+ try{
+  const saved=JSON.parse(sessionStorage.getItem(splitPercentStorageKey.value)||'null');
+  splitPercentMemory={validationPercent:validSplitPercent(saved?.validationPercent),experimentPercent:validSplitPercent(saved?.experimentPercent)};
+ }catch{splitPercentMemory={validationPercent:null,experimentPercent:null};}
+}
+function saveSplitPercentMemory(){try{sessionStorage.setItem(splitPercentStorageKey.value,JSON.stringify(splitPercentMemory))}catch{/* The draft itself still works when session storage is unavailable. */}}
+function rememberSplitPercents(source:any){
+ const validation=validSplitPercent(source?.validationPercent);
+ const experiment=validSplitPercent(source?.experimentPercent);
+ if(validation!==null)splitPercentMemory.validationPercent=validation;
+ if(experiment!==null)splitPercentMemory.experimentPercent=experiment;
+ saveSplitPercentMemory();
+}
+function normalizedSplitPercents(mode:string,source:any){
+ const validation=validSplitPercent(source?.validationPercent)??splitPercentMemory.validationPercent??DEFAULT_SPLIT_PERCENT;
+ const experiment=validSplitPercent(source?.experimentPercent)??splitPercentMemory.experimentPercent??DEFAULT_SPLIT_PERCENT;
+ if(mode==='fixed_zip_train_val_test')return {validationPercent:null,experimentPercent:null};
+ if(mode==='independent_test_set')return {validationPercent:validation,experimentPercent:null};
+ return {validationPercent:validation,experimentPercent:experiment};
+}
+function applySplitPercents(source:any,mode=draft.splitMode){
+ rememberSplitPercents(source);
+ const next=normalizedSplitPercents(mode,source);
+ draft.validationPercent=next.validationPercent as any;
+ draft.experimentPercent=next.experimentPercent as any;
+}
 // A blocked base is a dead end without a way to inspect the real PT/version state,
 // so the block points at the owners that can actually diagnose or re-verify it.
 const projectRoute=computed(()=>`/app/#/projects/${encodeURIComponent(projectId)}`);
@@ -506,7 +542,7 @@ async function checkPool(){
  }catch(cause){if(!controller.signal.aborted)error.value=(cause as Error).message}
  finally{busy.value=false}
 }
-function payload(){return buildTrainingStartPayload({draft,target:target.value,algorithm:engine.value,trainingDraftToRequest,serverPresets:serverPresets.value});}
+function payload(){return buildTrainingStartPayload({draft:{...draft,...normalizedSplitPercents(draft.splitMode,draft)},target:target.value,algorithm:engine.value,trainingDraftToRequest,serverPresets:serverPresets.value});}
 // 自定义模式的手动资源必须符合正式合同；不合格时明确提示，绝不静默改写用户填写值。
 function assertManualResources(){
  if(draft.trainingMode!=='custom'||draft.resource.strategy!=='manual')return;
@@ -634,10 +670,12 @@ async function load(){
 }
 function restoreTrainingDraft(){
  try{
+  loadSplitPercentMemory();
   const saved=JSON.parse(sessionStorage.getItem(draftStorageKey.value)||'null');
   if(saved?.draft?.algorithmId!==algorithmId)return;
   Object.assign(draft,createTrainingDraft(saved.draft));
   draft.baseVersionId=baseMode.value==='authoritative'?String(creationBase.value?.version_id||''):'';
+  applySplitPercents(saved.draft,draft.splitMode);
   if(saved.targetId){
    targetId.value=targets.value.some(row=>row.id===saved.targetId)?saved.targetId:'';
    engineKey.value=target.value?.algorithms?.some((row:any)=>row.key===saved.engineKey)?saved.engineKey:'';
@@ -658,6 +696,7 @@ function inspect(){
   assertFinalActionReady();
   requireConfirmedOutputLabels();
   assertManualResources();
+  applySplitPercents(draft,draft.splitMode);
   if(source&&benchmark.value?.available&&benchmark.value.source_version_id===source.versionId&&
     (!draft.benchmarkReuseEnabled||draft.splitMode==='fixed_zip_train_val_test'||draft.testMaterialIds.length||draft.testSelectionRef)){
    throw new Error('请保留来源版本的固定 Test 基准');
@@ -791,11 +830,11 @@ async function recover(){
  }catch(e){error.value=(e as Error).message;}
  finally{busy.value=false;}
 }
-watch(()=>draft.splitMode,()=>{const normalized=createTrainingDraft(draft);draft.testMaterialIds=normalized.testMaterialIds;draft.testSelectionRef=normalized.testSelectionRef;draft.testSelectionCount=normalized.testSelectionCount;draft.experimentPercent=normalized.experimentPercent;draft.validationPercent=normalized.validationPercent;if(draft.splitMode!=='independent_test_set')test.value={ids:[],count:0};if(draft.splitMode==='fixed_zip_train_val_test'){if(!fixedSources.value.length)void loadFixedSources();if(!projectLabels.value.length)void loadProjectLabels();}});
+watch(()=>draft.splitMode,(mode,previous)=>{rememberSplitPercents(draft);const normalized=createTrainingDraft({...draft,validationPercent:null,experimentPercent:null});draft.testMaterialIds=normalized.testMaterialIds;draft.testSelectionRef=normalized.testSelectionRef;draft.testSelectionCount=normalized.testSelectionCount;const percents=normalizedSplitPercents(mode,draft);draft.experimentPercent=percents.experimentPercent as any;draft.validationPercent=percents.validationPercent as any;if(mode!=='independent_test_set')test.value={ids:[],count:0};if(mode==='fixed_zip_train_val_test'){if(!fixedSources.value.length)void loadFixedSources();if(!projectLabels.value.length)void loadProjectLabels();}});
 watch(trainingScopeIdentity,(value,previous)=>{if(!ready.value||value===previous)return;invalidateTrainingScopeConfirmations();},{flush:'sync'});
 watch(()=>JSON.stringify(draft),value=>{if(finalConfirm.value&&value!==previewSignature.value)finalConfirm.value=false;});
 watch(outputLabelScope,()=>{if(ready.value&&advancedLabels.value.length)applyOutputLabels([])});
-watch(()=>JSON.stringify({draft,train:train.value,positive:positive.value,negative:negative.value,test:test.value,targetId:targetId.value,engineKey:engineKey.value,outputLabelScope:outputLabelScope.value,historicalEvidence:historicalEvidence.value}),value=>{if(!ready.value)return;try{sessionStorage.setItem(draftStorageKey.value,value)}catch{} });
+watch(()=>JSON.stringify({draft,train:train.value,positive:positive.value,negative:negative.value,test:test.value,targetId:targetId.value,engineKey:engineKey.value,outputLabelScope:outputLabelScope.value,historicalEvidence:historicalEvidence.value}),value=>{if(!ready.value)return;rememberSplitPercents(draft);try{sessionStorage.setItem(draftStorageKey.value,value)}catch{} });
 watch(stage,value=>{
  if(props.embedded&&(value==='unknown'||value==='created'))step.value=3;
  if(value==='created'&&taskId.value)emit('created',taskId.value);
@@ -966,7 +1005,7 @@ void load();
 </div>
 <TrainingCreationConfirmation :open="finalConfirm" :busy="busy" :fields="confirmFacts" :preview="preview" :error="error"
  @dismiss="finalConfirm=false" @confirm="submit" @closed="focusReceiptRecovery"/>
-<footer v-if="!embedded"><el-button v-if="stage==='unknown'" ref="receiptRecoveryButton" :disabled="busy" @click="recover">核验原任务结果</el-button><el-button type="primary" native-type="submit" :disabled="busy||legacyReceiptWarning||stage==='unknown'||stage==='created'">核验并创建训练</el-button><a v-if="stage==='created'" :href="'/app/#/projects/'+encodeURIComponent(projectId)+'/training/tasks?task='+encodeURIComponent(taskId)">查看训练任务</a><span v-if="taskId">任务 {{taskId}} · {{stageLabel}}</span></footer></el-form><el-dialog append-to-body :model-value="!!picker" title="选择训练素材" width="min(1180px, calc(100vw - 24px))" top="5vh" :close-on-click-modal="false" @close="closeMaterialPicker"><TrainingMaterials v-if="picker" :key="picker" :applying="!!pickerApply" :apply-error="pickerError" :project-id="projectId" :draft-scope="draftScope" :identity="identity" :role="picker==='test'?'test':'train'" :pool-only="picker==='negative'" :positive-only="picker==='train'" :explicit-only="picker==='robustness'" :hide-full-workbench="!!source" :train-scope="{reference:draft.trainSelectionRef,ids:draft.materialIds,count:draft.trainSelectionCount}" :allowed-reference="picker==='robustness'?draft.trainSelectionRef:undefined" :allowed-ids="picker==='robustness'&&!draft.trainSelectionRef?draft.materialIds:undefined" :initial="picker==='robustness'?{ids:draft.robustness_policy.selection.image_ids||[],count:draft.robustness_policy.selection.image_ids?.length||0}:picker==='train'?positive:picker==='negative'?negative:test" @confirm="selected" @cancel="closeMaterialPicker"/></el-dialog></template></div><footer v-if="embedded&&ready" class="creation-footer">
+<footer v-if="!embedded"><el-button v-if="stage==='unknown'" ref="receiptRecoveryButton" :disabled="busy" @click="recover">核验原任务结果</el-button><el-button type="primary" native-type="submit" :disabled="busy||legacyReceiptWarning||stage==='unknown'||stage==='created'">核验并创建训练</el-button><a v-if="stage==='created'" :href="'/app/#/projects/'+encodeURIComponent(projectId)+'/training/tasks?task='+encodeURIComponent(taskId)">查看训练任务</a><span v-if="taskId">任务 {{taskId}} · {{stageLabel}}</span></footer></el-form><el-dialog append-to-body :model-value="!!picker" title="选择训练素材" width="min(1180px, calc(100vw - 24px))" align-center :close-on-click-modal="false" @close="closeMaterialPicker"><TrainingMaterials v-if="picker" :key="picker" :applying="!!pickerApply" :apply-error="pickerError" :project-id="projectId" :draft-scope="draftScope" :identity="identity" :role="picker==='test'?'test':'train'" :pool-only="picker==='negative'" :positive-only="picker==='train'" :explicit-only="picker==='robustness'" :hide-full-workbench="!!source" :train-scope="{reference:draft.trainSelectionRef,ids:draft.materialIds,count:draft.trainSelectionCount}" :allowed-reference="picker==='robustness'?draft.trainSelectionRef:undefined" :allowed-ids="picker==='robustness'&&!draft.trainSelectionRef?draft.materialIds:undefined" :initial="picker==='robustness'?{ids:draft.robustness_policy.selection.image_ids||[],count:draft.robustness_policy.selection.image_ids?.length||0}:picker==='train'?positive:picker==='negative'?negative:test" @confirm="selected" @cancel="closeMaterialPicker"/></el-dialog></template></div><footer v-if="embedded&&ready" class="creation-footer">
  <el-button class="creation-cancel" :disabled="busy" @click="emit('cancel')">{{stage==='created'?'关闭':'取消'}}</el-button>
  <el-button v-if="step>1&&stage==='idle'" :disabled="busy" @click="changeStep(step-1)">上一步</el-button>
  <el-button v-if="step<3" type="primary" :disabled="busy" @click="changeStep(step+1)">下一步</el-button>

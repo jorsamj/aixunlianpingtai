@@ -201,7 +201,12 @@ test('the native image uploader shows one untallied progress bar until the origi
     const progress=page.getByRole('progressbar', {name:'服务端确认进度'});
     await expect(progress).toBeVisible();
     await expect(progress).toHaveAttribute('aria-valuenow','0');
-    await expect(page.locator('.uppy-StatusBar')).toBeHidden();
+    await expect(page.locator('.uppy-StatusBar')).toBeVisible();
+    await expect(page.locator('.uppy-StatusBar-progress')).toBeHidden();
+    await expect(page.locator('.uppy-StatusBar-status')).toBeHidden();
+    await expect(page.locator('.uppy-Dashboard')).toBeVisible();
+    await expect(page.locator('.upload-progress').getByRole('status')).toContainText(/正在上传图片|正在确认上传结果/);
+    await expect(page.locator('.upload-progress')).toContainText('服务器已确认 0 / 2 张');
     await expect(page.locator('.upload-result')).toHaveCount(0);
     await page.screenshot({path:info.outputPath('waiting-for-upload-response.png'),animations:'disabled'});
     release();

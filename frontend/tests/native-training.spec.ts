@@ -1775,7 +1775,7 @@ async function installTrainingPickerScopeFixture(page:any,options:any={}){
  const allIds=[...new Set(Object.values(rowsByPage).flat())];
  const total=options.total??allIds.length;
  const extraRowsByQuery:Record<string,string[]>=options.extraRowsByQuery||{};
- const state:any={freezeBodies:[],deriveBodies:[],summaryBodies:[],membershipBodies:[],
+ const state:any={freezeBodies:[],deriveBodies:[],summaryBodies:[],membershipBodies:[],startBodies:[],
   freezeRefs:new Map<string,string>(),deriveRequests:new Map<string,any>(),
   selectionMembers:new Map<string,string[]>(),failNextFreeze:false};
  await page.route('**/app/**',(route:any)=>{const name=new URL(route.request().url()).pathname.slice(5)||'index.html';return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'})});
@@ -1792,6 +1792,7 @@ async function installTrainingPickerScopeFixture(page:any,options:any={}){
   if(path==='/api/v62/training-devices')return route.fulfill({json:{recommended:'auto',options:[{id:'auto',label:'自动',available:true}]}});
   if(path==='/api/system/recommendation')return route.fulfill({json:{device:'cpu',batch:1,workers:0}});
   if(path.endsWith('/labels'))return route.fulfill({json:{items:[{code:'smoke'}]}});
+  if(path.endsWith('/zip-fixed-sources'))return route.fulfill({json:{items:[{job_id:'zip-one',image_count:4}],next_offset:null}});
   if(path.endsWith('/compatibility'))return route.fulfill({json:{compatible:true,issue_count:0,issue_counts:{},material_revision:1,annotation_revision:1}});
   if(path.endsWith('/revision'))return route.fulfill({json:revision});
   if(path.endsWith('/negative-pool/categories'))return route.fulfill({json:{items:[]}});
@@ -1841,13 +1842,13 @@ async function installTrainingPickerScopeFixture(page:any,options:any={}){
    return route.fulfill({json:{...revision,items:ids.map((id:string)=>({id,filename:id+'.jpg',annotation_state:'annotated',box_count:1,selectable:true})),page:pageNumber,page_size:40,has_next:!extra&&Boolean(rowsByPage[pageNumber+1]),total:pageTotal}});
   }
   if(path.endsWith('/transfer-plan'))return route.fulfill({json:{ok:true,preview:{resolved_strategy:'mapped_transfer',requested_strategy:'auto',explanation:'',mapped_class_count:0,new_class_count:1,plan_digest:'vue-fixture-plan',source:{label:'母模型',asset_id:'pt-fixture',nc:2},target:{nc:1},classes:[{target_class_id:0,target_code:'smoke',target_output_name:'smoke',source_class_id:null,source_name:null,status:'newly_initialized',decision:'unmatched'}],source_classes:[{class_id:0,name:'smoke'}]}}});
-  if(path.endsWith('/train/start'))return route.fulfill({json:{ok:true,task:{task_id:data.task_id,kind:'TRAINING',status:'QUEUED',project_id:'p'}}});
+  if(path.endsWith('/train/start')){state.startBodies.push(data);return route.fulfill({json:{ok:true,task:{task_id:data.task_id,kind:'TRAINING',status:'QUEUED',project_id:'p'}}});}
   if(path==='/api/system/version')return route.fulfill({json:{version:'42.24.592'}});
   throw new Error('Unexpected API '+path);
  });
- await page.addInitScript(([key,value]:[string,string])=>sessionStorage.setItem(key,value),[
+ await page.addInitScript(([key,value]:[string,string])=>{if(!sessionStorage.getItem(key))sessionStorage.setItem(key,value)},[
   'native-training:'+JSON.stringify([JSON.stringify(['training-v2',JSON.stringify(['','tester']),'p','a','','','','']), '']),
-  JSON.stringify({draft:{algorithmId:'a',materialIds:[],testMaterialIds:[],newLabelCodes:['smoke'],config:{},trainingMode:'full',history_policy:'new_for_algorithm'},train:{ids:[],count:0}}),
+  JSON.stringify({draft:{algorithmId:'a',materialIds:[],testMaterialIds:[],newLabelCodes:['smoke'],config:{model:'yolo11n.pt'},trainingMode:'full',history_policy:'new_for_algorithm'},train:{ids:[],count:0}}),
  ]);
  return state;
 }
@@ -1989,6 +1990,99 @@ test('native training materials: duplicate freeze preserves one excluded member 
  await expect(picker).toBeHidden();
  await expect(page.getByText(/最终确认 4 张 · 合并后 4 张/)).toBeVisible();
  await expect(page.getByRole('button',{name:/选择训练素材.*正样本组 4 张/})).toBeVisible();
+});
+
+test('native training: split percentages survive fixed ZIP and mode round-trips',async({page})=>{
+ const state=await installTrainingPickerScopeFixture(page);
+ await page.setViewportSize({width:1440,height:900});
+ await page.goto('/app/#/projects/p/training/create?algorithm=a');
+ await expect(page.getByRole('button',{name:'核验并创建训练',exact:true})).toBeVisible();
+ const split=()=>page.locator('.el-form-item').filter({hasText:'划分模式'}).locator('.el-select__wrapper');
+ const splitText=()=>page.locator('.el-form-item').filter({hasText:'划分模式'}).locator('.el-select__placeholder');
+ const val=()=>page.locator('.el-form-item').filter({hasText:'Val 比例 %'}).getByRole('spinbutton');
+ const testPercent=()=>page.locator('.el-form-item').filter({hasText:'Test 比例 %'}).getByRole('spinbutton');
+ await expect(splitText()).toHaveText('训练池随机 Test');
+ await expect(val()).toHaveValue('20');
+ await expect(testPercent()).toHaveValue('20');
+ const choose=async(name:string)=>{await split().click();await page.getByRole('option',{name,exact:true}).click()};
+ await choose('按 ZIP 来源固定划分');
+ await expect(val()).toHaveCount(0);
+ await expect(testPercent()).toHaveCount(0);
+ await choose('训练池随机 Test');
+ await expect(val()).toHaveValue('20');
+ await expect(testPercent()).toHaveValue('20');
+ await page.screenshot({path:'../test-results/vue-catalog/training-val-roundtrip-default-1440x900.png',animations:'disabled'});
+ await val().fill('35'); await val().press('Tab');
+ await testPercent().fill('15'); await testPercent().press('Tab');
+ await expect(val()).toHaveValue('35'); await expect(testPercent()).toHaveValue('15');
+ await choose('按 ZIP 来源固定划分');
+ await choose('训练池随机 Test');
+ await expect(val()).toHaveValue('35'); await expect(testPercent()).toHaveValue('15');
+ await choose('独立 Test');
+ await expect(val()).toHaveValue('35');
+ await expect(testPercent()).toHaveCount(0);
+ await choose('按 ZIP 来源固定划分');
+ await expect(splitText()).toHaveText('按 ZIP 来源固定划分');
+ await page.reload();
+ await expect(page.getByRole('button',{name:'核验并创建训练',exact:true})).toBeVisible();
+ await expect(splitText()).toHaveText('按 ZIP 来源固定划分');
+ await expect(val()).toHaveCount(0);
+ await choose('训练池随机 Test');
+ await expect(val()).toHaveValue('35');
+ await expect(testPercent()).toHaveValue('15');
+ await page.screenshot({path:'../test-results/vue-catalog/training-val-roundtrip-explicit-1440x900.png',animations:'disabled'});
+ await page.getByRole('button',{name:/选择训练素材/}).click();
+ const picker=page.locator('.training-materials');
+ await expect(picker).toBeVisible();
+ await picker.getByRole('button',{name:'选择本页',exact:true}).click();
+ await picker.getByRole('button',{name:'确认选择',exact:true}).click();
+ await expect(picker).toBeHidden();
+ const smoke=page.getByRole('checkbox',{name:'smoke',exact:true});
+ const smokeLabel=page.locator('label.el-checkbox').filter({has:smoke});
+ if(!(await smoke.isChecked()))await smokeLabel.click();
+ await expect(smoke).toBeChecked();
+ const background=page.locator('label.el-checkbox').filter({hasText:'允许后台正式资格核验'});
+ if(!(await background.locator('input').isChecked()))await background.click();
+ await expect(background.locator('input')).toBeChecked();
+ await page.getByRole('button',{name:'核验并创建训练',exact:true}).click();
+ const confirmation=page.getByRole('dialog',{name:'确认本次训练',exact:true});
+ await expect(confirmation).toContainText(/Val\s*35%/);
+ await expect(confirmation).toContainText(/Test\s*15%/);
+ await confirmation.getByRole('button',{name:'确认核验并创建',exact:true}).click();
+ await expect.poll(()=>state.startBodies.length).toBe(1);
+ expect(state.startBodies[0]).toMatchObject({split_mode:'random_test_from_training_pool',validation_percent:35,experiment_percent:15});
+});
+
+test('native training materials: picker dialog is viewport-centered with reachable controls and focus return',async({page})=>{
+ const rows=Array.from({length:24},(_,index)=>`m${index+1}`);
+ await installTrainingPickerScopeFixture(page,{rowsByPage:{1:rows},total:rows.length});
+ await page.setViewportSize({width:1366,height:768});
+ await page.goto('/app/#/projects/p/training/create?algorithm=a');
+ await expect(page.getByRole('button',{name:'核验并创建训练',exact:true})).toBeVisible();
+ const trigger=page.getByRole('button',{name:/选择训练素材/});
+ await trigger.click();
+ const dialog=page.getByRole('dialog',{name:'选择训练素材',exact:true});
+ await expect(dialog).toBeVisible();
+ for(const [width,height] of [[1366,768],[1440,900]] as const){
+  await page.setViewportSize({width,height});
+  await expect.poll(async()=>{
+   const box=await dialog.locator('.el-dialog').boundingBox();
+   if(!box)return Number.POSITIVE_INFINITY;
+   return Math.abs(box.y-(height-(box.y+box.height)));
+  }).toBeLessThan(2);
+  await expect(dialog.getByRole('button',{name:'取消',exact:true})).toBeInViewport();
+  await expect(dialog.getByRole('button',{name:'确认选择',exact:true})).toBeInViewport();
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(width+1);
+  await page.screenshot({path:`../test-results/vue-catalog/training-picker-centered-${width}x${height}.png`,animations:'disabled'});
+ }
+ const body=await dialog.locator('.el-dialog__body').evaluate((node:Element)=>{
+  const element=node as HTMLElement;
+  return {overflowY:getComputedStyle(element).overflowY,clientHeight:element.clientHeight,scrollHeight:element.scrollHeight};
+ });
+ expect(body.overflowY).toBe('auto');
+ await page.keyboard.press('Escape');
+ await expect(dialog).toBeHidden();
+ await expect(trigger).toBeFocused();
 });
 
 test('native training: external algorithm without versions offers only eligible public and own scoped weights',async({page})=>{

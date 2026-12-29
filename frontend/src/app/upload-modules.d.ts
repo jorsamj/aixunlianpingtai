@@ -89,6 +89,7 @@ declare module '*static/modules/material-upload-runtime.js' {
     storageSourceId?: string;
     requestId?: string;
     onTransfer?: (progress: UploadProgress) => void;
+    xhrFactory?: () => XMLHttpRequest;
     fetchImpl?: typeof fetch;
     sleep?: (ms: number) => Promise<void>;
     pollMs?: number;
