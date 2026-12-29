@@ -176,6 +176,41 @@ image.save(sys.stdout.buffer, "JPEG")
   } finally { child.kill(); }
 });
 
+test('the native image uploader shows one untallied progress bar until the original response arrives', async ({page, request}, info) => {
+  const data = mkdtempSync(join(tmpdir(), 'xjalgo-native-upload-pending-'));
+  const env = {...process.env, MC_TRAIN_DATA_DIR: data, MC_PLATFORM_VERSION: 'browser-test',
+    MC_ALLOW_MULTIPLE_PROJECTS_FOR_TESTS: '1', YOLO_CONFIG_DIR: join(data, 'ultralytics')};
+  const {origin, child} = await startIsolated(env);
+  let release;
+  const gate = new Promise(resolve => { release=resolve; });
+  try {
+    const project = await newProject(request, origin, '图片回执延迟');
+    let serverResponse;
+    await page.route(`**/api/projects/${project.id}/images`, async route => {
+      serverResponse = await route.fetch();
+      await gate;
+      await route.fulfill({response:serverResponse}).catch(() => {});
+    });
+    await openUpload(page, origin, project.id);
+    await chooseAndUpload(page, files(2, 'pending'));
+    await expect.poll(() => serverResponse?.status()).toBe(200);
+    const progress=page.getByRole('progressbar', {name:'服务端确认进度'});
+    await expect(progress).toBeVisible();
+    await expect(progress).toHaveAttribute('aria-valuenow','0');
+    await expect(page.locator('.uppy-StatusBar')).toBeHidden();
+    await expect(page.locator('.upload-result')).toHaveCount(0);
+    await page.screenshot({path:info.outputPath('waiting-for-upload-response.png'),animations:'disabled'});
+    release();
+    await expect(page.locator('.upload-result')).toHaveText('服务器已确认 2 / 2 张 · 成功 2 · 失败 0');
+    await expect(progress).toHaveCount(0);
+    await expect(page.getByRole('heading',{name:'确认素材用途'})).toBeVisible();
+    await expect(page.getByRole('button',{name:'继续处理上传确认'})).toHaveCount(0);
+  } finally {
+    release();
+    child.kill();
+  }
+});
+
 test('a partially failed server batch keeps the confirmed successes and exposes failures', async ({page, request}) => {
   test.setTimeout(180_000);
   const data = mkdtempSync(join(tmpdir(), 'xjalgo-native-upload-fail-'));
