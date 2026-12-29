@@ -1,5 +1,13 @@
 # AI 开发接续入口
 
+## 2026-12-30 · 三项已取证整改（Val 往返 / 选材居中 / 上传单主进度）
+- **实现提交** `22c087cc12ec8f17b53c1d16cee48c5d947fad85`（`feature/external-algorithm-publishing`，VERSION `42.24.615` 未改；受保护四文档哈希未变）。改动：`frontend/src/app/TrainingCreate.vue`、`frontend/src/app/MaterialUpload.vue`、`frontend/src/app/upload-modules.d.ts`；定向测试 `frontend/tests/native-training.spec.ts`、`tests/browser/native-image-upload.spec.mjs`。未改 `static/` 源码、后端/API/权限/Store/共享样式/ZIP 导入任务区。
+- **02 Val 往返（已修复）**：固定 ZIP 归一化把 `validationPercent` 写 `null`，切回随机 Test 时共享 `numberOr(null,20)` 将 `Number(null)=0` 当有效值，界面夹到 1%。Vue 创建 Owner 现按 `draftScope` 记住并持久化有效显式比例（0<p<100）；固定 ZIP 继续不写比例；切回/重开恢复显式值，缺失或非法才默认 20；独立 Test 继续清 Test 比例。新增用例覆盖默认 20/20、显式 35/15、固定 ZIP 往返、reload 同作用域、独立 Test、确认摘要与隔离捕获 `train/start` 请求 `validation_percent:35, experiment_percent:15`；既有 fixed-zip 空值请求断言通过。
+- **03 选材居中（已修复）**：仅「选择训练素材」实例移除 `top="5vh"` 改 `align-center`，沿用既有宽度/最大高度/Body 独立滚动/sticky footer。新增用例在 1366×768 与 1440×900 断言上下留白差 <2px、取消/确认在视口内、无横向溢出、Body 可滚、Esc 后焦点回到触发按钮；选材 4−1→3 与只读/替换失败用例保持通过。
+- **13 Uppy 单主进度（已修复）**：移除 `.uppy-StatusBar{display:none}`，仅隐藏 StatusBar 内部重复进度视觉（progress/status），保留容器、actions 与 Dashboard 挂载；服务端确认进度继续唯一主进度，传输详情走原折叠；补充 transfer ratio≥1、upload load/loadend、chunk-committed 进入「正在确认上传结果」且不回退。更新原隐藏整栏断言为保留 StatusBar 容器+隐藏重复子元素；三项图片上传定向与两项 ZIP 保护区定向通过。**边界**：Playwright `route.fetch` 暂扣响应的造场景未触发浏览器 XHR upload 完成事件，测试未单独断言「正在确认上传结果」文案，只断言阶段属于上传中/确认中；该分支由代码路径保证，需真实网络延迟场景复核。现场灰按钮仍 `FIELD_PENDING`。
+- **本地验证（LOCALLY_VERIFIED，Node v22.23.4）**：`npx --no-install vue-tsc --noEmit` 0；`npm run build:app` 0（仅存量 chunk >500kB 警告，`Verified independent SPA: 135 local resources`）；`native-training.spec.ts` 9 项定向 passed；`tests/browser/native-image-upload.spec.mjs` 3 项 passed（隔离 FastAPI + SQLite + Chrome）；`tests/browser/native-zip-import.spec.mjs` 2 项 passed。未操作生产、A800、真实硬件；真实硬件/生产仍 `HARDWARE_PENDING`/未验证。
+- **证据** `artifacts/test-runs/deepseek-ui-night/22c087cc1/index.html` 与 `progress.md`（含 3 项前后图、9 张新证截图、28 步接续入口）；旧 28 步真实隔离前后图沿用 `../1b402b53c/`。推送后按最终准确 SHA 单次查询 CI，状态记同证据目录交付记录。仍开放：固定 ZIP 正式用途样例、受信资源二次确认、现场上传线索、完整逐页异常/权限矩阵、当前候选 CI 与制品核验。
+
 ## 2026-12-30 · 项目指挥官独立验收与接续
 
 - **审查对象** `1b402b53c53f0ddc0313ae8d34393d6eeded3ee4`，实现 `40f14e8f0`。审查时本地和远端同 SHA，PR #18 为 Draft，VERSION `42.24.615`。Node 24.24.0 类型检查和正式 SPA 离线构建通过。真实隔离 FastAPI + SQLite + Chrome 以 `a347a83a8` 原始制品作前图，当前本地构建作后图。两视口与 28 步索引见 `artifacts/test-runs/deepseek-ui-night/1b402b53c/index.html`，详细验证与整改卡见其 `progress.md`。
