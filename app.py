@@ -293,6 +293,52 @@ def shared_task_artifacts() -> ArtifactStore:
         _SHARED_TASK_ARTIFACTS = ArtifactStore(DATA_DIR / "task_runtime" / "artifacts")
     return _SHARED_TASK_ARTIFACTS
 
+
+def _v19_sync_finalize_task_outcome(project_id: str, upload_id: str) -> Dict[str, Any]:
+    """Best-effort live terminal sync; durable maintenance retries later."""
+    try:
+        from platform_core.v19_finalize_task_sync import sync_v19_finalize_task_outcome
+        return sync_v19_finalize_task_outcome(
+            str(project_id), str(upload_id),
+            repository=shared_task_repository(),
+            artifacts=shared_task_artifacts(),
+            projects_root=DATA_DIR / "projects",
+        )
+    except Exception as error:  # noqa: BLE001 - business state already persisted
+        logging.getLogger(__name__).warning(
+            "v19 finalize task terminal sync failed project=%s upload=%s: %s",
+            project_id, upload_id, error, exc_info=True,
+        )
+        return {
+            "action": "error",
+            "reason": f"{type(error).__name__}: {error}"[:800],
+            "project_id": str(project_id),
+            "upload_id": str(upload_id),
+        }
+
+
+def _v19_rearm_finalize_task_for_retry(project_id: str, upload_id: str) -> Dict[str, Any]:
+    """Controlled failed-task re-arm before a confirmed retry starts."""
+    try:
+        from platform_core.v19_finalize_task_sync import rearm_v19_finalize_task_for_retry
+        return rearm_v19_finalize_task_for_retry(
+            str(project_id), str(upload_id),
+            repository=shared_task_repository(),
+            artifacts=shared_task_artifacts(),
+            projects_root=DATA_DIR / "projects",
+        )
+    except Exception as error:  # noqa: BLE001 - service fails closed on error
+        logging.getLogger(__name__).warning(
+            "v19 finalize task retry re-arm failed project=%s upload=%s: %s",
+            project_id, upload_id, error, exc_info=True,
+        )
+        return {
+            "action": "error",
+            "reason": f"{type(error).__name__}: {error}"[:800],
+            "project_id": str(project_id),
+            "upload_id": str(upload_id),
+        }
+
 PROJECTS_FILE = DATA_DIR / "projects.json"
 SERVERS_FILE = DATA_DIR / "train_servers.json"
 LOCAL_MODELS_FILE = DATA_DIR / "local_models_scan.json"
@@ -4423,9 +4469,11 @@ def _material_ingestion_service() -> MaterialIngestionService:
         _v19_prepare_scan=lambda *args, **kwargs: _v19_prepare_scan(*args, **kwargs),
         _v19_accept_worker_multipart_finalize=lambda *args, **kwargs: _v19_accept_worker_multipart_finalize(*args, **kwargs),
         _v19_recover_multipart_finalize=lambda *args, **kwargs: _v19_recover_multipart_finalize(*args, **kwargs),
+        _v19_rearm_finalize_task_for_retry=lambda *args, **kwargs: _v19_rearm_finalize_task_for_retry(*args, **kwargs),
         _v19_schedule_multipart_finalize=lambda *args, **kwargs: _v19_schedule_multipart_finalize(*args, **kwargs),
         _v19_stop_fence=lambda *args, **kwargs: _v19_stop_fence(*args, **kwargs),
         _v19_store_folder_scan=lambda *args, **kwargs: _v19_store_folder_scan(*args, **kwargs),
+        _v19_sync_finalize_task_outcome=lambda *args, **kwargs: _v19_sync_finalize_task_outcome(*args, **kwargs),
         _v19_write_job_locked=lambda *args, **kwargs: _v19_write_job_locked(*args, **kwargs),
         _v33_get_task=lambda *args, **kwargs: _v33_get_task(*args, **kwargs),
         _v36_detect_source_annotation_formats=lambda *args, **kwargs: _v36_detect_source_annotation_formats(*args, **kwargs),
@@ -10945,6 +10993,7 @@ def _v19_job_diagnostic(project_id: str, job_id: str, error: Exception, *, opera
 def _v19_fail_worker(project_id, job_id, error, *, job, report, started, committed=False):
     # Do not reread a missing record in an unprotected exception handler, and
     # never synthesize a successful record or delete committed formal data.
+    written = None
     try:
         with _v19_stop_fence(project_id, job_id):
             current = v19_read_job(project_id, job_id)
@@ -10958,9 +11007,12 @@ def _v19_fail_worker(project_id, job_id, error, *, job, report, started, committ
                 finished_at=now_iso(), message="正式素材未被删除；请根据任务证据核验" if committed else str(getattr(error, "detail", error)),
             )
             v19_write_job(project_id, current)
+            written = current
     except Exception as state_error:
         _v19_job_diagnostic(project_id, job_id, state_error, operation="worker_failure_record",
                             job=job, report=report, committed=committed)
+    if written is not None:
+        _v19_sync_finalize_task_outcome(project_id, job_id)
     _v19_job_diagnostic(project_id, job_id, error, operation="worker_failure",
                         job=job, report=report, committed=committed)
 
@@ -11033,7 +11085,9 @@ def _v19_cleanup_uncommitted_job(project_id: str, job_id: str, *, preserve_repor
 
 def _v19_finish_cancel(project_id: str, job_id: str, *, message: str) -> Dict[str, Any]:
     with _v19_project_scope(project_dir(project_id)):
-        return _v19_import_runtime._v19_finish_cancel(project_id, job_id, message=message)
+        result = _v19_import_runtime._v19_finish_cancel(project_id, job_id, message=message)
+    _v19_sync_finalize_task_outcome(project_id, job_id)
+    return result
 
 
 
@@ -11434,8 +11488,10 @@ def _v19_import_worker_impl(project_id: str, dataset_id: str, job_id: str, selec
             phase_progress=100, eta_seconds=0,
             processed=report.get("imported_images", 0), report=report,
             processing_seconds=processing_seconds, finished_at=now_iso(),
+            error="",
             message=f"导入完成：{report.get('imported_images',0)} 图，{report.get('annotated_images',0)} 张带标注，{report.get('boxes',0)} 框",
         )
+        _v19_sync_finalize_task_outcome(project_id, job_id)
         performance_mark('v19.confirmed.report_write.end', fifo_identity)
     except _V19ImportStopped as stopped:
         # A stop can land between the parser's successful return and DB_COMMIT.
@@ -11449,6 +11505,7 @@ def _v19_import_worker_impl(project_id: str, dataset_id: str, job_id: str, selec
                     phase="FAILED", report=report, finished_at=now_iso(),
                     error=f"停止回滚失败，保留源文件与索引：{cleanup_error}",
                 )
+                _v19_sync_finalize_task_outcome(project_id, job_id)
                 return
         # No commit was permitted past the stop fence. Fail closed if any
         # unexpected Material rows are already indexed; never delete sources.
@@ -11465,6 +11522,7 @@ def _v19_import_worker_impl(project_id: str, dataset_id: str, job_id: str, selec
                 phase="FAILED", error="停止请求时已有素材进入正式索引，已保留源文件与索引",
                 report=report, finished_at=now_iso(),
             )
+            _v19_sync_finalize_task_outcome(project_id, job_id)
         else:
             v19_update_job(project_id, job_id, report=report)
             _v19_finish_cancel(project_id, job_id, message=str(stopped))

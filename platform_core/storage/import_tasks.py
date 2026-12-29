@@ -1258,9 +1258,13 @@ class StorageImportHandler:
                 )
                 if status in {"cancelled", "canceled"}:
                     return TaskStatus.CANCELLED, None
-                if status == "selecting":
+                if status in {"selecting", "running"}:
+                    # A confirmed formal import runs in the original v19 job
+                    # owner, not in this finalize Worker. Keep the task active
+                    # (never publish premature SUCCEEDED while the job runs);
+                    # the terminal sync publishes the real final outcome.
                     return TaskStatus.AWAITING_CONFIRMATION, "finalize/result.json"
-                if status in {"running", "done"}:
+                if status == "done":
                     return TaskStatus.SUCCEEDED, "finalize/result.json"
                 if status == "failed":
                     raise RuntimeError(str(job.get("error") or job.get("message") or "ZIP 校验失败"))
