@@ -120,7 +120,7 @@ const decisionLabels: Record<string, string> = {
     <el-button :disabled="!previewRows.length && !config.length" @click="show">高级输出标签</el-button>
     <span v-if="config.length" role="status">已自定义 {{ config.length }} 项</span>
   </div>
-  <el-dialog v-model="open" title="高级输出标签" width="min(900px, 94vw)" append-to-body
+  <el-dialog align-center v-model="open" title="高级输出标签" width="min(900px, 94vw)" append-to-body
     :close-on-click-modal="false">
     <template v-if="rows.length">
       <p>项目标签与正式 GT 保持原编码。模型输出名称仅应用于本次训练。</p>

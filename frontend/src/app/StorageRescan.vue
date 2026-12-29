@@ -229,7 +229,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <el-dialog :model-value="true" :title="`存储源重新扫描 / 恢复 · ${source.name}`" width="min(1040px, calc(100vw - 48px))"
+  <el-dialog align-center :model-value="true" :title="`存储源重新扫描 / 恢复 · ${source.name}`" width="min(1040px, calc(100vw - 48px))"
     :close-on-click-modal="!busy" :close-on-press-escape="!busy" :show-close="!busy" @close="emit('close')">
     <el-alert v-if="error || createUnknown" :title="error || '本标签页有提交结果未知的扫描，已暂停重复提交。'" type="warning" :closable="false"/>
     <el-alert v-if="preflightError" :title="preflightError" type="error" :closable="false"/>

@@ -667,7 +667,7 @@ onBeforeUnmount(()=>{lifetime.abort();clearTimeout(timer);clearTimeout(pickerTim
       </template>
     </section>
 
-    <el-dialog :model-value="!!resultPreview" :title="resultPreview?.name||resultPreview?.filename||resultPreview?.image_id||'清洗素材详情'"
+    <el-dialog align-center :model-value="!!resultPreview" :title="resultPreview?.name||resultPreview?.filename||resultPreview?.image_id||'清洗素材详情'"
       width="min(1000px,96vw)" append-to-body @close="closeResultPreview">
       <template v-if="resultPreview">
         <div class="cleaning-preview-nav"><el-button :disabled="resultPreviewIndex<=0" @click="shiftResultPreview(-1)">上一张</el-button><span>当前结果页 {{resultPreviewIndex+1}} / {{detail?.result.items.length||0}} · 第 {{resultPage}} 页</span><el-button :disabled="resultPreviewIndex>=((detail?.result.items.length||1)-1)" @click="shiftResultPreview(1)">下一张</el-button></div>
@@ -679,7 +679,7 @@ onBeforeUnmount(()=>{lifetime.abort();clearTimeout(timer);clearTimeout(pickerTim
       <template #footer><el-button @click="closeResultPreview">关闭图片</el-button></template>
     </el-dialog>
 
-    <el-dialog :model-value="deletion.state.dialog" title="清洗素材删除" width="min(560px, 94vw)"
+    <el-dialog align-center :model-value="deletion.state.dialog" title="清洗素材删除" width="min(560px, 94vw)"
       :close-on-click-modal="false" :show-close="!busy && !deletion.state.busy" @close="deletion.close()">
       <template v-if="deletion.state.estimate?.deletion_preview">
         <p>本次拟删除 {{deletion.state.estimate.count}} 张素材的索引，保留原图字节。</p>
@@ -699,7 +699,7 @@ onBeforeUnmount(()=>{lifetime.abort();clearTimeout(timer);clearTimeout(pickerTim
       </template>
     </el-dialog>
 
-    <el-dialog v-model="form" title="创建自动清洗任务" width="min(850px, 95vw)" :close-on-click-modal="!busy" :close-on-press-escape="!busy" :show-close="!busy">
+    <el-dialog align-center v-model="form" title="创建自动清洗任务" width="min(850px, 95vw)" :close-on-click-modal="!busy" :close-on-press-escape="!busy" :show-close="!busy">
       <p class="cleaning-safety-intro">先确认扫描范围。图片删除需要单独确认。</p>
       <el-alert v-if="preflightError||error" :title="preflightError||error" type="error" :closable="false" />
       <fieldset v-if="inherited" class="cleaning-inherited">

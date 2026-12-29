@@ -182,7 +182,7 @@ function saveEdit(row:PoolCategory){
     <el-button :loading="loading" :disabled="saving" @click="refresh">刷新</el-button>
     <el-button type="primary" :disabled="blocked" @click="creating=true">新增分类</el-button>
   </div>
-  <el-dialog v-model="creating" append-to-body title="新增分类" width="440px" :close-on-click-modal="false">
+  <el-dialog align-center v-model="creating" append-to-body title="新增分类" width="440px" :close-on-click-modal="false">
     <form @submit.prevent="create">
       <el-input v-model="draftName" aria-label="新分类名称" placeholder="新分类名称（1–100 字）" maxlength="100" :disabled="blocked"/>
       <el-alert v-if="writeError" :title="writeError" type="error" :closable="false"/>

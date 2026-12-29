@@ -379,7 +379,7 @@ onMounted(async()=>{
   </template>
 <template #footer><el-button @click="closeDetail">关闭详情</el-button></template>
  </el-dialog>
- <el-dialog :model-value="!!failurePreview" :title="failurePreview?.filename||'失败素材详情'" width="min(1000px,96vw)" append-to-body @close="closeFailurePreview">
+ <el-dialog align-center :model-value="!!failurePreview" :title="failurePreview?.filename||'失败素材详情'" width="min(1000px,96vw)" append-to-body @close="closeFailurePreview">
   <template v-if="failurePreview">
    <div class="ai-failure-preview-nav"><el-button :disabled="failurePreviewIndex<=0" @click="shiftFailurePreview(-1)">上一张</el-button><span>已加载记录 {{failurePreviewIndex+1}} / {{failures.length}} · 总失败记录 {{failuresTotal}}</span><el-button :disabled="(!failuresNext&&failurePreviewIndex>=failures.length-1)||failuresBusy" @click="shiftFailurePreview(1)">下一张</el-button></div>
    <div class="ai-failure-preview-pan">

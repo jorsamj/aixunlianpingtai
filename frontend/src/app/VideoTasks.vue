@@ -439,7 +439,7 @@ async function stop(task: VideoTask) {
       <span>第 {{ cursors.length }} 页</span>
       <el-button :disabled="loading || !next" @click="refresh([...cursors, next])">下一页</el-button>
     </div>
-    <el-dialog v-model="showCreate" class="video-create-dialog" title="创建切帧任务" width="min(820px, 96vw)" destroy-on-close
+    <el-dialog align-center v-model="showCreate" class="video-create-dialog" title="创建切帧任务" width="min(820px, 96vw)" destroy-on-close
       :show-close="!busy" :close-on-click-modal="!busy" :close-on-press-escape="!busy" @closed="clearMetadata">
       <form id="video-task-form" class="video-form" @submit.prevent="create">
         <label class="wide video-source" :class="{'is-dragging':isDraggingFile}" @dragover.prevent="isDraggingFile=true" @dragleave="isDraggingFile=false" @drop.prevent="dropVideo">
@@ -475,7 +475,7 @@ async function stop(task: VideoTask) {
       </form>
       <template #footer><el-button v-if="transferStarted&&busy" type="warning" @click="cancelTransfer">取消上传并核对</el-button><el-button :disabled="busy" @click="showCreate = false">取消</el-button><el-button v-if="uncertain&&pendingId" :loading="checking" :disabled="busy" @click="checkReceipt">核对原请求</el-button><el-button type="primary" native-type="submit" form="video-task-form" :disabled="uncertain" :loading="busy">创建任务</el-button></template>
     </el-dialog>
-    <el-dialog v-model="showDetail" title="切帧任务详情" :width="detailWide?'min(1000px, 94vw)':'min(620px, 94vw)'" destroy-on-close>
+    <el-dialog align-center v-model="showDetail" title="切帧任务详情" :width="detailWide?'min(1000px, 94vw)':'min(620px, 94vw)'" destroy-on-close>
       <dl v-if="detail" class="readonly-facts video-facts" :class="{'video-staged-facts':detail.result?.ingestion_mode==='preview'}">
         <dt>视频</dt><dd>{{ detail.video_name }}</dd>
         <dt>状态</dt><dd>{{ detail.statusText }}</dd>

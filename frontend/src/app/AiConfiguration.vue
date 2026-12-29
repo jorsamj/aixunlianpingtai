@@ -328,7 +328,7 @@ onBeforeUnmount(() => controller.abort());
     </section>
     <AiPromptSettings :models="models" :prompts="prompts" :loading="loadingPrompts" :load-error="promptLoadError" :updated="promptsUpdated" @refresh="reloadPrompts" @retry="reloadPrompts" />
 
-    <el-dialog v-model="editOpen" :title="editId ? '编辑视觉模型配置' : '新增视觉模型配置'" width="min(800px, 95vw)" :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving" destroy-on-close @closed="keyInput = ''">
+    <el-dialog align-center v-model="editOpen" :title="editId ? '编辑视觉模型配置' : '新增视觉模型配置'" width="min(800px, 95vw)" :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving" destroy-on-close @closed="keyInput = ''">
       <el-form label-position="top" class="settings-form" :disabled="saving" @submit.prevent="save">
         <el-form-item label="配置名称" required><el-input v-model="draft.name" /></el-form-item>
         <el-form-item label="模型提供商" required>
@@ -427,7 +427,7 @@ onBeforeUnmount(() => controller.abort());
       </template>
     </el-dialog>
 
-    <el-dialog v-model="diagnosticOpen" :title="`模型测试与诊断 · ${diagnosticModel?.name || ''}`" width="min(760px, 95vw)" destroy-on-close>
+    <el-dialog align-center v-model="diagnosticOpen" :title="`模型测试与诊断 · ${diagnosticModel?.name || ''}`" width="min(760px, 95vw)" destroy-on-close>
       <AiModelDiagnostics v-if="diagnosticOpen && diagnosticModel" :key="diagnosticId" :model="diagnosticModel" @refresh="reloadModels" />
     </el-dialog>
   </div>

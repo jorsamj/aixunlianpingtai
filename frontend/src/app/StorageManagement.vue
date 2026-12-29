@@ -441,7 +441,7 @@ onUnmounted(() => { scope.abort(); clearCredentials(); });
       </header>
       <p v-if="importRecoveryId" class="storage-note">已记录原导入任务 <code>{{ importRecoveryId }}</code>，刷新后可在这里重新核验，不会自动重扫。</p>
     </section>
-    <el-dialog v-model="editOpen" :title="editing ? '编辑存储源' : '新增存储源'" width="min(680px, 94vw)"
+    <el-dialog align-center v-model="editOpen" :title="editing ? '编辑存储源' : '新增存储源'" width="min(680px, 94vw)"
       :close-on-click-modal="!busy" :close-on-press-escape="!busy" :show-close="!busy" @opened="resetEditorScroll" @closed="closeEditor">
       <form ref="editorBody" class="algorithm-form" @submit.prevent="save">
         <fieldset class="storage-form-group">

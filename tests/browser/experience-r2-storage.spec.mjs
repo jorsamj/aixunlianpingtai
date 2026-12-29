@@ -81,6 +81,11 @@ test('R2 storage management columns and four-step rescan dialog keep safe defaul
   await page.getByRole('menuitem', {name: '重新扫描 / 恢复', exact: true}).click();
   const dialog = page.getByRole('dialog', {name: /存储源重新扫描/});
   await expect(dialog).toBeVisible();
+  const panel = page.locator('.el-dialog').filter({has: page.locator('.el-dialog__title').filter({hasText: '存储源重新扫描'})});
+  await expect.poll(async () => {
+    const box = await panel.boundingBox();
+    return box && Math.abs(box.x + box.width / 2 - 720) <= 2 && Math.abs(box.y + box.height / 2 - 450) <= 2;
+  }).toBe(true);
   await expect(dialog.getByRole('heading', {name: '扫描配置', exact: true})).toBeVisible();
   await expect(dialog.getByRole('navigation', {name: '存储重扫步骤'})).toContainText('扫描配置');
   for (const name of ['差异确认', '类别映射', '应用结果']) {
