@@ -506,13 +506,24 @@ test('material cache echo restores filter, scroll and verified selection before 
   const cards=page.locator('.material-results .material-card');
   await expect(cards).toHaveCount(12,{timeout:30000});
   await expect(page.locator('.material-results')).toHaveAttribute('aria-busy','false');
+  const negativeLink=page.locator('.sample-library-tabs').getByRole('link',{name:'负样本',exact:true});
+  const sourceUrl=page.url();
+  const copiedHref=new URL(await negativeLink.getAttribute('href'),sourceUrl).href;
+  expect(copiedHref).toContain('/materials/negative-pool?');
+  for(const click of [{modifiers:[process.platform==='darwin'?'Meta':'Control']},{button:'middle'}]){
+    const [tab]=await Promise.all([page.context().waitForEvent('page'),negativeLink.click(click)]);
+    try{
+      await expect(tab).toHaveURL(copiedHref);
+      await expect(page).toHaveURL(sourceUrl);
+    }finally{await tab.close()}
+  }
   await cards.first().locator('.el-checkbox').evaluate(element=>element.click());
   await expect(page.locator('.material-card.is-selected')).toHaveCount(1);
   await page.evaluate(()=>window.scrollTo(0,260));
   const savedScroll=await page.evaluate(()=>Math.round(window.scrollY));
   expect(savedScroll).toBeGreaterThan(100);
   // Preserve the real click handler while keeping the scrolled departure state.
-  await page.locator('.sample-library-tabs a').filter({hasText:'负样本'}).evaluate(element=>element.click());
+  await negativeLink.evaluate(element=>element.click());
   await expect(page).toHaveURL(new RegExp(`/projects/${project.id}/materials/negative-pool`));
   await expect(page.getByRole('heading',{name:'项目公共负样本池',exact:true})).toBeVisible({timeout:30000});
   let held=false,release;
