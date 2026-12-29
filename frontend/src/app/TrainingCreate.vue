@@ -976,8 +976,11 @@ void load();
  <span v-if="taskId" role="status">任务 {{taskId}} · {{stageLabel}}</span>
 </footer></section></template>
 <style scoped>
-.training-mode-options{display:flex;flex-wrap:wrap;gap:4px}
-.training-mode-options :deep(.el-radio-button__inner){border:1px solid var(--el-border-color);border-radius:6px;box-shadow:none}
+.training-mode-options{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;width:100%}
+.training-mode-options :deep(.el-radio-button){width:100%}
+.training-mode-options :deep(.el-radio-button__inner){display:block;width:100%;min-height:32px;padding:6px 8px;border:1px solid var(--ui-border);border-radius:var(--ui-radius-control);box-shadow:none;font-size:13px;line-height:1.4}
+.training-mode-options :deep(.el-radio-button.is-active .el-radio-button__inner){border-color:var(--ui-primary);background:var(--ui-primary-soft);color:var(--ui-primary-strong);box-shadow:none}
+@media(max-width:520px){.training-mode-options{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .creation-single .training-main:empty{display:none}
 @media(min-width:800px){.creation-single .training-summary dl{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:24px}}
 
@@ -986,9 +989,11 @@ void load();
 .creation-iteration small{display:block;overflow-wrap:anywhere}
 .creation-steps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;list-style:none;margin:0 0 12px;padding:0 0 12px;border-bottom:1px solid var(--ui-border);color:var(--workspace-text-secondary,#475569)}
 .creation-steps button{width:100%;min-height:42px;display:flex;justify-content:center;align-items:center;gap:6px;padding:4px 8px;border:1px solid var(--ui-border);border-radius:7px;background:var(--workspace-page);color:inherit;font:inherit;font-weight:600;cursor:pointer}
-.creation-steps button[aria-pressed="true"]{color:var(--el-color-primary);border-color:var(--el-color-primary);background:var(--el-color-primary-light-9)}
-.creation-steps button:enabled:hover{background:var(--el-fill-color-light)}
+.creation-steps button[aria-pressed="true"]{color:var(--ui-primary-strong);border-color:var(--ui-primary);background:var(--ui-primary-soft)}
+.creation-steps button:enabled:hover{background:var(--ui-action-neutral-hover)}
+.creation-steps button:focus-visible{outline:2px solid var(--ui-focus);outline-offset:2px}
 .creation-steps button:disabled{cursor:default}
+.creation-steps button:disabled:not([aria-pressed="true"]){background:var(--ui-surface-muted);color:var(--ui-text-secondary);border-color:var(--ui-border-soft)}
 .creation-steps span{font-variant-numeric:tabular-nums}
 .native-training-create .creation-step-heading{font-size:18px;margin:14px 0 8px}
 .creation-plan{display:grid;gap:16px}
@@ -1010,7 +1015,8 @@ void load();
 .training-summary dl { margin:0; }
 .training-summary dl div { display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.18fr);align-items:baseline;gap:var(--ui-space-2);padding:var(--ui-space-2) 0;border-block-start:1px solid var(--ui-border-soft); }
 .training-summary dt { color:var(--workspace-muted);font-size:12px; }
-.training-summary dd { margin:0;font-size:var(--ui-font-secondary);font-weight:600;overflow-wrap:anywhere; }
+.training-summary dd { margin:0;font-size:var(--ui-font-secondary);font-weight:600;overflow-wrap:anywhere;font-variant-numeric:tabular-nums;text-align:end; }
+.training-summary dt { min-width:0; }
 .training-summary .summary-status { margin:4px 0 0;border-radius:6px;padding:9px 10px;background:var(--workspace-page);font-size:12px; }
 .training-summary dl div.warn dd { color:var(--el-color-warning-dark-2); }
 .training-inherited-labels { margin:10px 0 0;font-size:12px;color:var(--workspace-muted); }

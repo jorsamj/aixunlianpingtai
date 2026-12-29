@@ -573,7 +573,7 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
  .connection-form>:is(p,details,.el-alert){grid-column:1/-1;margin:0}
  .platform-status{margin-block:8px 16px}
 }
-@media(min-width:740px){.page-toolbar{justify-content:flex-end}.auto-switch{grid-template-columns:minmax(0,1fr) auto}}
+@media(min-width:740px){.page-toolbar{justify-content:flex-end}}
 .mapping-target,.mapping-availability{display:block}
 .mapping-target{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .mapping-availability{color:var(--workspace-muted)}
@@ -581,21 +581,27 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
 .platform-status {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-  gap: 8px;
+  gap: 0;
   margin: 12px 0;
+  padding: 10px 4px;
+  border: 1px solid var(--ui-border-soft);
+  border-radius: var(--ui-radius-panel);
+  background: var(--ui-surface);
+  font-variant-numeric: tabular-nums;
 }
 .platform-status > div {
-  padding: 10px 12px;
-  background: var(--workspace-surface, #fff);
-  border: 1px solid var(--workspace-line, #e4e4e7);
-  border-radius: 8px;
+  padding: 4px 12px;
+  border-inline-start: 1px solid var(--ui-border-soft);
   min-width: 0;
 }
+.platform-status > div:first-child { border-inline-start: 0; }
 .log-status { width: 140px; }
 .auto-switches { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); }
-.auto-switch { display: grid; grid-template-columns: 96px 64px; align-items: center; gap: 6px 10px; padding: 10px 12px; border: 1px solid var(--workspace-line, #e4e4e7); border-radius: 8px; }
+.auto-switch { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px 12px; padding: 10px 12px; border: 1px solid var(--ui-border-soft); border-radius: var(--ui-radius-control); background: var(--ui-surface); transition: border-color var(--ui-motion-fast) var(--ui-ease), background-color var(--ui-motion-fast) var(--ui-ease); }
 .auto-switch > span { font-weight: 600; }
-.auto-switch > small { grid-column: 1 / -1; color: var(--workspace-muted, #52525b); line-height: 1.6; }
+.auto-switch > small { grid-column: 1 / -1; color: var(--workspace-muted, #52525b); line-height: 1.6; overflow-wrap: anywhere; }
+@media (hover: hover) { .auto-switch:hover { border-color: var(--ui-control-hover-border); } }
+.auto-switch:focus-within { border-color: var(--ui-control-hover-border); }
 .platform-status dt {
   font-size: 12px;
   color: var(--workspace-subtle, #686872);

@@ -522,7 +522,7 @@ async function stop(task: VideoTask) {
 <style scoped>
 .video-workspace :deep(.el-table th.el-table__cell) { background: var(--el-fill-color-light); }
 .video-workspace :deep(.el-table .cell) { line-height: 1.55; overflow-wrap: anywhere; }
-.video-summary { padding: 10px 12px; border: 1px solid var(--ui-border); border-radius: 8px; background: var(--el-fill-color-light); line-height: 1.5; }
+.video-summary { padding: 10px 12px; border: 1px solid var(--ui-border-soft); border-radius: var(--ui-radius-panel); background: var(--ui-surface); line-height: 1.5; font-variant-numeric: tabular-nums; }
 .video-form fieldset { background: var(--el-bg-color); }
 .video-form fieldset label { align-content: start; line-height: 1.5; }
 .video-form > span { color: var(--workspace-muted, #52525b); font-size: 13px; line-height: 1.6; }

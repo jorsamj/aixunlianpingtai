@@ -263,11 +263,11 @@ watch(()=>props.projectId,()=>{
 <style scoped>
 .environment-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:16px;margin:8px 0}
 .environment-help{margin:16px 0}.environment-help summary{cursor:pointer}
-.environment-summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,92px),1fr));gap:6px;margin:6px 0}
-.environment-summary>div{min-width:0;padding:6px 8px}
+.environment-summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(104px,1fr));gap:0;margin:6px 0;padding:10px 4px;border:1px solid var(--ui-border-soft);border-radius:var(--ui-radius-panel);background:var(--ui-surface);font-variant-numeric:tabular-nums}
+.environment-summary>div{min-width:0;padding:4px 12px;border-inline-start:1px solid var(--ui-border-soft)}
+.environment-summary>div:first-child{border-inline-start:0}
 .environment-stale{margin:0 0 10px;color:var(--ui-danger);font-size:12px;line-height:1.6}
-.environment-summary>div{background:var(--el-bg-color);border:1px solid var(--el-border-color);border-radius:8px}
-.environment-summary dt{font-size:12px;color:var(--el-text-color-secondary)}
+.environment-summary dt{font-size:12px;color:var(--ui-text-secondary);overflow-wrap:anywhere}
 .environment-summary dd{margin:2px 0 0;font-size:20px;font-weight:650;line-height:1.2;font-variant-numeric:tabular-nums}
 .environment-summary dd.warn{color:var(--el-color-warning)}
 .environment-filters{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:0 0 4px;font-size:12px;color:var(--el-text-color-secondary)}

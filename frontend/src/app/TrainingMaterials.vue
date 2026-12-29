@@ -802,11 +802,11 @@ void load();
 .picker-summary{display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px;font-size:13px}
 .picker-summary>span{color:var(--ui-text-secondary)}
 .effective-filter-line{margin:0 0 6px;font-size:13px;color:var(--ui-text-secondary);line-height:1.6}
-.picker-count-facts{display:flex;flex-wrap:wrap;gap:4px 12px;margin:6px 0;font-size:12px;color:var(--ui-text-secondary)}
+.picker-count-facts{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 16px;margin:6px 0;font-size:12px;color:var(--ui-text-secondary);font-variant-numeric:tabular-nums}
 .picker-count-facts span{white-space:nowrap}
-.read-only-rows{margin:6px 0;padding:6px 8px;border:1px solid var(--el-color-warning-light-5);border-radius:var(--ui-radius-control);background:var(--el-color-warning-light-9);font-size:13px;color:var(--el-color-warning-dark-2)}
-.stale-selection-confirm{margin:8px 0;padding:8px 10px;border:1px solid var(--el-color-warning-light-5);border-radius:var(--ui-radius-control);background:var(--el-color-warning-light-9);color:var(--el-color-warning-dark-2);font-size:13px}
-.stale-selection-confirm p{margin:0 0 6px;line-height:1.6}
+.read-only-rows{margin:6px 0;padding:8px 10px;border:1px solid var(--el-color-warning-light-5);border-radius:var(--ui-radius-control);background:var(--el-color-warning-light-9);font-size:13px;line-height:1.55;overflow-wrap:anywhere;color:var(--el-color-warning-dark-2)}
+.stale-selection-confirm{margin:8px 0;padding:8px 10px;border:1px solid var(--el-color-warning-light-5);border-radius:var(--ui-radius-control);background:var(--el-color-warning-light-9);color:var(--el-color-warning-dark-2);font-size:13px;line-height:1.55;overflow-wrap:anywhere}
+.stale-selection-confirm p{margin:0 0 6px;line-height:1.6;overflow-wrap:anywhere}
 .picker-more,.picker-range-details{color:var(--ui-text-secondary);font-size:13px}
 .picker-more summary,.picker-range-details summary{cursor:pointer;white-space:nowrap}
 .picker-pagination{margin-right:auto;display:flex;gap:8px;align-items:center;font-size:13px;white-space:nowrap}
@@ -822,11 +822,12 @@ form>.el-select,form>.negative-category-select{width:150px;max-width:100%}
 .training-materials :deep(.el-button + .el-button) { margin-left:0; }
 .training-materials :deep(.el-table th.el-table__cell) { background:var(--el-fill-color-light); }
 .training-materials :deep(.el-table .cell) { line-height:1.5; overflow-wrap:anywhere; }
-.frozen-range { display:flex; gap:var(--ui-space-2) var(--ui-space-4); align-items:center; flex-wrap:wrap; padding:var(--ui-space-3); border:1px solid var(--workspace-line); border-radius:var(--ui-radius-control); background:var(--workspace-page); }
+.frozen-range { display:flex; gap:var(--ui-space-2) var(--ui-space-4); align-items:baseline; flex-wrap:wrap; padding:var(--ui-space-3); border:1px solid var(--ui-border-soft); border-radius:var(--ui-radius-control); background:var(--ui-field-bg); font-variant-numeric:tabular-nums; }
 .frozen-sources { display:flex; gap:var(--ui-space-2) var(--ui-space-4); align-items:center; flex-wrap:wrap; margin-top:var(--ui-space-2); padding:var(--ui-space-3); border:1px dashed var(--workspace-line); border-radius:var(--ui-radius-control); background:var(--el-fill-color-lighter); font-size:13px; }
 .training-materials footer{position:sticky;bottom:-16px;z-index:2;justify-content:flex-end;padding:10px 0 0;margin-top:10px;border-top:1px solid var(--ui-border);background:var(--ui-surface)}
 .training-pool-gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,175px),1fr));gap:10px;max-height:min(52vh,480px);overflow:auto;padding:3px;--media-frame:16 / 9}
-.training-pool-gallery article{min-width:0;padding:8px;border:1px solid var(--ui-border);border-radius:var(--ui-radius-control);background:var(--ui-surface)}
+.training-pool-gallery article{min-width:0;padding:8px;border:1px solid var(--ui-border-soft);border-radius:var(--ui-radius-control);background:var(--ui-surface);transition:border-color var(--ui-motion-fast) var(--ui-ease),box-shadow var(--ui-motion-fast) var(--ui-ease)}
+.training-pool-gallery article:not(.chosen):hover{border-color:var(--ui-control-hover-border)}
 .training-pool-gallery article.chosen { border-color:var(--ui-primary); background:var(--workspace-surface); box-shadow:0 0 0 1px var(--ui-primary); }
 .training-pool-gallery :deep(.el-checkbox) { max-width:100%; height:auto; min-height:32px; white-space:normal; }
 .training-pool-gallery :deep(.el-checkbox__label) { min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }

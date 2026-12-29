@@ -1054,7 +1054,7 @@ async function deleteTask(){
   </template>
 </el-table-column><el-table-column label="状态" :min-width="narrowTable?90:100"><template #default="{row}"><TaskStatusTag :status="row.status"/></template></el-table-column><el-table-column v-if="!narrowTable" prop="task_id" label="任务 ID" min-width="146" show-overflow-tooltip/><el-table-column v-if="!compactTable" label="类型" min-width="88"><template #default="{row}">{{ kinds[row.kind]||row.kind }}</template></el-table-column><el-table-column v-if="!compactTable" label="优先级" width="80"><template #default="{row}">{{row.queue_priority??'—'}}</template></el-table-column><el-table-column label="进度 / 阶段" :min-width="narrowTable?(tightTable?126:140):160"><template #default="{row}">
   <div class="task-progress-cell" :class="{'is-complete':row.status==='SUCCEEDED'}">
-   <div class="task-progress-line"><strong class="task-progress-pct">{{detailProgress(row)===null?'未提供':progressText(row)}}</strong> · <span class="task-progress-phase">{{rowPhase(row)||'—'}}</span></div>
+   <div class="task-progress-line"><span class="task-progress-phase">{{rowPhase(row)||'—'}}</span><strong class="task-progress-pct">{{detailProgress(row)===null?'未提供':progressText(row)}}</strong></div>
    <el-progress v-if="detailProgress(row)!==null" :percentage="detailProgress(row)!" :stroke-width="4" :show-text="false" aria-label="任务进度"/>
    <small v-if="row.error" class="task-error" :title="row.error">{{taskTableIssue(row)}}</small>
   </div>
@@ -1200,24 +1200,29 @@ async function deleteTask(){
 <style scoped>
 .task-list-name,.task-version{display:block;overflow:hidden;text-overflow:ellipsis}
 .task-list-name{color:var(--ui-text);font-size:var(--ui-font-body);font-weight:var(--ui-weight-card);line-height:1.4;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;white-space:normal;overflow-wrap:anywhere}
-.task-progress-cell{display:grid;gap:3px;min-width:0}
-.task-progress-line{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-variant-numeric:tabular-nums}
-.task-progress-pct{font-weight:600;color:var(--ui-text)}
+.task-progress-cell{display:grid;gap:4px;min-width:0}
+.task-progress-line{display:flex;align-items:baseline;justify-content:space-between;gap:8px;min-width:0;white-space:nowrap;font-variant-numeric:tabular-nums}
+.task-progress-pct{flex:none;font-weight:600;color:var(--ui-text)}
 .task-progress-cell.is-complete{--el-color-primary:var(--ui-text-secondary)}
 .task-progress-cell.is-complete .task-progress-pct{font-weight:400;color:var(--ui-text-secondary)}
-.task-progress-phase{color:var(--ui-text-secondary)}
+.task-progress-phase{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ui-text-secondary)}
 .task-progress-cell :deep(.el-progress){min-width:64px}
 .task-time{font-variant-numeric:tabular-nums;white-space:nowrap}
 
-.training-status-groups{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}
-.training-status-groups button{cursor:pointer;border:1px solid transparent;border-radius:8px;padding:7px 11px;background:transparent;color:var(--workspace-muted)}
-.training-status-groups button:hover{background:var(--el-fill-color-light)}
-.training-status-groups button[aria-pressed="true"]{border-color:var(--el-color-primary-light-8);background:var(--el-color-primary-light-9);color:var(--el-color-primary);font-weight:600}
-.training-status-groups span{margin-inline-start:4px;font-variant-numeric:tabular-nums}
+.training-status-groups{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px;margin:10px 0}
+.training-status-groups button{display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0;min-height:36px;cursor:pointer;border:1px solid var(--ui-border-soft);border-radius:var(--ui-radius-control);padding:0 12px;background:var(--ui-surface);color:var(--ui-text);font:inherit;font-size:var(--ui-font-secondary);text-align:start}
+.training-status-groups button:hover{background:var(--ui-action-neutral-hover)}
+.training-status-groups button[aria-pressed="true"]{border-color:var(--ui-primary);background:var(--ui-primary-soft);color:var(--ui-primary-strong);font-weight:600}
+.training-status-groups button:focus-visible{outline:2px solid var(--ui-focus);outline-offset:2px}
+.training-status-groups span{margin-inline-start:auto;color:var(--ui-text-secondary);font-variant-numeric:tabular-nums}
+.training-status-groups button[aria-pressed="true"] span{color:var(--ui-primary-strong)}
+@media(max-width:700px){.training-status-groups{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:420px){.training-status-groups{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .task-filters{flex-wrap:wrap}
 .training-scroll-hint{margin:4px 0;color:var(--workspace-muted);font-size:12px}
 
 .task-identity{overflow-wrap:anywhere}
+.task-identity code{overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
 .task-observed-metric{margin:0;padding:0 16px 12px;color:var(--workspace-muted)}
 .task-observed-metric strong{color:var(--workspace-text)}
 
@@ -1235,7 +1240,7 @@ async function deleteTask(){
 .detail-toolbar .detail-actions{padding:0;border-top:0}
 .detail-section-heading{justify-content:space-between}
 .task-brief{border:1px solid var(--workspace-line);border-radius:12px;background:var(--workspace-surface);box-shadow:var(--ui-shadow-panel);overflow:hidden}
-.task-brief-header{display:flex;align-items:flex-start;justify-content:space-between;gap:var(--ui-space-3);padding:var(--ui-space-4);background:var(--workspace-page)}
+.task-brief-header{display:flex;align-items:flex-start;justify-content:space-between;gap:var(--ui-space-3);padding:var(--ui-space-4);background:var(--ui-field-bg)}
 .task-brief-header h2{margin:2px 0 0;font-size:19px;letter-spacing:-.02em;overflow-wrap:anywhere}
 .task-brief-header p,.task-brief-kind{margin:4px 0 0;color:var(--workspace-muted);font-size:12px}
 .task-state-context,.task-problem,.task-notice{margin:var(--ui-space-3) var(--ui-space-4);overflow-wrap:anywhere}

@@ -226,8 +226,8 @@ onMounted(()=>{void load()});
 .preset-dirty{font-size:12px;color:var(--ui-warning,#b45309)}
 .preset-saved{font-size:12px;color:var(--ui-success,#16a34a);overflow-wrap:anywhere}
 .preset-tabs{background:var(--workspace-surface,#fff);border:1px solid var(--workspace-line,#e4e4e7);border-radius:10px;padding:8px 16px 16px}
-.preset-stage-switch{display:flex;gap:8px;margin:4px 0 12px;flex-wrap:wrap}
-.preset-stage-switch button{display:grid;gap:3px;text-align:start;min-width:190px;min-height:54px;padding:9px 12px;border:1px solid var(--ui-border);border-radius:8px;background:var(--ui-surface);color:var(--ui-text-secondary);font:inherit;cursor:pointer}
+.preset-stage-switch{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:4px 0 12px}
+.preset-stage-switch button{display:grid;gap:3px;text-align:start;min-width:0;min-height:54px;padding:9px 12px;border:1px solid var(--ui-border);border-radius:var(--ui-radius-control);background:var(--ui-surface);color:var(--ui-text-secondary);font:inherit;cursor:pointer}
 .preset-stage-switch button:hover{background:var(--ui-action-neutral-hover)}
 .preset-stage-switch button.active{border-color:var(--ui-shell-selected-border);background:var(--ui-primary-soft);color:var(--ui-primary-strong);box-shadow:0 0 0 1px var(--ui-shell-selected-border)}
 .preset-stage-switch strong{font-size:13px;font-weight:600}
@@ -244,8 +244,10 @@ onMounted(()=>{void load()});
 .preset-card-head small{color:var(--workspace-muted,#52525b)}
 .preset-group{margin-top:14px;padding-left:12px;border-left:2px solid var(--ui-border,#dee4ed)}
 .preset-group>h3{margin:0 0 10px;font-size:14px;color:var(--workspace-text,#18181b);font-weight:700;letter-spacing:.01em}
-.preset-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px 16px;align-items:start}
+.preset-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px 16px;align-items:start}
 .preset-control-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 14px}
+@media(min-width:1280px){.preset-grid{grid-template-columns:repeat(3,minmax(0,1fr))}.preset-control-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:760px){.preset-stage-switch{grid-template-columns:minmax(0,1fr)}.preset-control-grid{grid-template-columns:minmax(0,1fr)}}
 .preset-field{display:grid;gap:5px;font-size:13px;min-width:0;align-content:start}
 .preset-field>span{color:var(--workspace-text,#18181b);font-weight:600}
 .preset-field :deep(.el-input-number){width:168px;max-width:100%;min-width:0}
