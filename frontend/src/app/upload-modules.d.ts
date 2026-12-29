@@ -270,6 +270,7 @@ declare module '*static/modules/upload-confirmation.js' {
     destroy(): void;
   }
   export function installUploadConfirmationRuntime(options: {
+    title?: string;
     getState: () => Record<string, unknown>;
     api: (url: string, options?: RequestInit) => Promise<unknown>;
     getContainer: () => HTMLElement | null;

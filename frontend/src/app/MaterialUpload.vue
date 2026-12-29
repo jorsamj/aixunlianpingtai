@@ -80,6 +80,7 @@ function aiBatchTarget(){
 }
 const aiBatchHref=computed(()=>router.resolve(aiBatchTarget()).href);
 const pct=computed(()=>summary.total?Math.round(summary.confirmed/summary.total*100):0);
+const hasUploadResult=computed(()=>summary.total>0&&summary.confirmed===summary.total&&!uploading.value&&!uploadBlocked.value);
 
 
 function loadSession(){
@@ -114,10 +115,9 @@ function observe(event:ImageUppyEvent){
   if(typeof event.loadedBytes==='number')summary.loaded=event.loadedBytes;
   if(typeof event.totalBytes==='number')summary.totalBytes=event.totalBytes;
   if(typeof event.ratio==='number')summary.ratio=event.ratio;
-  if(event.type==='chunk-start')stage.value=`正在上传第 ${event.chunkNumber}/${event.chunkCount} 批（${event.chunkSize} 张）`;
-  else if(event.type==='transfer')stage.value=`第 ${event.chunkNumber}/${event.chunkCount} 批网络传输 ${Math.round((event.ratio||0)*100)}% · 服务器已确认 ${summary.confirmed}/${summary.total}`;
-  else if(event.type==='chunk-committed')stage.value=`第 ${event.chunkNumber}/${event.chunkCount} 批服务器已确认 · 已确认 ${summary.confirmed}/${summary.total}`;
-  else if(event.type==='complete')stage.value='上传交付完成；正式入库结果以下方回执为准。';
+  if(event.type==='chunk-start')stage.value='正在上传图片';
+  else if(event.type==='transfer')stage.value=(event.ratio||0)>=1?'正在确认上传结果':'正在上传图片';
+  else if(event.type==='chunk-committed'||event.type==='complete')stage.value='正在确认上传结果';
 }
 
 async function withUploadLock<T>(work:()=>Promise<T>):Promise<T>{
@@ -370,11 +370,6 @@ async function fresh(){
   confirmation?.destroy();confirmation=installConfirmation();
   void mountUppy();
 }
-function continueConfirmation(){
-  if(!session.value?.batchIds.length)return;
-  const id=String(session.value.requestIds[0]||session.value.batchIds[0]||'');
-  if(confirmation)void confirmation.restoreForProject(projectId,{autoOpen:true,sessionId:id});
-}
 function previewImage(image:unknown){
   const row=image as {id?:string;filename?:string;content_url?:string;thumbnail_url?:string};
   const id=String(row?.id||'');
@@ -473,6 +468,7 @@ function scopedStorage():Storage{
 function installConfirmation(){
   if(!confirmationHost.value)return null;
   return installUploadConfirmationRuntime({
+    title:'确认素材用途',
     getState:()=>({project:{id:projectId,labels:labels.value},labels:labels.value,
       page:'数据集',actorKey:actorKey.value}),
     api:(url,options)=>request(url,options),
@@ -528,12 +524,20 @@ onBeforeRouteLeave(()=>!uploading.value||(notice.value='上传正在进行中，
   <div v-if="!embedded" class="upload-head"><p>保存位置：<strong>{{storageSourceName}}</strong></p></div>
  <el-alert v-if="error" :title="error" type="error" :closable="false"/>
  <el-alert v-if="notice" :title="notice" type="info" :closable="false"/>
- <section class="upload-shell"><p v-if="!uploadBlocked&&!uppyReady&&!fallback" class="upload-loading" role="status">正在加载图片上传界面…</p><div v-if="!uploadBlocked" ref="host" class="uppy-host" :data-uppy-ready="uppyReady?'true':'false'" :aria-busy="!uppyReady" aria-label="Uppy 图片上传"></div><div v-else class="blocked"><b>原上传请求尚未核验</b><p>新上传已暂停。核验原请求后可继续处理已入库素材。</p><el-button v-if="recoverable" :loading="busy" @click="recoverSession">核验原上传请求</el-button></div>
-  <div v-if="fallback&&!uploadBlocked" class="fallback"><label>选择图片<input type="file" accept="image/*" multiple :disabled="busy" @change="fallbackUpload"></label><small>降级入口仍使用原 request_id 上传合同。</small></div>
-  <div v-if="summary.total>0||uploading" class="upload-progress" aria-live="polite"><div class="progress-line"><span>{{ stage }}</span><b>{{ pct }}%</b></div><el-progress :percentage="pct" :stroke-width="8" :show-text="false"/><p>服务器已确认 {{ summary.confirmed }} / {{ summary.total }} 张 · 成功 {{ summary.uploaded }} · 失败 {{ summary.failed }}<template v-if="summary.chunks"> · 第 {{ summary.chunk }}/{{ summary.chunks }} 批</template></p><p v-if="summary.totalBytes">当前批网络传输 {{ Math.round(summary.ratio*100) }}% · {{ Math.round(summary.loaded/1024) }} / {{ Math.round(summary.totalBytes/1024) }} KB</p></div>
+ <section class="upload-shell" :class="{'is-uploading':uploading}">
+  <p v-if="!hasUploadResult&&!uploadBlocked&&!uppyReady&&!fallback" class="upload-loading" role="status">正在加载图片上传界面…</p>
+  <div v-if="!uploadBlocked" v-show="!hasUploadResult||retryNames" ref="host" class="uppy-host" :data-uppy-ready="uppyReady?'true':'false'" :aria-busy="!uppyReady" aria-label="Uppy 图片上传"></div>
+  <div v-else class="blocked"><b>原上传请求尚未核验</b><p>新上传已暂停。核验原请求后可继续处理已入库素材。</p><el-button v-if="recoverable" :loading="busy" @click="recoverSession">核验原上传请求</el-button></div>
+  <div v-if="fallback&&!uploadBlocked&&(!hasUploadResult||retryNames)" class="fallback"><label>选择图片<input type="file" accept="image/*" multiple :disabled="busy" @change="fallbackUpload"></label><small>降级入口仍使用原 request_id 上传合同。</small></div>
+  <div v-if="uploading" class="upload-progress">
+    <div class="progress-line"><span role="status">{{ stage }}</span><span>服务器已确认 {{ summary.confirmed }} / {{ summary.total }} 张</span></div>
+    <el-progress :percentage="pct" :stroke-width="8" :show-text="false" aria-label="服务端确认进度"/>
+    <details v-if="summary.chunk&&summary.totalBytes"><summary>传输详情</summary><p>第 {{ summary.chunk }} / {{ summary.chunks }} 批 · {{ Math.round(summary.loaded/1024) }} / {{ Math.round(summary.totalBytes/1024) }} KB</p></details>
+  </div>
+  <p v-if="hasUploadResult" class="upload-result" role="status">服务器已确认 {{ summary.confirmed }} / {{ summary.total }} 张 · 成功 {{ summary.uploaded }} · 失败 {{ summary.failed }}</p>
  </section>
  <section v-if="failedFiles.length" class="failed"><h3>失败文件（{{ failedFiles.length }}）</h3><ul><li v-for="row in failedFiles" :key="row.name+row.reason"><b>{{ row.name }}</b>：{{ row.reason }}</li></ul><small>仅展示前 50 条；重试只能基于服务器已确认的失败范围。</small><el-button size="small" @click="retryFailed">重试失败文件</el-button></section>
-  <section v-if="uploadedIds.length||batchIds.length" class="after-upload"><el-button v-if="uploadedIds.length" type="primary" @click="viewUploaded">查看已上传素材（{{ uploadedIds.length }} 张）</el-button><el-button v-if="batchIds.length" @click="continueConfirmation">继续处理上传确认</el-button><el-button v-if="batchIds.length" @click="openBatchFilter">按批次筛选</el-button><el-button v-if="batchIds.length" tag="a" :href="aiBatchHref">本批次 AI 预标注</el-button><el-button v-if="!uploading&&!uploadBlocked&&batchIds.length" :disabled="busy" @click="fresh">再选一批</el-button></section>
+  <section v-if="!uploading&&(uploadedIds.length||batchIds.length||hasUploadResult)" class="after-upload"><el-button v-if="uploadedIds.length" @click="viewUploaded">查看已上传素材（{{ uploadedIds.length }} 张）</el-button><el-button v-if="batchIds.length" @click="openBatchFilter">按批次筛选</el-button><el-button v-if="batchIds.length" tag="a" :href="aiBatchHref">本批次 AI 预标注</el-button><el-button v-if="!uploadBlocked&&(batchIds.length||hasUploadResult)" :disabled="busy" @click="fresh">再选一批</el-button></section>
  <section ref="confirmationHost" class="confirmation-host" aria-label="上传后处理"></section>
  <el-dialog :model-value="!!preview" :title="preview?.name||'素材预览'" width="min(960px,94vw)" @close="preview=null"><img v-if="preview" :src="preview.url" :alt="preview.name" class="preview-image"></el-dialog>
 </section></template>
@@ -550,6 +554,10 @@ onBeforeRouteLeave(()=>!uploading.value||(notice.value='上传正在进行中，
 /* Compact surfaces retain the existing upload and recovery hosts. */
 .upload-head h2{font-size:20px;line-height:1.3}.upload-head p{font-size:13px;line-height:1.6}.back:focus-visible{outline:2px solid var(--el-color-primary,var(--ui-primary));outline-offset:3px;border-radius:2px}.upload-shell{border-color:var(--el-border-color-light,var(--ui-border));border-radius:8px;padding:16px;background:var(--el-bg-color,var(--ui-surface))}.upload-progress{padding:12px 14px;border:1px solid var(--el-border-color-light,var(--ui-border));border-radius:8px;background:var(--el-fill-color-light,var(--ui-surface-muted))}.progress-line{align-items:baseline;line-height:1.5}.fallback,.failed,.blocked{overflow-wrap:anywhere}.after-upload{gap:8px}.after-upload :deep(.el-button + .el-button){margin-left:0}
 .material-upload-embedded .upload-shell{margin:0 0 12px}.material-upload-embedded .uppy-host{min-height:196px}.material-upload-embedded :deep(.uppy-Dashboard-inner){min-height:196px}.material-upload-embedded .after-upload{margin:12px 0 0}
+.is-uploading :deep(.uppy-StatusBar){display:none}
+.upload-progress,.upload-result{font-variant-numeric:tabular-nums}
+.upload-progress details{margin-top:8px;color:var(--ui-text-secondary);font-size:13px}
+.upload-result{margin:0;color:var(--ui-text);line-height:1.6}
 :deep(.uppy-Dashboard-browse){display:inline-flex;align-items:center;min-block-size:30px;padding-inline:10px;border:1px solid var(--ui-border);border-radius:var(--ui-radius-control);background:var(--ui-surface);color:var(--ui-primary-strong);font:inherit;font-weight:650;text-decoration:none;cursor:pointer}
 :deep(.uppy-Dashboard-browse:hover){border-color:var(--ui-primary);background:var(--ui-action-neutral-hover)}
 :deep(.uppy-Dashboard-browse:focus-visible){outline:2px solid var(--ui-focus);outline-offset:2px}
