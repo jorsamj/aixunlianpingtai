@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2026-12-29 · ZIP 最终任务终态同步 P0 修复
+
+- **实现提交** `2e886ebf407ddc1f0b530f868a37c9f832a53c7a`（`feature/external-algorithm-publishing`，VERSION `42.24.615` 未改；受保护四文档哈希未变）。根因：v19 多分片 ZIP 的 Worker `MATERIAL_IMPORT` 任务只执行 MERGE/VERIFY/SCAN，在 `AWAITING_CONFIRMATION` 停止；确认后的正式导入/取消由原 v19 job daemon 线程写业务终态，未同步 tasks.sqlite3 行，导致成功 `done` 或取消清理完成后的任务永久停在 `AWAITING_CONFIRMATION` 并触发 `ACTIVE_TASKS_BLOCK_UPGRADE`。
+- **实现**：新增 `platform_core/v19_finalize_task_sync.py` 证据校验与同步层；`TaskRepository` 新增精确身份/无租约保护的 `sync_v19_material_import_outcome`、仅失败重试可用的 `rearm_v19_material_import_failed_task`、索引分页 `list_v19_finalize_awaiting_tasks`（schema 保持 8，增量索引 `idx_task_v19_finalize_awaiting(kind,status,updated_at,task_id)` 并在快速 init 检查存在）。确认成功/失败/取消、取消清理重试、隐藏历史、Content handler `running` 不再提前发布 `SUCCEEDED` 均接入；`task_worker.py` 既有 maintenance 每轮有界同步一页；`tools/reconcile_v19_finalize_tasks.py` 提供只读预览、显式 `--apply`、先备份 `tasks.sqlite3`、严格证据重检和审计 JSON。`require_idle_tasks` 未改，真实等待任务仍阻断。
+- **本地定向验证（LOCALLY_VERIFIED）**：`36 passed`（v19 多分片背景/控制、新生命周期端到端、新同步单测、分类/报告语义）；`tests/unit/test_repository.py -k "schema or migrate or migration or claim_pipeline or historical"` **25 passed**；`tests/unit/test_production_upgrade.py` **34 passed, 1 skipped**；v19 任务记录/报告/样本相关 **31 passed, 1 skipped**；前端任务中心 Node **22 passed**。真实 Worker serve maintenance 恢复、工具备份预览/应用、genuine waiting/active lease/冲突证据/identity/终态保护均有隔离用例。CI 待推送后按准确 SHA 查询一次；A800/真实硬件和生产部署仍未验证（`A800_REAL_VALIDATION_PENDING`），未操作生产库/服务。
+- **部署前对账命令**（仅在获授权且确认服务空闲后执行；先只读）：`python tools/reconcile_v19_finalize_tasks.py --data-dir <DATA_DIR>`；确认 `would_update` 仅含可信成功/取消任务后，由授权人员追加 `--apply --backup-dir <DATA_DIR 外的新目录>`，审计写入备份目录 `reconciliation-audit.json`。
+
 ## 需求 12～27 · 实施与验收接续
 
 - 本次接续实现 `440e24186` 扩大正式弹窗居中覆盖。存储重扫在 1440×900 下验证视口居中，标签回执和训练高级标签通过原业务测试。回归提交 `06b2bcc70` 验证真实 ZIP 混选及任务中心三个视口。合法文件 `样本 A.ZIP` 以通用 MIME 发送，只有该文件创建会话，服务端用 `样本_A.ZIP` 记录并进入待确认，空 ZIP 本地失败，文本文件未入队。任务中心实测图片回执、ZIP 后台结果和项目隔离，1440×900、1366×768、1280×720 均无横向页面溢出。新证据同目录的 `continuation-browser.log`、`task-center-viewports.log` 和对应 Playwright 输出。第 25 项的正式 ZIP 导入任务区依然按原实现保留。
