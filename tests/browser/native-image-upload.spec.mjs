@@ -92,6 +92,10 @@ image.save(sys.stdout.buffer, "JPEG")
     await chooseAndUpload(page, files(5).map(file=>({...file,buffer:sample})));
     await expect(page.getByText(/服务器已确认 5 \/ 5 张/)).toBeVisible({timeout: 90000});
     await expect(page.locator('.upload-confirmation')).toContainText('等待处理', {timeout: 30000});
+    await expect(page.locator('.upload-confirmation .uc-summary')).toContainText(/等待处理\s*5\s*张/);
+    await expect(page.locator('.upload-confirmation .uc-card img').first()).toHaveJSProperty('complete', true);
+    expect(await page.locator('.upload-confirmation .uc-card img').first().evaluate(image => image.naturalWidth)).toBeGreaterThan(0);
+    await page.screenshot({path:info.outputPath('confirmed-upload-receipt.png'),animations:'disabled'});
     await expect(page.locator('.uppy-Dashboard')).toBeHidden();
     await expect(page.locator('.upload-progress')).toHaveCount(0);
     await expect(page.getByText(/原上传请求尚未核验/)).toHaveCount(0);
