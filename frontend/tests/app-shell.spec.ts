@@ -427,7 +427,7 @@ test('algorithm trainable toggle ignores a late trainable response after a newer
 
 test('independent cards use canonical API for CRUD, versions and refresh without loading legacy code',async({page})=>{
  await assets(page);const calls:string[]=[],errors:string[]=[];page.on('pageerror',e=>errors.push(e.message));page.on('request',r=>calls.push(new URL(r.url()).pathname));
- const records=Array.from({length:21},(_,i)=>({id:`a${i}`,name:`算法 ${i}`,remark:'',industry:'工业',algorithm_type:'yolo_ultralytics',source_type:'local',editable:true,current_version_id:i===0?'v1':'',version_count:i===0?2:0,trainable:true,training_status:i===0?'SUCCEEDED':undefined,map50_percent:i===0?75:undefined,successful_training_count:i===0?2:0,
+ const records=Array.from({length:21},(_,i)=>({id:`a${i}`,name:`算法 ${i}`,remark:'',industry:'工业',algorithm_type:'yolo_ultralytics',source_type:'local',editable:true,current_version_id:i===0?'v1':'',version_count:i===0?2:i===2?undefined:0,trainable:true,training_status:i===0?'SUCCEEDED':undefined,map50_percent:i===0?75:undefined,successful_training_count:i===0?2:0,
   latest_created_version:i===0?{id:'v2',version_name:'待确认 V2'}:undefined}));
  let writes=0,holdBasic=false,basicHeld=false,releaseBasic=()=>{};
  await page.route('**/api/**',async route=>{
@@ -446,12 +446,15 @@ test('independent cards use canonical API for CRUD, versions and refresh without
  });
  await page.goto('/app/#/projects/p/algorithms');await expect(page.locator('.algorithm-card')).toHaveCount(10);await page.locator('.pagination .btn-next').click();await page.locator('.pagination .btn-next').click();await expect(page.locator('.algorithm-card')).toHaveCount(1);await page.locator('.pagination .btn-prev').click();await page.locator('.pagination .btn-prev').click();await expect(page.locator('.algorithm-card')).toHaveCount(10);
  await page.screenshot({path:'../test-results/vue-catalog/native-algorithm-library.png',animations:'disabled'});
+ const card=(name:string)=>page.locator('.algorithm-card').filter({has:page.getByRole('link',{name,exact:true})});
  await expect(page.locator('.algorithm-card').first()).toContainText('75.0%');
- await expect(page.locator('.algorithm-card').nth(1).getByText('模型版本 0 个',{exact:true})).toBeVisible();
+ await expect(card('算法 0').getByText('2 个版本',{exact:true})).toBeVisible();
+ await expect(card('算法 1').getByText('0 个版本',{exact:true})).toBeVisible();
+ await expect(card('算法 2').locator('.algorithm-identity-meta')).not.toContainText('个版本');
  await page.getByRole('textbox',{name:/搜索算法/}).scrollIntoViewIfNeeded();
  await uxSample(page,'algorithm-library-states');
  await page.getByRole('link',{name:'算法 0',exact:true}).click();await expect(page.getByRole('region',{name:'算法详情与版本'}).getByText('原版本 V1',{exact:true})).toBeVisible();await expect(page.getByRole('row',{name:/待确认 V2/})).toBeVisible();await uxSample(page,'algorithm-versions');await page.getByRole('row',{name:/原版本 V1/}).getByRole('button',{name:'详情',exact:true}).click();await expect(page.getByRole('heading',{name:'模型版本详情',exact:true})).toBeVisible();await uxSample(page,'algorithm-version-drawer');const detail=page.getByRole('dialog',{name:'模型版本详情',exact:true});
- await expect(detail.getByRole('region',{name:'版本保存指标',exact:true}).getByText('0.75',{exact:true})).toBeVisible();
+ await expect(detail.getByRole('region',{name:'版本保存指标',exact:true}).locator(':scope > .readonly-facts .fact-text')).toHaveText('0.75');
  const weights=detail.getByRole('region',{name:'新畅联权重',exact:true});
  await expect(weights.getByRole('listitem')).toContainText('edge.rknn · 待处理');
  await expect(weights.getByRole('button',{name:'重试待处理权重'})).toBeEnabled();
