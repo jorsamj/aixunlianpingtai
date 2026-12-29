@@ -5,7 +5,7 @@ defineProps<{deletion:ReturnType<typeof useMaterialDelete>}>();
 </script>
 
 <template>
- <el-dialog :model-value="deletion.state.dialog" title="删除素材" width="min(540px,92vw)" :close-on-click-modal="!deletion.state.busy" :show-close="!deletion.state.busy" @close="deletion.close()">
+ <el-dialog align-center :model-value="deletion.state.dialog" title="删除素材" width="min(540px,92vw)" :close-on-click-modal="!deletion.state.busy" :show-close="!deletion.state.busy" @close="deletion.close()">
   <template v-if="deletion.state.estimate?.deletion_preview">
    <p v-if="deletion.state.mode==='project'">本次将清空项目素材库：删除素材索引及对应正式 GT；原图字节保留，本次释放空间 0。</p>
    <p v-else>本次删除 {{ deletion.state.estimate.count }} 张素材，将退休素材索引及正式 GT；原图字节保留，本次释放空间 0。</p>

@@ -811,14 +811,14 @@ function downloadUrl(output:ConversionJobOutput){
    </section>
  </template>
  <el-empty v-else-if="!reads.busy.job" description="没有读取到转换任务记录"/>
- <el-dialog v-model="stopDialog" title="停止转换" width="min(520px, 92vw)">
+ <el-dialog align-center v-model="stopDialog" title="停止转换" width="min(520px, 92vw)">
   <p>停止任务 {{ jobId }}，源模型 {{ stopTarget?.source_name||stopTarget?.source_id||'未提供' }}，目标格式 {{ stopTarget?.target_name||stopTarget?.target||'未提供' }}？</p>
   <template #footer>
    <el-button @click="stopDialog=false">返回</el-button>
    <el-button type="danger" :disabled="!canStop" @click="confirmStop">确认停止转换</el-button>
   </template>
  </el-dialog>
- <el-dialog v-model="numericDialog" title="确认数值验证" width="min(520px, 92vw)">
+ <el-dialog align-center v-model="numericDialog" title="确认数值验证" width="min(520px, 92vw)">
   <p>转换任务 {{ jobId }} · {{ job?.source_name||job?.source_id||'源模型未提供' }} · {{ job?.target_name||job?.target||'目标格式未提供' }}</p>
   <p>使用 {{ numericFiles.length }} 张真实图片对照冻结的 PT 源模型与 ONNX 产物，置信度 {{ confidence }}，NMS IoU {{ nmsIou }}。</p>
   <template #footer>
@@ -826,7 +826,7 @@ function downloadUrl(output:ConversionJobOutput){
    <el-button type="primary" :disabled="!canStartNumeric||!validNumericInput" @click="confirmNumeric">确认发起验证</el-button>
   </template>
  </el-dialog>
- <el-dialog v-if="sophonMode" :model-value="true" title="确认 Sophon 转换请求" width="min(600px, 92vw)" :show-close="!sophonBusy" :close-on-click-modal="false" :close-on-press-escape="!sophonBusy" @close="closeSophon">
+ <el-dialog align-center v-if="sophonMode" :model-value="true" title="确认 Sophon 转换请求" width="min(600px, 92vw)" :show-close="!sophonBusy" :close-on-click-modal="false" :close-on-press-escape="!sophonBusy" @close="closeSophon">
     <ReadOnlyFacts :fields="[['操作',sophonLabels[sophonMode]],['原任务',jobId],['源模型',sophonOriginal?.source_name||sophonOriginal?.source_id],['资源',sophonOriginal?.resource?.name||sophonOriginal?.resource_id],...sophonStageFacts]"/>
   <template v-if="sophonMode==='diagnostic'">
    <p id="sophon-image-rules" class="evidence-note">请选 3～6 张内容不同的 JPG、PNG、WebP 或 BMP，单张最多 10 MB。样本应覆盖正检出、无检出和阈值附近预测。诊断结果仅用于候选验证，正式 Test 精度与板端验收各有独立证据。</p>

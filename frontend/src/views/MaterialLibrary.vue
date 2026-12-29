@@ -898,13 +898,13 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
    </div>
   </template>
  </el-dialog>
- <el-dialog v-if="standalone" :model-value="selectionOpen" title="已选素材摘要" width="min(720px,94vw)" :close-on-click-modal="true" @close="selectionOpen=false">
+ <el-dialog align-center v-if="standalone" :model-value="selectionOpen" title="已选素材摘要" width="min(720px,94vw)" :close-on-click-modal="true" @close="selectionOpen=false">
   <p v-if="filteredAll">已选择全部筛选结果，跨页保留；当前已排除 {{ excluded.length }} 张，预计选择 {{ selectedCount }} 张。选择以服务端筛选范围为准。</p>
     <template v-else><p>已选 {{ selected.length }} 张，跨页保留。</p><ul class="selection-list"><li v-for="id in visibleSelection" :key="id"><span>{{ page?.items.find(row=>row.id===id)?.filename||id }}</span><span class="selection-row-actions"><el-button link @click="viewSelected(id)">查看素材</el-button><el-button link @click="choose(id,false)">移除</el-button></span></li></ul><el-empty v-if="!selected.length" description="当前没有明确选择的素材"/><div v-if="selected.length>50" class="preview-actions"><el-button :disabled="selectionPage===1" @click="selectionPage--">上一页已选</el-button><el-button :disabled="selectionPage*50>=selected.length" @click="selectionPage++">下一页已选</el-button></div></template>
   <template #footer><el-button @click="selectionOpen=false">关闭</el-button><el-button :disabled="!hasSelection" @click="clearSelection">清除选择</el-button></template>
  </el-dialog>
  <MaterialDeleteDialog :deletion="deletion"/>
- <el-dialog v-if="standalone" v-model="clearProjectOpen" title="清空项目素材库" width="min(520px,94vw)" :close-on-click-modal="false">
+ <el-dialog align-center v-if="standalone" v-model="clearProjectOpen" title="清空项目素材库" width="min(520px,94vw)" :close-on-click-modal="false">
   <p>此操作会删除当前项目全部素材索引及对应正式 GT，并保留原图字节。将按原服务端授权生成冻结删除计划，提交后以真实任务回执为准。</p>
   <p>请输入当前项目名称 <strong>{{ context.projectName }}</strong> 以确认：</p>
   <input v-model="clearProjectInput" class="native-input" aria-label="项目名称确认" :placeholder="context.projectName"/>

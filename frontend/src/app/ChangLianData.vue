@@ -168,7 +168,7 @@ watch(()=>projectId,()=>{
         </el-table>
       </section>
     </div>
-    <el-dialog v-model="show" title="权重文件详情" width="min(840px, 94vw)" @close="closeDetail">
+    <el-dialog align-center v-model="show" title="权重文件详情" width="min(840px, 94vw)" @close="closeDetail">
       <p v-if="selectionLabel" class="weight-context">列表位置 · {{selectionLabel}} · Weight ID {{selected?.weightId}}</p>
       <div v-if="reads.errors.detail" class="detail-section">
         <el-alert :title="reads.errors.detail" type="error" :closable="false"/>

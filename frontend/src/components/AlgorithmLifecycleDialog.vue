@@ -38,7 +38,7 @@ async function run(){
 </script>
 
 <template>
- <el-dialog :model-value="true" :title="title" width="min(560px,94vw)"
+ <el-dialog align-center :model-value="true" :title="title" width="min(560px,94vw)"
   :close-on-click-modal="false" :close-on-press-escape="!busy" :show-close="!busy" @close="emit('close')">
   <p>算法 {{ target.algorithmName }}（{{ target.algorithmId }}）</p>
   <p>将删除版本 {{ target.action==='rollback'?deletedVersion(target):target.versionName+'（'+target.versionId+'）' }}</p>

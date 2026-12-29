@@ -19,7 +19,7 @@ function onOpenChange(value: boolean) {
 </script>
 
 <template>
- <el-dialog append-to-body :model-value="open" title="确认本次训练" width="min(720px, 94vw)"
+ <el-dialog align-center append-to-body :model-value="open" title="确认本次训练" width="min(720px, 94vw)"
   :close-on-click-modal="false" :close-on-press-escape="!busy" :show-close="!busy"
   @update:model-value="onOpenChange" @closed="emit('closed')">
   <el-alert v-if="error" :title="error" type="error" :closable="false"/>

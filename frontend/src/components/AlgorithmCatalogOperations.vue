@@ -53,7 +53,7 @@ onMounted(()=>void load());
 </script>
 
 <template>
- <el-dialog :model-value="true" :title="mode==='deletion'?'删除算法检查':'版本操作历史'" width="min(860px,94vw)"
+ <el-dialog align-center :model-value="true" :title="mode==='deletion'?'删除算法检查':'版本操作历史'" width="min(860px,94vw)"
   :close-on-click-modal="false" :show-close="!busy" :close-on-press-escape="!busy" @close="emit('close')">
   <div class="catalog-ops">
    <header class="catalog-ops-identity">

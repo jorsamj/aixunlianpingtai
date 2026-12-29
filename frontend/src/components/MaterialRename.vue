@@ -51,7 +51,7 @@ async function verify(){
 </script>
 
 <template>
-  <el-dialog :model-value="true" title="修改素材名称" width="min(480px,94vw)"
+  <el-dialog align-center :model-value="true" title="修改素材名称" width="min(480px,94vw)"
     :close-on-click-modal="false" :show-close="!busy" :close-on-press-escape="!busy" @close="emit('close')">
     <form class="rename-form" @submit.prevent="save">
       <label>素材名称

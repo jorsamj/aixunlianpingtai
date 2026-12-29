@@ -118,7 +118,7 @@ onBeforeUnmount(()=>controller.abort());
   <el-skeleton v-if="!loaded&&!state.error" :rows="6" animated/>
   <el-alert v-else-if="!loaded" :title="String(state.error)" type="error" :closable="false"/>
   <ModelDelivery v-else :context="bridge"/>
-  <el-dialog v-model="confirmation" title="确认版本交付" width="min(500px, calc(100vw - 32px))" append-to-body :close-on-click-modal="false">
+  <el-dialog align-center v-model="confirmation" title="确认版本交付" width="min(500px, calc(100vw - 32px))" append-to-body :close-on-click-modal="false">
     <p>项目 {{ projectId }} · 算法 {{ algorithmId }} · 版本 {{ versionId }}</p>
     <el-alert title="将按当前版本的交付范围同步到新畅联。提交结果待核验时，需先查询交付状态。" type="info" :closable="false" />
     <template #footer>

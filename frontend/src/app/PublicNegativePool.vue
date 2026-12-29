@@ -806,7 +806,7 @@ const reviewName:Record<string,string>={confirmed_empty:'已确认无目标',ann
    </el-select>
   </nav>
   </div>
-  <el-dialog v-model="selectedPanel" title="已选素材" width="min(760px,95vw)" append-to-body>
+  <el-dialog align-center v-model="selectedPanel" title="已选素材" width="min(760px,95vw)" append-to-body>
    <el-table :data="reviewRows" row-key="id" max-height="min(50vh,420px)" empty-text="尚未选择素材">
     <el-table-column label="素材" prop="filename" min-width="220" show-overflow-tooltip/>
     <el-table-column label="操作" width="170">
@@ -821,7 +821,7 @@ const reviewName:Record<string,string>={confirmed_empty:'已确认无目标',ann
   <el-dialog v-model="categoryManaging" title="负样本分类管理" width="min(960px,95vw)" align-center append-to-body>
    <NegativePoolCategories :project-id="projectId" :categories="categories" :revision="categoryRevision" :loading="categoryBusy" :read-error="categoryError" @refresh="()=>void fetchCategories().catch(()=>{})"/>
   </el-dialog>
-  <el-dialog :model-value="!!previewRow" title="素材详情" width="min(920px, calc(100vw - 24px))" append-to-body @close="closePreview">
+  <el-dialog align-center :model-value="!!previewRow" title="素材详情" width="min(920px, calc(100vw - 24px))" append-to-body @close="closePreview">
    <template v-if="previewRow">
     <h2>{{detail?.image.filename||previewRow.filename}}</h2>
     <p v-if="previewRow.negative_pool?.joined_at">入池时间 {{previewRow.negative_pool.joined_at}}</p>
@@ -836,7 +836,7 @@ const reviewName:Record<string,string>={confirmed_empty:'已确认无目标',ann
     </div>
    </template>
   </el-dialog>
-  <el-dialog :model-value="!!confirmation" title="确认公共池操作" width="min(620px, calc(100vw - 24px))" @close="confirmation=null">
+  <el-dialog align-center :model-value="!!confirmation" title="确认公共池操作" width="min(620px, calc(100vw - 24px))" @close="confirmation=null">
    <p>已选 {{selected.length}} 张<span v-if="selected.length>visibleNames.length">，其中 {{selected.length-visibleNames.length}} 张来自其他页</span>。</p>
    <p v-if="visibleNames.length">{{visibleNames.join('、')}}</p>
    <p v-if="confirmation==='set'">当前选择的分类将替换这些素材的原分类。</p>
@@ -861,7 +861,7 @@ const reviewName:Record<string,string>={confirmed_empty:'已确认无目标',ann
     <el-button :type="confirmation==='remove'||(preflight?.items.length&&confirmation==='add')?'danger':'primary'" :disabled="!canConfirm" @click="execute">确认</el-button>
    </template>
   </el-dialog>
-  <el-dialog :model-value="filteredRemovalOpen" :title="filteredTitle" width="min(600px, calc(100vw - 24px))"
+  <el-dialog align-center :model-value="filteredRemovalOpen" :title="filteredTitle" width="min(600px, calc(100vw - 24px))"
    :close-on-click-modal="!busy" :close-on-press-escape="!busy" :show-close="!busy" @close="closeFilteredDialog">
    <p v-if="filteredAction==='delete'">先生成正式删除预检，再核对素材索引、标注和训练引用后确认。</p>
    <p v-else-if="filteredAction==='restore'">恢复会清空当前标注和已确认无目标状态，素材、池成员和历史标注保留。</p>
@@ -889,7 +889,7 @@ const reviewName:Record<string,string>={confirmed_empty:'已确认无目标',ann
    </template>
   </el-dialog>
   <MaterialDeleteDialog :deletion="poolDeletion"/>
-  <el-dialog v-model="restoreOpen" title="批量恢复待标注" width="min(680px, calc(100vw - 24px))">
+  <el-dialog align-center v-model="restoreOpen" title="批量恢复待标注" width="min(680px, calc(100vw - 24px))">
    <p v-if="busy" role="status">正在核对正式标注版本…</p>
    <el-alert v-else-if="error" :title="error" type="error" :closable="false"/>
    <template v-else-if="restorePlan">
