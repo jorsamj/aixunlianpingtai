@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-29 · P0-SOPHON-NUMERIC 低值概率 TOP 验证修复
+
+- **实现提交** `71738104dba9a845b4fd35f8c43ee21fc3e81514`（`feature/external-algorithm-publishing`，VERSION `42.24.615` 未改；仅本专项，未改 SDK/官方容差/训练或其他芯片规则；受保护四文档哈希未变）。生产任务 `511e27eaa3434b21c55d3d75` 的 TOP 官方比较 306 张量中仅 `/model.23/Sigmoid_output_0_Sigmoid` 失败（cosine `0.9994929`、euclidean `0.968199`、SQNR `29.8968`），最终输出 `output0_Concat` 通过；失败根因是 `compare_detector_outputs()` 旧 `NEAR_ZERO = 2**-16`（FP16 最小正规值四分之一）过窄，而生产两侧 Sigmoid/类别概率最大值约 `1.958e-5 / 1.958e-5`，仍处于 FP16 次正规区间（`< 2**-14 = 6.1035e-5`），导致 `verify_top_samples()` 误判 `near_zero=False` 并抛出合并错误“失败张量未被证实为最终输出中的低值类别概率”。两侧 Sigmoid 与最终输出 `final[:,4:]` 的 shape/dtype/逐元素一致及 ONNX Sigmoid 节点拼接身份均已核对。
+- **修复/数学边界**：以 IEEE-754 binary16 事实建立显式预算：最小次正规步长 `2**-24`，次正规概率范围两侧 max `< 2**-14`；近零区间最大绝对误差 `<= 4 * 2**-24 = 2**-22`（生产 `1.2713e-7`），平均绝对误差 `<= 2 * 2**-24 = 2**-23`（生产 `1.8688e-9`）；`compare_tensors()` 的 `normalized_mae` 分母 `max(mean(|reference|),1e-6)` 仅保留诊断用途，不再作为近零门限。坐标预算独立、全部置信度阈值候选增加/丢失/类别变化及 NMS 检查保留；近零区间仅当范围+最大/平均误差全部通过后置 `near_zero=True`，未通过时抛准确预算错误，不会切换到更宽松普通预算。`verify_top_samples()` 将失败原因拆分为 Sigmoid 身份、缺失张量、shape、dtype、逐元素内容、低值概率范围六类；`detector_contract()` 唯一绑定 Concat 概率输入到唯一单输出 Sigmoid 节点；`deployment_worker` `ConversionError.detail` 带具体原因。官方 `0.99,0.99`、TOP/TPU IR/独立 BModel 仿真/真实诊断图/发布门禁均未削弱或跳过。
+- **本地定向验证（LOCALLY_VERIFIED，SDK_REAL_NOT_VERIFIED / A800_REAL_VALIDATION_PENDING）**：`tests/unit/test_sophon_numeric_low_probability.py` 生产 `[1,8,8400]` 数值特征、范围/预算边界、低→高、高置信漂移、类别变化、候选增失、置信度阈值、NaN/Inf/非法概率、shape/dtype/张量身份、多张量失败、5 组合成样本与真实图片门禁相关回归 **26 passed**；算能六套定向 **210 passed, 4 skipped**（含 `test_sophon_supplemental.py`、`test_sophon_numeric_integrity.py`、`test_sophon_artifact_retention.py`、`test_sophon_conversion.py`、`test_sophon_environment.py`）。未改其他芯片/精度规则；真实 SDK、生产重转及 A800/BModel 现场验收仍需授权后在 A800 正式入口完成。
+
 ## 2026-12-29 · ZIP 最终任务终态同步 P0 修复
 
 - **实现提交** `2e886ebf407ddc1f0b530f868a37c9f832a53c7a`（`feature/external-algorithm-publishing`，VERSION `42.24.615` 未改；受保护四文档哈希未变）。根因：v19 多分片 ZIP 的 Worker `MATERIAL_IMPORT` 任务只执行 MERGE/VERIFY/SCAN，在 `AWAITING_CONFIRMATION` 停止；确认后的正式导入/取消由原 v19 job daemon 线程写业务终态，未同步 tasks.sqlite3 行，导致成功 `done` 或取消清理完成后的任务永久停在 `AWAITING_CONFIRMATION` 并触发 `ACTIVE_TASKS_BLOCK_UPGRADE`。
