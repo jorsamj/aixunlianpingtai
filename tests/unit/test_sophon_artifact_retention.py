@@ -18,7 +18,11 @@ def test_sophon_wheel_retention_binds_wrapper_to_its_interpreter_package(tmp_pat
 
     launcher = tmp_path / "bin" / "model_deploy.py"
     launcher.parent.mkdir()
-    launcher.write_text("from tpu_mlir.entry import model_deploy\n", encoding="utf-8")
+    launcher.write_text(
+        "import sys\nfrom tpu_mlir.entry import model_deploy\n"
+        "if __name__ == '__main__':\n"
+        "    sys.argv[0] = sys.argv[0].removesuffix('.exe')\n"
+        "    sys.exit(model_deploy())\n", encoding="utf-8")
     site_packages = tmp_path / "site-packages"
     package = site_packages / "tpu_mlir"
     tools = package / "python" / "tools"
@@ -51,6 +55,8 @@ def test_sophon_wheel_retention_binds_wrapper_to_its_interpreter_package(tmp_pat
     assert inspect() == proof
     assert inspect(tools / "model_deploy.py") == proof
     assert inspect(TPUC_ROOT=str(tmp_path / "different-sdk")) is None
+    launcher.write_text("from tpu_mlir.entry import model_deploy\n", encoding="utf-8")
+    assert inspect() is None
     entry.write_text("def model_deploy(): pass\n", encoding="utf-8")
     assert inspect() is None
     (utils / "auto_remove.py").write_bytes(b"# changed")

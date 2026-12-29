@@ -71,14 +71,13 @@ def probe_remote_conversion_resource(
         item.update(status="ready", targets=data.get("targets", []), version=data.get("version", ""), message="远程部署转换服务可用", remote_health=data, last_checked_at=now_iso())
         if str(item.get("kind") or "").lower() == "sophon":
             probe = (data.get("tools") or {}).get("sophon") or {}
-            from platform_core.sophon_runtime import sophon_chip_capabilities
-            capabilities=sophon_chip_capabilities(probe)
+            from platform_core.sophon_runtime import sophon_probe_evidence, sophon_capability_fields
+            capabilities=sophon_probe_evidence(probe)
             item["sophon_probe"]={**probe,"chip_capabilities":capabilities}
-            item["supported_chips"] = sorted(capabilities)
-            item["supported_precisions"] = sorted({p for c in capabilities.values() for p in c["precisions"]})
+            item.update(sophon_capability_fields(capabilities))
             item["version"] = str(probe.get("version") or "")
             if not probe.get("available") or "sophon" not in item["targets"] or not item["supported_chips"] or not item["supported_precisions"]:
-                item.update(status="missing", targets=[], supported_chips=[], supported_precisions=[], message=probe.get("error") or "TPU-MLIR remote probe unavailable")
+                item.update(status="missing", targets=[], **sophon_capability_fields({}), message=probe.get("error") or "TPU-MLIR remote probe unavailable")
             else:
                 item["message"] = "远程算能资源可用：" + " / ".join(chip.upper() for chip in item["supported_chips"]) + " · " + "/".join(item["supported_precisions"])
         if str(item.get("kind") or "").lower() == "rockchip":
@@ -315,20 +314,20 @@ def probe_local_conversion_resource(
         else:
             item["message"] = "未检测到 trtexec"
     elif kind == "sophon":
-        from platform_core.sophon_runtime import probe_sophon_toolchain
+        from platform_core.sophon_runtime import probe_sophon_toolchain, sophon_probe_evidence, sophon_capability_fields
         probe = probe_sophon_toolchain(item)
+        capabilities = sophon_probe_evidence(probe)
         tools = probe.get("tools") or {}
         item.update(
             model_transform_path=tools.get("model_transform", ""),
             model_deploy_path=tools.get("model_deploy", ""),
             run_calibration_path=tools.get("run_calibration", ""),
             model_tool_path=tools.get("model_tool", ""),
-            supported_chips=list(probe.get("supported_chips") or []),
-            supported_precisions=list(probe.get("supported_precisions") or []),
-            version=probe.get("version", ""), sophon_probe=probe,
+            **sophon_capability_fields(capabilities),
+            version=probe.get("version", ""), sophon_probe={**probe,"chip_capabilities":capabilities},
             error_code=probe.get("error_code", ""),
         )
-        if probe.get("available"):
+        if capabilities:
             item.update(status="ready", targets=["sophon"], message="TPU-MLIR CLI probe passed")
         else:
             item["message"] = probe.get("error") or "TPU-MLIR unavailable"

@@ -167,15 +167,10 @@ def resolve_chip_capability(catalog, *, vendor_id, chip_id, resource):
     if sdk not in supported:
         return reject("not_convertible","当前SDK未声明支持所选目标芯片")
     if target=="sophon":
-        from .sophon_runtime import sophon_chip_capabilities
-        probe=resource.get("sophon_probe") or (resource.get("remote_health",{}).get("tools") or {}).get("sophon") or {}
-        result["sdk_version"]=str(probe.get("version") or "")
-        caps=sophon_chip_capabilities(probe)
-        if "chip_capabilities" in probe:
-            caps={code:{**cap,"precisions":[p for p in cap["precisions"] if p in (probe["chip_capabilities"].get(code) or {}).get("precisions",[])]}
-                  for code,cap in caps.items() if (probe["chip_capabilities"].get(code) or {}).get("precisions")}
-        cap=caps.get(sdk) or {}
-        if not cap or not str(probe.get("version") or "").strip():
+        from .sophon_runtime import sophon_resource_capabilities
+        result["sdk_version"]=str(resource.get("version") or "")
+        cap=sophon_resource_capabilities(resource).get(sdk) or {}
+        if not cap:
             return reject("pending_detection","缺少版本相关SDK/芯片精度兼容证据，请重新检测工具环境")
         allowed=cap["precisions"]
         effective="tpu-mlir-1.30.2" if cap.get("evidence")=="tpu-mlir-v1.30.2-regression/chip.py" else "sophon-fp16-verified"

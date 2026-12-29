@@ -13473,6 +13473,9 @@ def _deploy_resource_public(item: Dict[str, Any]) -> Dict[str, Any]:
     masked = mask_secret(inline) if inline else (_v35_secret_store().masked(reference) if reference else "")
     public["has_api_key"] = bool(masked)
     public["api_key_masked"] = masked
+    if item.get("kind") == "sophon":
+        from platform_core.sophon_runtime import sophon_capability_fields, sophon_resource_capabilities
+        public.update(sophon_capability_fields(sophon_resource_capabilities(item)))
     if item.get("kind") == "rockchip" and item.get("mode") != "agent":
         from platform_core.rknn_runtime import rknn_chip_precisions, rknn_precision_matrix_field, rknn_precision_values
         matrix = rknn_chip_precisions(item)

@@ -1041,6 +1041,10 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
             append_log(log_file, "Sophon 独立模拟器接口未确认，沿用 SDK 完整数值验证。")
     if split_simulation:
         if not sophon_artifact_retention_verified(environment):
+            retention = environment.get("artifact_retention") or {}
+            diagnostic = {key: retention[key] for key in ("entry_resolution", "source_mismatches") if key in retention}
+            if diagnostic:
+                append_log(log_file, "Sophon SDK 产物保留诊断：" + json.dumps(diagnostic, ensure_ascii=False))
             raise ConversionError(
                 "SOPHON_TPU_REFERENCE_MISSING",
                 "Sophon 预检未确认当前 SDK 会保留 TPU IR 参考输出，未开始编译。",

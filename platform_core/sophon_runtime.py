@@ -53,6 +53,32 @@ _WHEEL_RETENTION_1302 = {
     "mlir_shell_sha256": "f9aeafba76e5392ffc21506343ae15e30cdba15456294b61907213ab76931ae7",
 }
 
+# PyPI tpu_mlir 1.30.2 Linux release wheel, checked against its RECORD.
+_PUBLISHED_WHEEL_RETENTION_1302 = {
+    "protocol": "sophon-gen-test-input-keep-published-wheel-v1",
+    "model_deploy_sha256": "02555a91d1617ff70a18cbe53b3e32acd19546812224090ada0c5de4052c7e9c",
+    "auto_remove_sha256": "b7a175712f5c642290bbfb3a5000ea319e3c932b3ddc4f015ba6e73bec5c7c2f",
+    "mlir_shell_sha256": "f01c08e31b38be5a15312e741bd62eb4fa9f40f041e9b4d613afb9921b2874ae",
+    "wheel_entry_sha256": "ddbf1bbb0056c61ac8225420894c01b2b2fea33d6ea017c484a9a77e742d9ded",
+    "wheel_init_sha256": "d118c1c77c6a05f0b1522e82f65059fd0dcaa6c88c1db2634c04783f2995d780",
+}
+
+_WHEEL_LAUNCHERS = tuple(ast.dump(ast.parse(source)) for source in (
+    """import sys
+from tpu_mlir.entry import model_deploy
+if __name__ == '__main__':
+    sys.argv[0] = sys.argv[0].removesuffix('.exe')
+    sys.exit(model_deploy())
+""",
+    """import re
+import sys
+from tpu_mlir.entry import model_deploy
+if __name__ == '__main__':
+    sys.argv[0] = re.sub(r'(-script\\.pyw|\\.exe)?$', '', sys.argv[0])
+    sys.exit(model_deploy())
+""",
+))
+
 _WHEEL_DEPLOY_ENTRY = '''
 def model_deploy():
     file_name = f"{os.getenv('TPUC_ROOT')}/python/tools/model_deploy.py"
@@ -69,8 +95,11 @@ import sys
 sys.path[0] = sys.argv[1]
 spec = importlib.util.find_spec("tpu_mlir")
 package = Path(importlib.metadata.distribution("tpu_mlir").locate_file("tpu_mlir")).resolve()
-if (spec and spec.origin and Path(spec.origin).resolve() == package / "__init__.py"
-        and Path(os.environ.get("TPUC_ROOT", str(package))).resolve() == package):
+if not spec or not spec.origin or Path(spec.origin).resolve() != package / "__init__.py":
+    print("package_import_mismatch")
+elif Path(os.environ.get("TPUC_ROOT", str(package))).resolve() != package:
+    print("tpuc_root_mismatch")
+else:
     print(package)
 '''
 
@@ -84,18 +113,17 @@ def _source_sha256(path):
         return ""
 
 
-def _wheel_deploy_source(launcher: Path, python_path: str, env: Mapping[str, str], timeout: float) -> Path | None:
+def _wheel_deploy_source(launcher: Path, python_path: str, env: Mapping[str, str], timeout: float,
+                         diagnostic: dict[str, Any]) -> Path | None:
     # The installed entry script imports tpu_mlir under the configured SDK
     # interpreter. Resolve the same import without executing package initialization.
     try:
         direct = launcher.parts[-4:] == ("tpu_mlir", "python", "tools", "model_deploy.py")
-        if not direct and (
-            launcher.stat().st_size > 16_384 or not re.search(
-                r"(?m)^from tpu_mlir\.entry import model_deploy[ \t]*$",
-                launcher.read_text(encoding="utf-8"),
-            )
-        ):
+        diagnostic["entry_resolution"] = "launcher_unverified"
+        if not direct and (launcher.stat().st_size > 16_384 or
+                           ast.dump(ast.parse(launcher.read_text(encoding="utf-8-sig"))) not in _WHEEL_LAUNCHERS):
             return None
+        diagnostic["entry_resolution"] = "package_or_interpreter_mismatch"
         result = subprocess.run(
             [python_path, "-c", _FIND_WHEEL_PACKAGE, str(launcher.parent)],
             capture_output=True, text=True, encoding="utf-8", errors="replace",
@@ -103,10 +131,20 @@ def _wheel_deploy_source(launcher: Path, python_path: str, env: Mapping[str, str
         )
         if result.returncode or not result.stdout.strip():
             return None
-        package = Path(result.stdout.strip())
+        resolved = result.stdout.strip()
+        if resolved in {"package_import_mismatch", "tpuc_root_mismatch"}:
+            diagnostic["entry_resolution"] = resolved
+            return None
+        package = Path(resolved)
+        if not package.is_absolute():
+            return None
         implementation = package / "python" / "tools" / "model_deploy.py"
         if direct:
-            return implementation if launcher == implementation else None
+            if launcher != implementation:
+                return None
+            diagnostic["entry_resolution"] = "direct_wheel_script"
+            return implementation
+        diagnostic["entry_resolution"] = "package_entry_unverified"
         entry = package / "entry.py"
         if entry.is_symlink() or entry.stat().st_size > 256_000:
             return None
@@ -114,32 +152,48 @@ def _wheel_deploy_source(launcher: Path, python_path: str, env: Mapping[str, str
         functions = [node for node in syntax.body if isinstance(node, ast.FunctionDef) and node.name == "model_deploy"]
         expected = ast.parse(_WHEEL_DEPLOY_ENTRY).body[0]
         if len(functions) == 1 and ast.dump(functions[0]) == ast.dump(expected):
+            diagnostic["entry_resolution"] = "wheel_wrapper_verified"
             return implementation
     except (OSError, SyntaxError, UnicodeError, subprocess.SubprocessError):
         pass
     return None
 
 
-def _retention_source_set(script: Path, proof: Mapping[str, str]) -> dict[str, str] | None:
+def _retention_source_hashes(script: Path) -> dict[str, str]:
     utilities = script.parent.parent / "utils"
-    actual = {
+    return {
         "model_deploy_sha256": _source_sha256(script),
         "auto_remove_sha256": _source_sha256(utilities / "auto_remove.py"),
         "mlir_shell_sha256": _source_sha256(utilities / "mlir_shell.py"),
     }
-    return dict(proof) if all(proof[key] == value for key, value in actual.items()) else None
 
 
 def sophon_retention_proof(
     launcher: str, *, python_path: str, env: Mapping[str, str], timeout: float,
+    diagnostic: dict[str, Any] | None = None,
 ) -> dict[str, str] | None:
     """Identify source installs and the official v1.30.2 wheel independently."""
+    diagnostic = diagnostic if diagnostic is not None else {}
     script = Path(launcher)
-    source_proof = _retention_source_set(script, SOPHON_RETENTION_1302)
-    if source_proof:
-        return source_proof
-    wheel_source = _wheel_deploy_source(script, python_path, env, timeout)
-    return _retention_source_set(wheel_source, _WHEEL_RETENTION_1302) if wheel_source else None
+    actual = _retention_source_hashes(script)
+    if all(actual.get(key) == value for key, value in SOPHON_RETENTION_1302.items() if key != "protocol"):
+        diagnostic["entry_resolution"] = "official_source_verified"
+        return dict(SOPHON_RETENTION_1302)
+    wheel_source = _wheel_deploy_source(script, python_path, env, timeout, diagnostic)
+    if wheel_source is None:
+        return None
+    package = wheel_source.parents[2]
+    actual = {**_retention_source_hashes(wheel_source),
+              "wheel_entry_sha256": _source_sha256(package / "entry.py"),
+              "wheel_init_sha256": _source_sha256(package / "__init__.py")}
+    mismatches = {}
+    for approved in (_WHEEL_RETENTION_1302, _PUBLISHED_WHEEL_RETENTION_1302):
+        different = [key for key, value in approved.items() if key != "protocol" and actual.get(key) != value]
+        if not different:
+            return dict(approved)
+        mismatches[approved["protocol"]] = different
+    diagnostic["source_mismatches"] = mismatches
+    return None
 
 
 def sophon_artifact_retention_verified(environment):
@@ -148,12 +202,16 @@ def sophon_artifact_retention_verified(environment):
     return (is_sophon_1302_compatible(environment.get("version"))
             and proof.get("supported") is True
             and any(all(proof.get(key) == value for key, value in approved.items())
-                    for approved in (SOPHON_RETENTION_1302, _WHEEL_RETENTION_1302)))
+                    for approved in (SOPHON_RETENTION_1302, _WHEEL_RETENTION_1302, _PUBLISHED_WHEEL_RETENTION_1302)))
 
 
 def sophon_chip_capabilities(probe):
-    declared = set(probe.get("declared_chips") or probe.get("supported_chips") or [])
-    precisions = set(probe.get("declared_precisions") or probe.get("supported_precisions") or [])
+    chips = probe.get("declared_chips") or probe.get("supported_chips") or []
+    precision_values = probe.get("declared_precisions") or probe.get("supported_precisions") or []
+    if not isinstance(chips, list) or not isinstance(precision_values, list):
+        return {}
+    declared = {chip.strip().lower() for chip in chips if isinstance(chip, str)}
+    precisions = {value.strip().lower() for value in precision_values if isinstance(value, str)}
     version = str(probe.get("version") or "")
     rules = SOPHON_1302_FLOAT_RULES if is_sophon_1302_compatible(version) else {
         "bm1684x":["fp16"], "bm1688":["fp16"]}
@@ -161,6 +219,60 @@ def sophon_chip_capabilities(probe):
                   "chip_option":probe.get("chip_option") or "--chip",
                   "evidence":"tpu-mlir-v1.30.2-regression/chip.py" if rules is SOPHON_1302_FLOAT_RULES else "existing-verified-fp16-contract"}
             for chip,allowed in rules.items() if chip in declared and any(p in precisions for p in allowed)}
+
+
+def sophon_resource_capabilities(resource):
+    """Validate persisted per-chip evidence against the SDK declaration and its observation."""
+    observation = resource.get("detection") or {}
+    if (resource.get("status") != "ready" or "sophon" not in (resource.get("targets") or [])
+            or observation.get("state", "available") != "available" or resource.get("detection_error")):
+        return {}
+    probe = resource.get("sophon_probe")
+    if not isinstance(probe, dict) or probe.get("available") is not True:
+        return {}
+    version = str(probe.get("version") or "").strip()
+    if not version or version != str(resource.get("version") or "").strip():
+        return {}
+    matrix = sophon_probe_evidence(probe, require_matrix=True)
+    summary = sophon_capability_fields(matrix)
+    for field in ("supported_chips", "supported_precisions"):
+        values = resource.get(field)
+        if not isinstance(values, list) or any(not isinstance(value, str) for value in values) or sorted(values) != summary[field]:
+            return {}
+    if "chip_capabilities" in resource and resource["chip_capabilities"] != matrix:
+        return {}
+    return matrix
+
+
+def sophon_probe_evidence(probe, *, require_matrix=False):
+    if not isinstance(probe, dict) or probe.get("available") is not True or not str(probe.get("version") or "").strip():
+        return {}
+    audited = sophon_chip_capabilities(probe)
+    evidence = probe.get("chip_capabilities")
+    if evidence is None and (not require_matrix or len(audited) == 1):
+        evidence = audited
+    if not isinstance(evidence, dict) or not evidence:
+        return {}
+    matrix = {}
+    for raw_code, item in evidence.items():
+        code = raw_code.strip().lower() if isinstance(raw_code, str) else ""
+        if code not in audited or code in matrix or not isinstance(item, dict):
+            return {}
+        precisions = item.get("precisions")
+        if not isinstance(precisions, list) or not precisions or any(
+            precision not in audited[code]["precisions"] for precision in precisions
+        ):
+            return {}
+        matrix[code] = {**audited[code], "precisions": sorted(set(precisions))}
+    return matrix
+
+
+def sophon_capability_fields(matrix):
+    return {
+        "chip_capabilities": matrix,
+        "supported_chips": sorted(matrix),
+        "supported_precisions": sorted({p for cap in matrix.values() for p in cap["precisions"]}),
+    }
 
 
 def _find(paths, *, search_path=None, preserve_symlink=False):
@@ -408,14 +520,17 @@ def _probe_toolchain(
             is_sophon_1302_compatible(result["version"]) and bool(tools.get("model_runner"))
             and re.search(r"(?<![\w-])--skip_validation(?![\w-])", help_texts["model_deploy"]) is not None
         )
+        retention_diagnostic = {"entry_resolution": "retention_flags_unavailable"}
         retention = (sophon_retention_proof(
                          tools["model_deploy"], python_path=python_path, env=sdk_env, timeout=timeout,
+                         diagnostic=retention_diagnostic,
                      )
                      if result["separate_bmodel_simulation"]
                      and re.search(r"(?<![\w-])--gen_test_input(?![\w-])", help_texts["model_deploy"]) is not None
                      else None)
-        result["artifact_retention"] = ({"supported": True, **retention} if retention else {
+        result["artifact_retention"] = ({"supported": True, **retention, **retention_diagnostic} if retention else {
             "supported": False,
+            **retention_diagnostic,
             "reason": "未确认当前安装的 model_deploy/auto_remove/mlir_shell 是已审计v1.30.2源码摘要；不启用生成输入保留路径",
         })
         capabilities=sophon_chip_capabilities(result)

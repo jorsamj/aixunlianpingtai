@@ -171,6 +171,10 @@ def observe(resource):
         'ttl_seconds':TTL_SECONDS, 'error':str(row.get('detection_error') or ''),
         'reason':reason, 'run_id':str(run.get('id') or '') if active else '',
         'started_at':str(run.get('started_at') or '') if active else ''}
+    if row.get('kind') == 'sophon' and state != 'available':
+        for field in ('chip_capabilities', 'precision_capabilities', 'supported_chips', 'supported_precisions',
+                      'sophon_probe', 'remote_health'):
+            row.pop(field, None)
     return row
 
 

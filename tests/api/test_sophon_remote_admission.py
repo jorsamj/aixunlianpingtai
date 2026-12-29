@@ -33,7 +33,10 @@ def test_remote_sophon_admission_uses_existing_durable_owner(tmp_path,monkeypatc
     resource={'id':'sophon-remote','kind':'sophon','mode':'remote','status':'ready','targets':['sophon'],
               'supported_chips':['bm1688'],'supported_precisions':['fp16'],'secret_ref':'test-secret','base_url':'http://isolated.invalid',
               'last_checked_at':datetime.now(timezone.utc).isoformat()}
-    resource.update(version='v1.30.2-20260831',sophon_probe=live()['sophon_probe'])
+    probe=live()['sophon_probe']
+    resource.update(version=probe['version'],sophon_probe={**probe,
+        'supported_chips':['bm1688'],'supported_precisions':['fp16'],
+        'chip_capabilities':{'bm1688':probe['chip_capabilities']['bm1688']}})
     monkeypatch.setattr(api,'_deploy_resource_by_id',lambda *a:resource)
     monkeypatch.setattr(api,'_detect_remote_deploy_resource',lambda r:pytest.fail('formal admission must not repeat full SDK detection'))
     online=[]
@@ -154,6 +157,8 @@ def test_sophon_authenticated_detection_updates_resource_list_and_public_project
     assert state["calls"] and all(h["X-API-Key"] == "isolated-key" for _, h in state["calls"])
     listed = api.v39_list_deploy_resources()["items"][0]
     assert listed["status"] == "ready" and listed["supported_chips"] == ["bm1684x","bm1688"]
+    assert set(listed["chip_capabilities"]) == {"bm1684x", "bm1688"}
+    assert all(row["precisions"] == ["fp16"] for row in listed["chip_capabilities"].values())
     assert rows[0]["secret_ref"] == "isolated-ref"
     assert "isolated-key" not in json.dumps(result) and "isolated-ref" not in json.dumps(result)
     assert "isolated-key" not in json.dumps(rows)
@@ -171,6 +176,36 @@ def test_sophon_plugin_catalog_does_not_trigger_remote_health_probe(sophon_resou
     plugin = next(p for p in api.v41_deploy_plugins()["items"] if p["id"] == "sophon")
     assert plugin["status"] == "ready" and len(plugin["resources"]) == 1
     assert plugin["resources"][0]["has_api_key"] is True
+
+
+def test_sophon_historical_nested_evidence_is_normalized_and_expired_evidence_is_removed(sophon_resources):
+    from datetime import timedelta
+    from platform_core.conversion_resource_detection import TTL_SECONDS
+
+    rows, _ = sophon_resources
+    api.v39_detect_deploy_resource("sophon-remote")
+    expected = rows[0].pop("chip_capabilities")
+    historical = api.v39_list_deploy_resources()["items"][0]
+    assert historical["chip_capabilities"] == expected
+    assert "chip_capabilities" not in rows[0], "read projection must not rewrite storage"
+
+    rows[0]["last_checked_at"] = (datetime.now(timezone.utc) - timedelta(seconds=TTL_SECONDS + 1)).isoformat()
+    expired = api.v39_list_deploy_resources()["items"][0]
+    assert expired["detection"]["state"] == "expired"
+    assert expired["chip_capabilities"] == {} and expired["supported_chips"] == []
+    assert "sophon_probe" not in expired
+
+
+def test_sophon_failed_redetection_does_not_republish_nested_or_top_level_capabilities(sophon_resources):
+    rows, state = sophon_resources
+    api.v39_detect_deploy_resource("sophon-remote")
+    assert rows[0]["chip_capabilities"]
+    state["mode"] = "auth"
+    api.v39_detect_deploy_resource("sophon-remote")
+    failed = api.v39_list_deploy_resources()["items"][0]
+    assert failed["detection"]["state"] != "available"
+    assert failed["chip_capabilities"] == {} and failed["supported_precisions"] == []
+    assert "sophon_probe" not in rows[0]
 
 
 @pytest.mark.parametrize("failure", ["auth", "sdk"])
