@@ -30,6 +30,11 @@
 - 当前 `web` 构建目录为 gitignored 输出，`production_upgrade.py` 文档明确 Git 无法恢复它们；历史备份工具只绑定/校验身份，不会重建或恢复前端构建目录。须在现场选择：使用通过 CI 验证的同 SHA 离线制品，或按批准流程重建并重新记录回执身份；不得用无 SHA 身份的回执上线。
 - 候选 A 的原始归档与离线回执已经核验。现场安装后的健康接口与实际前端资产须独立复核。
 
+### 1.3 接续基线与当前审查 SHA
+
+- 已补核基线 `a347a83a841b5b1f0c5e49d898a693b30f744707`。GitHub Frontend Run `52507918588` 的前端归档 `18141870053` 与 P1Z 归档 `18141386167` 均匹配 GitHub 声明哈希。两个离线清单检查 173 项、7,283,405 字节，build identity `7d2d8fbb553d86df8a1ac7e492552f0dcc07a82c84a1b8e2361f864367c33d42`。P1Z Job `162461477343` 内部回执同 SHA，七步、六视口，写入与错误记录为空。原始归档核验摘要在 `artifacts/test-runs/deepseek-ui-night/1b402b53c/baseline-verification.json`。
+- 包含后续样式实现的审查 SHA `1b402b53c53f0ddc0313ae8d34393d6eeded3ee4`，快照中 Frontend Run `52561955640` 与远程训练 PR Run `52561966542` 进行中，Portable Deployment PR Run `52561966606` 成功。当前审查 SHA 自身的 P1Z 和两套离线回执待核验。A800 现场工作树、服务、任务与资源空闲、数据库、备份及恢复责任人继续待独立现场预检。
+
 ## 2. A800 现场只读预检表
 
 历史路径仅作参考：仓库 `/data/platform/aixunlianpingtai`、数据 `/data/platform-data`、Web `http://127.0.0.1:8010/api/health`（以现场为准）。以下每项均由获授权运维在现场只读核对；旧记录中没有的现场值一律标 **待确认**，不得推测或修改现场来“凑通过”。

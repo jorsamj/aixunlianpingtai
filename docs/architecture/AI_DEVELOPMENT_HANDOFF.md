@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2026-12-30 · 项目指挥官独立验收与接续
+
+- **审查对象** `1b402b53c53f0ddc0313ae8d34393d6eeded3ee4`，实现 `40f14e8f0`。审查时本地和远端同 SHA，PR #18 为 Draft，VERSION `42.24.615`。Node 24.24.0 类型检查和正式 SPA 离线构建通过。真实隔离 FastAPI + SQLite + Chrome 以 `a347a83a8` 原始制品作前图，当前本地构建作后图。两视口与 28 步索引见 `artifacts/test-runs/deepseek-ui-night/1b402b53c/index.html`，详细验证与整改卡见其 `progress.md`。
+- **本地定向**：训练模拟接口 7 项及 SQLite 冻结重放 1 项通过。真实浏览器跨页选择、未搜索/503 旧行只读、冻结 10 排除 1 同请求重放、确认后父窗口 9 张均通过。三种划分入口已实测；固定 ZIP 有来源的用途预览仍待验，隔离资源未通过准入，第二次确认仅有模拟接口证据。图片/ZIP 真实隔离回归 4 项、Annotorious 草稿 API 1 项通过。三条隔离切页返回首显中位数 58/184/184 ms，切项目、503 和迟到响应已取证；原上传现场条件仍 `FIELD_PENDING`。
+- **第一批待修**：固定 ZIP 切回随机 Test 使未编辑的 Val 20% 变成 1%，前后构建均复现。先核对 `TrainingCreate.vue` 分割切换与 `training-draft.js` 空值口径。选材子窗仍用 `top="5vh"`，按普通弹窗复测居中、内部滚动、Esc 和焦点。图片上传现有 CSS 隐藏整条 Uppy 状态栏，与已确认的逐页指令有差异。按整改卡顺序交既定 DeepSeek 实现会话，原 ZIP 导入任务区继续排除。
+- **CI 与候选**：审查 SHA push 2 成功、1 进行中；PR 21 成功、1 进行中。前端 Run `52561955640`、远程训练 PR Run `52561966542` 在快照中为 `CI_PENDING`。基线 `a347a83a8` 原始制品与内部回执已核验，同 SHA 候选的现场条件见 A800 候选记录。当前审查 SHA 的正式离线制品、P1Z 与现场核验继续待证，真实硬件 `HARDWARE_PENDING`。
+
 ## 2026-12-30 · Vue 全站 UI/UX 精细化（样式层，逐页截图未完成）
 - **实现提交** `40f14e8f0`（`feature/external-algorithm-publishing`，VERSION `42.24.615` 未改；受保护四文档哈希未变）。仅修改 `frontend/src/` 下 19 个正式入口组件；未改菜单、路由、API、字段、权限、Store、请求次数、后端、数据库、CI、锁文件、static 旧页面或 ZIP 导入任务区。
 - **实际修改**：训练任务状态入口改六列等宽分段（窄屏 3×2/2×3）与进度行列对齐；训练创建四模式等宽单选、步骤状态语义与摘要右对齐；选材计数/只读旧行/沿用确认/池卡片样式；素材卡片底部状态允许换行增高；AI 审核范围两列；标注编辑器缩放分组、快捷键键帽、画布底色语义化；训练策略阶段双列与参数三列/双列/单列；AiTasks 查询栏；Labels/VideoTasks/ConversionEnvironment/ServiceNodesOverview/TrainingEnvironments/StorageManagement/Overview/QualityCentre/AiConfiguration/PlatformIntegration/MigrationCenter 的同类只读统计合并为单一浅面板细分隔；平台对接自动开关修复为 `minmax(0,1fr) auto` 并补 hover/focus-within；存储长地址允许局部换行。
