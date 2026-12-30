@@ -151,6 +151,7 @@ test('upload and receipt surfaces keep the project-scoped entry points',async({p
   if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
   if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
   if(path==='/api/v19/projects/p/import/jobs')return route.fulfill({json:{ok:true,items:[job()]}});
+  if(path==='/api/v61/storage-sources')return route.fulfill({json:{items:[{id:'default_local',name:'平台本地存储',type:'local',enabled:true,is_default:true,config:{},health_status:'HEALTHY',secret_configured:false}]}});
   return route.fulfill({json:{ok:true,items:[],labels:[]}});
  });
  await page.goto('/app/#/projects/p/materials/tasks');

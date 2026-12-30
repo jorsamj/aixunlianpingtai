@@ -552,3 +552,72 @@ test('filtered select blocks missing list revision and mismatched ids revision b
  expect(estimates).toHaveLength(0);
  await expect(page.locator('.selection-count')).toHaveCount(0);
 });
+
+test('upload dialog explicitly blocks when storage sources cannot be read',async({page})=>{
+ let imagePosts=0;
+ page.on('request',request=>{if(request.method()==='POST'&&/\/images$/.test(new URL(request.url()).pathname))imagePosts++});
+ await page.route('**/app/**',route=>{const path=new URL(route.request().url()).pathname.slice(5)||'index.html';return route.fulfill({path:resolve('../static/vue-app',path),contentType:path.endsWith('.js')?'text/javascript':path.endsWith('.css')?'text/css':'text/html'})});
+ await page.route('**/api/**',route=>{
+  const path=new URL(route.request().url()).pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'tester'}}});
+  if(path==='/api/system/version')return route.fulfill({json:{version:'fixture'}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+  if(path==='/api/v61/storage-sources')return route.fulfill({status:503,json:{detail:'存储服务暂不可用'}});
+  if(path.endsWith('/materials/ids'))return route.fulfill({json:{items:[],total:0,repository_revision:1}});
+  if(path.endsWith('/materials'))return route.fulfill({json:{ok:true,project_id:'p',page:1,page_size:48,total:0,total_pages:0,has_next:false,repository_revision:1,items:[]}});
+  if(path.endsWith('/status-counts'))return route.fulfill({json:{total:0,annotated:0,boxes:0,unprocessed:0,processed:0,revision:1}});
+  if(path.endsWith('/annotation-counts'))return route.fulfill({json:{total:0,annotated:0,unannotated:0,confirmed_empty:0,unknown:0}});
+  if(path.endsWith('/labels'))return route.fulfill({json:{items:[]}});
+  return route.fulfill({json:{ok:true,items:[]}});
+ });
+ await page.goto('/app/#/projects/p/materials?upload=1');
+ const dialog=page.getByRole('dialog',{name:'上传素材',exact:true});
+ await expect(dialog).toBeVisible();
+ await expect(dialog.locator('.blocked')).toBeVisible();
+ await expect(dialog.locator('.blocked')).toContainText('保存位置读取失败，请重新选择保存位置后再上传。');
+ await expect(dialog.locator('.uppy-host')).toHaveCount(0);
+ await expect(dialog.locator('.uppy-Dashboard')).toHaveCount(0);
+ expect(imagePosts).toBe(0);
+});
+
+test('closing upload dialog discards delayed initialization and reopens cleanly',async({page})=>{
+ let release:()=>void=()=>{};
+ const gate=new Promise<void>(resolve=>{release=resolve});
+ let storageCalls=0,imagePosts=0;
+ page.on('request',request=>{if(request.method()==='POST'&&/\/images$/.test(new URL(request.url()).pathname))imagePosts++});
+ await page.route('**/app/**',route=>{const path=new URL(route.request().url()).pathname.slice(5)||'index.html';return route.fulfill({path:resolve('../static/vue-app',path),contentType:path.endsWith('.js')?'text/javascript':path.endsWith('.css')?'text/css':'text/html'})});
+ await page.route('**/api/**',async route=>{
+  const path=new URL(route.request().url()).pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'tester'}}});
+  if(path==='/api/system/version')return route.fulfill({json:{version:'fixture'}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+  if(path==='/api/v61/storage-sources'){
+   storageCalls++;
+   if(storageCalls>=2)await gate;
+   try{return await route.fulfill({json:{items:[{id:'default_local',name:'平台本地存储',type:'local',enabled:true,is_default:true,config:{},health_status:'HEALTHY',secret_configured:false}]}})}
+   catch{return}
+  }
+  if(path.endsWith('/materials/ids'))return route.fulfill({json:{items:[],total:0,repository_revision:1}});
+  if(path.endsWith('/materials'))return route.fulfill({json:{ok:true,project_id:'p',page:1,page_size:48,total:0,total_pages:0,has_next:false,repository_revision:1,items:[]}});
+  if(path.endsWith('/status-counts'))return route.fulfill({json:{total:0,annotated:0,boxes:0,unprocessed:0,processed:0,revision:1}});
+  if(path.endsWith('/annotation-counts'))return route.fulfill({json:{total:0,annotated:0,unannotated:0,confirmed_empty:0,unknown:0}});
+  if(path.endsWith('/labels'))return route.fulfill({json:{items:[]}});
+  return route.fulfill({json:{ok:true,items:[]}});
+ });
+ await page.goto('/app/#/projects/p/materials?upload=1');
+ const dialog=page.getByRole('dialog',{name:'上传素材',exact:true});
+ await expect(dialog).toBeVisible();
+ await expect.poll(()=>storageCalls).toBeGreaterThanOrEqual(2);
+ await dialog.getByRole('button',{name:'关闭',exact:true}).click();
+ await expect(dialog).toBeHidden();
+ release();
+ await page.waitForTimeout(800);
+ await expect(page.locator('.uppy-Dashboard')).toHaveCount(0);
+ await expect(page.locator('.uppy-host')).toHaveCount(0);
+ expect(imagePosts).toBe(0);
+ await page.getByRole('button',{name:'上传素材',exact:true}).click();
+ const reopened=page.getByRole('dialog',{name:'上传素材',exact:true});
+ await expect(reopened).toBeVisible();
+ await expect(reopened.locator('.uppy-Dashboard')).toBeVisible({timeout:30000});
+ expect(imagePosts).toBe(0);
+});

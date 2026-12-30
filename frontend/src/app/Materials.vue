@@ -184,7 +184,16 @@ function clearUploadRoute(){
   preserveUploadRuntime=true;
   void router.replace({name:'materials',params:{projectId},query});
 }
-function closeUploadDialog(){uploadDialog.value=false;clearUploadRoute()}
+function releaseUploadRuntimeAfterClose(){
+  if(uploadView.value?.hasActiveWork?.())return;
+  uploadMounted.images=false;uploadMounted.zip=false;
+}
+function onUploadDialogClose(){
+  uploadDialog.value=false;
+  releaseUploadRuntimeAfterClose();
+  clearUploadRoute();
+}
+function closeUploadDialog(){onUploadDialogClose()}
 function closeAiCreate(){
   const query={...route.query};delete query.create;delete query.material_scope;delete query.zip_batch;
   void router.replace({name:'materials',params:{projectId},query});
@@ -580,7 +589,7 @@ onMounted(()=>{
     :ids="governanceScope.ids" :filters="governanceScope.filters" :filter-exclusions="governanceScope.excluded" :filter-revision="governanceScope.revision" @changed="library?.refresh()" />
   <MaterialDatasets v-model:open="datasets" :project-id="projectId" :actor-key="actorKey"
     :selected="datasetSelection" :filters="datasetFilters" :filter-exclusions="datasetExclusions" @changed="library?.refresh()" />
-  <el-dialog v-model="uploadDialog" title="上传素材" width="min(780px,calc(100vw - 32px))" align-center append-to-body class="material-upload-dialog" :destroy-on-close="false" @close="clearUploadRoute">
+  <el-dialog v-model="uploadDialog" title="上传素材" width="min(780px,calc(100vw - 32px))" align-center append-to-body class="material-upload-dialog" :destroy-on-close="false" @close="onUploadDialogClose">
     <div class="upload-kind-tabs" role="tablist" aria-label="上传方式">
       <button type="button" role="tab" :aria-selected="uploadKind==='images'" :class="{active:uploadKind==='images'}" @click="uploadKind='images'"><el-icon><Upload/></el-icon><span>图片上传</span></button>
       <button type="button" role="tab" :aria-selected="uploadKind==='zip'" :class="{active:uploadKind==='zip'}" @click="uploadKind='zip'"><el-icon><Files/></el-icon><span>ZIP 导入</span></button>
