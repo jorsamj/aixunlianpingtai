@@ -564,36 +564,15 @@ def test_runner_build_and_inspect_accept_current_task_and_jar_missing_task_attem
 
 
 @pytest.mark.parametrize("action", ["build", "inspect"])
-def test_runner_build_and_inspect_accept_complete_job_identity_without_attempt_proof_dir(tmp_path, action):
+def test_runner_build_and_inspect_reject_complete_job_without_attempt_proof_dir(tmp_path, action):
     profile = _profile(tmp_path)
     work, _, version_dir = _authorized_work(
         tmp_path, profile, attempt=2, write_anchor=False,
-        job_extra={"target": _MISSING, "attempt": 2},
+        job_extra={"attempt": 2},
     )
     shutil.rmtree(version_dir)
     request = _build_request(profile, work, tmp_path, attempt=2, action=action)
-    validated = cr.validate_request(request, profile, caller_uid=1000, allowed_uids={1000})
-    assert validated["task_id"] == "job12345" and validated["attempt"] == 2
-
-    class ImageOk:
-        returncode = 0
-        stdout = "sha256:" + "a" * 64 + "|[]\n"
-
-    def executor(command, timeout, cancel):
-        if action == "build":
-            output_dir = None
-            for index, item in enumerate(command):
-                if item == "--mount" and "dst=/work/output" in command[index + 1]:
-                    output_dir = Path(command[index + 1].split("src=", 1)[1].split(",", 1)[0])
-            assert output_dir is not None
-            (output_dir / "mlu370-s4-fp16.mm_model").write_bytes(b"built-model")
-        return 0, _receipt(action), ""
-
-    result = cr.execute_request(
-        request, profile, caller_uid=1000, allowed_uids={1000},
-        run_command=lambda cmd: ImageOk(), executor=executor,
-    )
-    assert result["status"] == "OK", result
+    _assert_rejected_before_executor(profile, request)
 
 
 def test_trusted_worker_entry_publishes_attempt_authorization_accepted_by_runner(tmp_path, monkeypatch):

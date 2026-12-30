@@ -115,17 +115,14 @@ def _authorize_task_execution(profile: dict, *, project_id: str, job_id: str, ta
             or (job_target and job_target != "cambricon")):
         raise RunnerRejected("受控 runner 转换 job 回执的项目、任务或目标不匹配",
                              reason_code="MAGICMIND_TASK_AUTHORIZATION_REJECTED")
-    has_task_id = job.get("task_id") not in (None, "")
-    if has_task_id and str(job.get("task_id")) != task_id:
+    if job.get("task_id") not in (None, "") and str(job.get("task_id")) != task_id:
         raise RunnerRejected("受控 runner job 回执的任务 ID 与请求不一致",
                              reason_code="MAGICMIND_TASK_AUTHORIZATION_REJECTED")
-    has_attempt = False
     for key in ("attempt", "execution_attempt"):
         if key in job and job.get(key) is not None:
             if type(job.get(key)) is not int or int(job.get(key)) != attempt:
                 raise RunnerRejected("受控 runner job 回执的尝试序号与请求不一致",
                                      reason_code="MAGICMIND_TASK_AUTHORIZATION_REJECTED")
-            has_attempt = True
     status = str(job.get("status") or "").strip().lower()
     if status in _TERMINAL_JOB_STATUSES:
         raise RunnerRejected("受控 runner 拒绝已终态转换 job 的执行授权",
@@ -145,11 +142,6 @@ def _authorize_task_execution(profile: dict, *, project_id: str, job_id: str, ta
     except RunnerRejected as error:
         raise RunnerRejected("受控 runner 执行授权路径包含符号链接或越界",
                              reason_code="MAGICMIND_TASK_AUTHORIZATION_REJECTED") from error
-    # The current trusted Worker entry publishes the immutable attempt anchor.
-    # A complete legacy job.json remains usable only when no attempt-proof
-    # directory exists; otherwise the exact current attempt must be present.
-    if (has_task_id and has_attempt) and not version_dir.exists() and not version_dir.is_symlink():
-        return {}
     if not anchor_path.exists() or not version_dir.exists():
         raise RunnerRejected("受控 runner 缺少当前任务与尝试的权威执行授权记录",
                              reason_code="MAGICMIND_TASK_AUTHORIZATION_REJECTED")
