@@ -1,8 +1,10 @@
 import hashlib
+import importlib.util
 import json
 import os
 import shutil
 import socket
+import stat
 import sys
 import threading
 import time
@@ -36,7 +38,8 @@ def _profile(tmp_path, **overrides):
         "container_python": "/opt/magicmind/bin/python", "python_version": "3.10.0",
         "sdk_version": "1.14.2", "board": "mlu370-s4", "arch": "mtp_372", "precision": "fp16",
         "runner_socket": str(tmp_path / "runner.sock"), "entry_script": str(entry),
-        "work_root": str(work_root), "container_user": "65532:65532",
+        "work_root": str(work_root), "container_user": "1001:1002",
+        "runner_socket_gid": 1002, "docker_socket_gid": 1003,
         "limits": {"timeout_seconds": 30, "cpu": 1, "memory_mb": 1024, "pids": 64, "disk_mb": 1024},
         "device_policy": {"mode": "none"},
         "docker_binary": str(docker_binary), "docker_socket": str(tmp_path / "docker.sock"),
@@ -144,6 +147,13 @@ def test_container_profile_requires_immutable_digest_fixed_sdk_and_unprivileged(
         _profile(tmp_path, device_policy={"mode": "privileged"})
     with pytest.raises(cc.CambriconContainerError):
         _profile(tmp_path, container_user="0:0")
+    with pytest.raises(cc.CambriconContainerError) as missing_gid:
+        _profile(tmp_path, runner_socket_gid=None)
+    assert missing_gid.value.reason_code == "MAGICMIND_PROFILE_INVALID"
+    with pytest.raises(cc.CambriconContainerError):
+        _profile(tmp_path, docker_socket_gid=1002)
+    with pytest.raises(cc.CambriconContainerError):
+        _profile(tmp_path, container_user="1001:1003")
     with pytest.raises(cc.CambriconContainerError):
         _profile(tmp_path, image_digest="sha256:" + "a" * 64, extra_field="reject")
     with pytest.raises(cc.CambriconContainerError) as docker_missing:
@@ -173,7 +183,7 @@ def test_runner_validates_caller_actions_paths_symlinks_and_builds_locked_comman
     assert "--privileged" not in command
     assert all(profile["docker_socket"] not in mount for mount in mounts)
     assert "dst=/var/run/docker.sock" not in joined and "docker.sock" not in " ".join(mounts)
-    assert "--user 65532:65532" in joined
+    assert "--user 1001:1002" in joined
     assert profile["image_digest"] in command
     assert "@" + profile["image_digest"] not in joined
     assert "dst=/work/input/magicmind-input.onnx,readonly" in joined
@@ -800,7 +810,9 @@ def test_runner_resolves_local_image_id_and_repo_digest_without_repository_at_im
     repo = cr.resolve_image(profile, run_command=lambda cmd: _completed(stdout=repo_stdout))
     assert str(repo) == local_id
     assert repo.image_id == repo_local_id and repo.execution_reference == repo_local_id
-    command = cr.build_docker_command(profile, request, validated, resolved_image_id=repo.execution_reference)
+    request2 = _build_request(profile, work, tmp_path, attempt=2, request_id="mm_" + "c" * 32)
+    validated2 = cr.validate_request(request2, profile, caller_uid=1000, allowed_uids={1000})
+    command = cr.build_docker_command(profile, request2, validated2, resolved_image_id=repo.execution_reference)
     assert repo_local_id in command
     assert f"registry.local/magicmind@{local_id}" not in command
 
@@ -924,23 +936,96 @@ def test_runner_executor_streams_bounded_output_and_cancels_with_cleanup(tmp_pat
     assert cleanup_calls == [("mlu370-fixed", "req12345678")]
 
 
-def test_runner_prepares_writable_non_root_output_directory(tmp_path, monkeypatch):
+def _fake_stat(uid=1001, gid=1002, mode=0o40770, file_mode=None):
+    if file_mode is not None:
+        mode = stat.S_IFREG | file_mode
+    return SimpleNamespace(st_uid=uid, st_gid=gid, st_mode=mode)
+
+
+def test_runner_prepares_mapped_output_directories_without_world_write(tmp_path, monkeypatch):
     profile = _profile(tmp_path)
     work, _, _ = _authorized_work(tmp_path, profile, attempt=2)
     request = _build_request(profile, work, tmp_path, attempt=2)
     validated = cr.validate_request(request, profile, caller_uid=1000, allowed_uids={1000})
-    monkeypatch.setattr(cr.os, "chown", lambda *args, **kwargs: (_ for _ in ()).throw(PermissionError("unprivileged")),
-                        raising=False)
+    calls = []
+    monkeypatch.setattr(cr, "_posix_output_permissions_enforced", lambda: True)
+    monkeypatch.setattr(cr.os, "geteuid", lambda: 1001, raising=False)
+    monkeypatch.setattr(cr.os, "chown", lambda *args, **kwargs: calls.append(("chown", args)), raising=False)
+    monkeypatch.setattr(cr.os, "chmod", lambda path, mode: calls.append(("chmod", path.name, mode)))
+    monkeypatch.setattr(cr, "_stat_identity", lambda path: _fake_stat())
     command = cr.build_docker_command(profile, request, validated, resolved_image_id=profile["image_digest"])
     output_index = next(index for index, item in enumerate(command)
                         if item == "--mount" and "dst=/work/output" in command[index + 1])
     mount_value = command[output_index + 1]
     output_dir = Path(mount_value.split("src=", 1)[1].split(",", 1)[0])
+    runner_root = output_dir.parent
     assert output_dir.is_dir() and output_dir != work
     assert output_dir.is_relative_to(work.resolve())
     assert output_dir != (work / ".magicmind-runner").resolve()
-    assert output_dir.stat().st_mode & 0o002
-    assert output_dir.stat().st_mode & 0o020
+    assert runner_root.name == ".magicmind-runner"
+    assert ("chown", (runner_root, 1001, 1002)) in calls
+    assert ("chown", (output_dir, 1001, 1002)) in calls
+    assert ("chmod", runner_root.name, 0o770) in calls
+    assert ("chmod", output_dir.name, 0o770) in calls
+    assert all(mode != 0o777 for kind, *rest in calls if kind == "chmod" for mode in rest)
+
+
+def test_runner_rejects_output_permission_mismatch_before_executor(tmp_path, monkeypatch):
+    profile = _profile(tmp_path)
+    work, _, _ = _authorized_work(tmp_path, profile, attempt=2)
+    request = _build_request(profile, work, tmp_path, attempt=2)
+    executor_called = []
+    monkeypatch.setattr(cr, "_posix_output_permissions_enforced", lambda: True)
+    monkeypatch.setattr(cr.os, "geteuid", lambda: 2000, raising=False)
+    result = cr.execute_request(
+        request, profile, caller_uid=1000, allowed_uids={1000}, skip_image_verify=True,
+        executor=lambda *args: executor_called.append(args) or (0, _receipt("build"), ""),
+    )
+    assert result["status"] == "REJECTED"
+    assert result["reason_code"] == "MAGICMIND_OUTPUT_PERMISSION_REJECTED"
+    assert executor_called == []
+
+
+def test_runner_rejects_os_chown_failure_before_executor(tmp_path, monkeypatch):
+    profile = _profile(tmp_path)
+    work, _, _ = _authorized_work(tmp_path, profile, attempt=2)
+    request = _build_request(profile, work, tmp_path, attempt=2)
+    executor_called = []
+    monkeypatch.setattr(cr, "_posix_output_permissions_enforced", lambda: True)
+    monkeypatch.setattr(cr.os, "geteuid", lambda: 1001, raising=False)
+    monkeypatch.setattr(cr.os, "chown", lambda *args, **kwargs: (_ for _ in ()).throw(PermissionError("denied")),
+                        raising=False)
+    result = cr.execute_request(
+        request, profile, caller_uid=1000, allowed_uids={1000}, skip_image_verify=True,
+        executor=lambda *args: executor_called.append(args) or (0, _receipt("build"), ""),
+    )
+    assert result["status"] == "REJECTED"
+    assert result["reason_code"] == "MAGICMIND_OUTPUT_PERMISSION_REJECTED"
+    assert executor_called == []
+
+
+def test_runner_secures_artifact_permissions_and_rejects_bad_owner(tmp_path, monkeypatch):
+    profile = _profile(tmp_path)
+    work, _, _ = _authorized_work(tmp_path, profile, attempt=2)
+    artifact = work / ".magicmind-runner" / "mm_request123" / "mlu370-s4-fp16.mm_model"
+    artifact.parent.mkdir(parents=True)
+    artifact.write_bytes(b"built-model")
+    calls = []
+    monkeypatch.setattr(cr, "_posix_output_permissions_enforced", lambda: True)
+    monkeypatch.setattr(cr.os, "chmod", lambda path, mode: calls.append((path, mode)))
+    monkeypatch.setattr(cr, "_stat_identity", lambda path: _fake_stat(file_mode=0o640))
+    cr._secure_output_file(artifact, profile)
+    assert calls == [(artifact, 0o640)]
+
+    monkeypatch.setattr(cr, "_stat_identity", lambda path: _fake_stat(uid=65532, file_mode=0o640))
+    with pytest.raises(cr.RunnerRejected) as wrong_owner:
+        cr._secure_output_file(artifact, profile)
+    assert wrong_owner.value.reason_code == "MAGICMIND_OUTPUT_PERMISSION_REJECTED"
+
+    monkeypatch.setattr(cr, "_stat_identity", lambda path: _fake_stat(file_mode=0o666))
+    with pytest.raises(cr.RunnerRejected) as bad_mode:
+        cr._secure_output_file(artifact, profile)
+    assert bad_mode.value.reason_code == "MAGICMIND_OUTPUT_PERMISSION_REJECTED"
 
 
 def test_runner_transport_separates_connect_timeout_from_task_budget(monkeypatch):
@@ -1018,3 +1103,153 @@ def test_runner_execute_timeout_reports_cleanup_unknown_when_not_verified(tmp_pa
     )
     assert verified["status"] == "TIMED_OUT"
     assert verified["cleanup"]["status"] == "VERIFIED_STOPPED" and verified["cleanup_verified"] is True
+
+
+def _preflight_module():
+    path = Path(__file__).resolve().parents[2] / "tools" / "cambricon_runner_preflight.py"
+    spec = importlib.util.spec_from_file_location("cambricon_runner_preflight_under_test", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _preflight_fixture(tmp_path):
+    root = tmp_path / "installed"
+    root.mkdir()
+    profile_file = root / "profile.json"
+    entry = root / "entry.py"
+    docker = root / "docker"
+    script = root / "platform_core" / "cambricon_runner.py"
+    script.parent.mkdir(parents=True)
+    runner_python = root / "python"
+    unit = root / "magicmind-runner.service"
+    work_root = tmp_path / "data"
+    runner_parent = tmp_path / "run" / "magicmind-runner"
+    runner_parent.mkdir(parents=True)
+    runner_socket = runner_parent / "runner.sock"
+    docker_socket = tmp_path / "run" / "magicmind-docker" / "docker.sock"
+    docker_socket.parent.mkdir(parents=True)
+    docker_socket.write_text("", encoding="utf-8")
+    for path in (entry, docker, runner_python):
+        path.write_text("# fixture\n", encoding="utf-8")
+    script.write_text("# fixture\n", encoding="utf-8")
+    work_root.mkdir()
+    profile = {
+        "schema": cc.PROFILE_SCHEMA, "id": "mlu370-fixed",
+        "image": "registry.local/magicmind:1.14.2",
+        "image_digest": "sha256:" + "a" * 64,
+        "container_python": "/opt/magicmind/bin/python", "python_version": "3.10.0",
+        "sdk_version": "1.14.2", "board": "mlu370-s4", "arch": "mtp_372", "precision": "fp16",
+        "runner_socket": str(runner_socket), "entry_script": str(entry),
+        "work_root": str(work_root), "container_user": "1001:1002",
+        "runner_socket_gid": 1002, "docker_socket_gid": 1003,
+        "limits": {"timeout_seconds": 30, "cpu": 1, "memory_mb": 1024, "pids": 64, "disk_mb": 1024},
+        "device_policy": {"mode": "none"},
+        "docker_binary": str(docker), "docker_socket": str(docker_socket),
+    }
+    profile_file.write_text(json.dumps(profile), encoding="utf-8")
+    unit.write_text(
+        "[Service]\nUser=magicmind-runner\nGroup=magicmind-callers\n"
+        "SupplementaryGroups=magicmind-docker\nRuntimeDirectory=magicmind-runner\n"
+        "RuntimeDirectoryMode=0750\n"
+        "ExecStart=/opt/magicmind-runner/venv/bin/python -m platform_core.cambricon_runner "
+        "--profile /etc/magicmind-runner/profile.json --allowed-uid 5000\n",
+        encoding="utf-8",
+    )
+    return {
+        "profile_file": profile_file, "profile": profile, "script": script,
+        "runner_python": runner_python, "unit": unit, "work_root": work_root,
+        "runner_parent": runner_parent, "runner_socket": runner_socket,
+        "docker_socket": docker_socket,
+    }
+
+
+def test_preflight_validates_two_authorization_chains_and_reports_specific_failures(tmp_path, monkeypatch):
+    pf = _preflight_module()
+    fixture = _preflight_fixture(tmp_path)
+    profile = fixture["profile"]
+    monkeypatch.setattr(pf, "_posix_preflight_enabled", lambda: True)
+    monkeypatch.setattr(pf, "_admin_path_check", lambda path_value, **kwargs: {
+        "path": path_value, "kind": kwargs.get("kind", ""), "ok": True, "reasons": []})
+    monkeypatch.setattr(pf, "_lookup_user", lambda name: {
+        "magicmind-runner": SimpleNamespace(pw_uid=1001, pw_gid=1002),
+        "vipuser": SimpleNamespace(pw_uid=5000, pw_gid=1002),
+    }[name])
+    groups = {
+        1002: SimpleNamespace(gr_name="magicmind-callers", gr_gid=1002),
+        1003: SimpleNamespace(gr_name="magicmind-docker", gr_gid=1003),
+    }
+    monkeypatch.setattr(pf, "_lookup_group_by_gid", lambda gid: groups[gid])
+    monkeypatch.setattr(pf, "_lookup_group_by_name", lambda name: {
+        "magicmind-callers": groups[1002], "magicmind-docker": groups[1003],
+    }[name])
+    monkeypatch.setattr(pf, "_user_group_gids", lambda name: {
+        "magicmind-runner": {1002, 1003}, "vipuser": {1002},
+    }[name])
+    stats = {
+        str(fixture["docker_socket"]): SimpleNamespace(st_mode=stat.S_IFSOCK | 0o660, st_uid=0, st_gid=1003),
+        str(fixture["runner_parent"]): SimpleNamespace(st_mode=stat.S_IFDIR | 0o750, st_uid=1001, st_gid=1002),
+        str(fixture["work_root"]): SimpleNamespace(st_mode=stat.S_IFDIR | 0o2770, st_uid=5000, st_gid=1002),
+    }
+
+    def fake_stat(path):
+        key = str(path)
+        if key == str(fixture["runner_socket"]):
+            raise FileNotFoundError(key)
+        return stats[key]
+
+    monkeypatch.setattr(pf, "_stat_identity", fake_stat)
+    image = SimpleNamespace(image_id=profile["image_digest"],
+                            execution_reference=profile["image_digest"],
+                            repo_digests=(), repo_tags=(profile["image"],))
+    monkeypatch.setattr(cr, "resolve_image", lambda prof, **kwargs: image)
+    report = pf.preflight(
+        str(fixture["profile_file"]), runner_script=str(fixture["script"]),
+        runner_python=str(fixture["runner_python"]), unit_file=str(fixture["unit"]),
+    )
+    assert report["ok"] is True, report
+    checks = {item["kind"]: item for item in report["checks"]}
+    assert checks["runner_authorization_groups"]["ok"] is True
+    assert checks["worker_authorization_groups"]["ok"] is True
+    assert checks["systemd_unit"]["ok"] is True
+    assert checks["docker_socket"]["ok"] is True
+    assert checks["runner_socket"]["status"] == "ABSENT_BEFORE_START"
+    assert checks["fixed_image_identity"]["ok"] is True
+
+    # Chain separation: vipuser in magicmind-docker must fail, as must runner
+    # missing magicmind-docker membership.
+    monkeypatch.setattr(pf, "_user_group_gids", lambda name: {
+        "magicmind-runner": {1002}, "vipuser": {1002, 1003},
+    }[name])
+    failed = pf.preflight(
+        str(fixture["profile_file"]), runner_script=str(fixture["script"]),
+        runner_python=str(fixture["runner_python"]), unit_file=str(fixture["unit"]),
+    )
+    reasons = " ".join(r for item in failed["checks"] for r in item.get("reasons", []))
+    assert "RUNNER_NOT_IN_DOCKER_GROUP:1003" in reasons
+    assert "WORKER_IN_DOCKER_GROUP_FORBIDDEN:1003" in reasons
+    assert failed["ok"] is False
+
+    # Socket/dir ownership, unit presence and fixed image identity failures
+    # produce concrete reasons rather than a generic failure.
+    monkeypatch.setattr(pf, "_user_group_gids", lambda name: {
+        "magicmind-runner": {1002, 1003}, "vipuser": {1002},
+    }[name])
+    stats[str(fixture["docker_socket"])] = SimpleNamespace(
+        st_mode=stat.S_IFSOCK | 0o666, st_uid=0, st_gid=1002)
+    stats[str(fixture["work_root"])] = SimpleNamespace(
+        st_mode=stat.S_IFDIR | 0o777, st_uid=5000, st_gid=1003)
+    monkeypatch.setattr(cr, "resolve_image", lambda prof, **kwargs: (_ for _ in ()).throw(
+        cr.RunnerRejected("identity mismatch", reason_code="MAGICMIND_IMAGE_IDENTITY_MISMATCH")))
+    broken = pf.preflight(
+        str(fixture["profile_file"]), runner_script=str(fixture["script"]),
+        runner_python=str(fixture["runner_python"]), unit_file=None,
+    )
+    reasons = " ".join(r for item in broken["checks"] for r in item.get("reasons", []))
+    assert "SYSTEMD_UNIT_NOT_PROVIDED" in reasons
+    assert "DOCKER_SOCKET_GROUP_GID_MISMATCH:1002" in reasons
+    assert "DOCKER_SOCKET_MODE_INVALID:0666" in reasons
+    assert "WORK_ROOT_MODE_INVALID:0777" in reasons
+    assert "WORK_ROOT_GROUP_GID_MISMATCH:1003" in reasons
+    assert "MAGICMIND_IMAGE_IDENTITY_MISMATCH" in reasons
+    assert broken["ok"] is False

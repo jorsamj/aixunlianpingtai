@@ -38,7 +38,7 @@ _PROFILE_KEYS = {
     "schema", "id", "image", "image_digest", "container_python", "python_version",
     "sdk_version", "board", "arch", "precision", "runner_socket", "entry_script",
     "work_root", "container_user", "limits", "device_policy",
-    "docker_binary", "docker_socket",
+    "docker_binary", "docker_socket", "runner_socket_gid", "docker_socket_gid",
 }
 
 
@@ -117,6 +117,30 @@ def validate_profile(raw) -> dict:
     container_user = _require_string(raw.get("container_user") or "65532:65532", "container_user", max_length=32)
     if not re.fullmatch(r"[1-9][0-9]*:[0-9]+", container_user):
         raise CambriconContainerError("受控容器必须以非 root 用户运行", reason_code="MAGICMIND_PROFILE_INVALID")
+    container_uid, container_gid = (int(part) for part in container_user.split(":", 1))
+    if container_uid <= 0 or container_gid <= 0:
+        raise CambriconContainerError("受控容器 UID/GID 映射必须为非 root 数值身份",
+                                      reason_code="MAGICMIND_PROFILE_INVALID")
+    def _gid(name):
+        value = raw.get(name)
+        if type(value) is not int or value <= 0 or value > 2_147_483_647:
+            raise CambriconContainerError(
+                f"受控容器 profile 缺少有效数值 {name}（账号/组授权链路必须显式登记）",
+                reason_code="MAGICMIND_PROFILE_INVALID",
+            )
+        return value
+    runner_socket_gid = _gid("runner_socket_gid")
+    docker_socket_gid = _gid("docker_socket_gid")
+    if container_gid != runner_socket_gid:
+        raise CambriconContainerError(
+            "受控容器 container_user 的 GID 必须等于 runner_socket_gid（调用/收件共享组映射）",
+            reason_code="MAGICMIND_PROFILE_INVALID",
+        )
+    if docker_socket_gid == runner_socket_gid:
+        raise CambriconContainerError(
+            "runner Socket 调用组与独立 Docker Socket 组必须分离，不能共用同一 GID",
+            reason_code="MAGICMIND_PROFILE_INVALID",
+        )
     limits = raw.get("limits") or {}
     if not isinstance(limits, dict) or set(limits) - _LIMIT_KEYS:
         raise CambriconContainerError("受控容器资源限制字段无效", reason_code="MAGICMIND_PROFILE_INVALID")
@@ -140,6 +164,7 @@ def validate_profile(raw) -> dict:
         "work_root": work_root, "container_user": container_user,
         "limits": normalized_limits, "device_policy": dict(device_policy),
         "docker_binary": docker_binary, "docker_socket": docker_socket,
+        "runner_socket_gid": runner_socket_gid, "docker_socket_gid": docker_socket_gid,
     }
 
 

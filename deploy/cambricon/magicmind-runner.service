@@ -7,8 +7,21 @@ After=local-fs.target
 Type=simple
 # Install a root-owned copy of the repository under /opt/magicmind-runner/app;
 # never point ExecStart at a vipuser-writable development checkout.
+#
+# Authorization chain A (vipuser/Worker -> runner Unix Socket):
+#   User=magicmind-runner UID must equal profile.container_user UID.
+#   Group=magicmind-callers GID must equal profile.runner_socket_gid and the
+#   GID in profile.container_user.  vipuser is a member of magicmind-callers;
+#   the runner socket is 0660 magicmind-runner:magicmind-callers.
+#   Per-request output directories are 0770 with the same UID/GID mapping and
+#   artifacts are 0640 so only the mapped container/runner identity and the
+#   receiver/caller group can write/collect them.
+# Authorization chain B (runner service -> independent Docker Socket):
+#   magicmind-runner is in magicmind-docker (GID == profile.docker_socket_gid),
+#   which owns the independent Docker Socket 0660 root:magicmind-docker.
+#   vipuser is NOT in magicmind-docker.  Do not add platform accounts to it.
 User=magicmind-runner
-Group=magicmind-runner
+Group=magicmind-callers
 SupplementaryGroups=magicmind-docker
 WorkingDirectory=/opt/magicmind-runner/app
 Environment=PYTHONPATH=/opt/magicmind-runner/app

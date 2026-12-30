@@ -12,7 +12,9 @@
   "runner_socket": "/run/magicmind-runner/runner.sock",
   "entry_script": "/opt/magicmind-runner/entry/magicmind-entry.py",
   "work_root": "/var/lib/magicmind-platform/data",
-  "container_user": "65532:65532",
+  "container_user": "1001:1002",
+  "runner_socket_gid": 1002,
+  "docker_socket_gid": 1003,
   "limits": {
     "timeout_seconds": 600,
     "cpu": 2,

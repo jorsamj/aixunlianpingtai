@@ -16,6 +16,7 @@ import re
 import select
 import signal
 import socket
+import stat
 import struct
 import subprocess
 import threading
@@ -361,6 +362,67 @@ def verify_image(profile: dict, *, docker_binary: str | None = None, run_command
     return resolve_image(profile, run_command=run_command)
 
 
+def _container_uid_gid(profile: dict) -> tuple[int, int]:
+    try:
+        uid_text, gid_text = str(profile["container_user"]).split(":", 1)
+        uid, gid = int(uid_text), int(gid_text)
+    except (KeyError, ValueError) as error:
+        raise RunnerRejected("受控 runner 容器用户配置无效", reason_code="MAGICMIND_PROFILE_INVALID") from error
+    if uid <= 0 or gid <= 0 or gid != int(profile.get("runner_socket_gid", gid)):
+        raise RunnerRejected("受控 runner 容器用户 UID/GID 映射无效",
+                             reason_code="MAGICMIND_PROFILE_INVALID")
+    return uid, gid
+
+
+def _posix_output_permissions_enforced() -> bool:
+    return os.name == "posix"
+
+
+def _stat_identity(path: Path):
+    return path.stat()
+
+
+def _apply_output_directory_policy(directory: Path, profile: dict) -> None:
+    """Apply an explicit, auditable UID/GID mapping to a request-owned directory.
+
+    The output directory is writable by the mapped container UID (which is the
+    runner service account UID) and the shared receiver/caller GID only; there
+    is no group/world-writable 0777 fallback.  The Worker needs group write on
+    the per-request directory only to rename/remove the received artifact.
+    """
+    uid, gid = _container_uid_gid(profile)
+    if _posix_output_permissions_enforced():
+        effective_uid = os.geteuid()
+        if effective_uid not in {0, uid}:
+            raise RunnerRejected(
+                f"受控 runner 服务 UID {effective_uid} 与 profile 输出映射 UID {uid} 不一致",
+                reason_code="MAGICMIND_OUTPUT_PERMISSION_REJECTED",
+            )
+        try:
+            os.chown(directory, uid, gid)
+            os.chmod(directory, 0o770)
+        except OSError as error:
+            raise RunnerRejected(
+                f"受控 runner 无法建立输出目录 UID/GID 映射 {uid}:{gid}：{error}",
+                reason_code="MAGICMIND_OUTPUT_PERMISSION_REJECTED",
+            ) from error
+        info = _stat_identity(directory)
+        mode = stat.S_IMODE(info.st_mode)
+        if info.st_uid != uid or info.st_gid != gid or mode != 0o770:
+            raise RunnerRejected(
+                f"受控 runner 输出目录权限核验失败：实际 {info.st_uid}:{info.st_gid} {mode:04o}",
+                reason_code="MAGICMIND_OUTPUT_PERMISSION_REJECTED",
+            )
+    else:
+        try:
+            os.chmod(directory, 0o770)
+        except OSError as error:
+            raise RunnerRejected(
+                f"受控 runner 无法设置输出目录权限：{error}",
+                reason_code="MAGICMIND_OUTPUT_PERMISSION_REJECTED",
+            ) from error
+
+
 def _prepare_output_dir(output_dir: Path, profile: dict, validated: dict) -> None:
     work_root = Path(str(validated.get("work_root") or "")).resolve()
     try:
@@ -369,27 +431,81 @@ def _prepare_output_dir(output_dir: Path, profile: dict, validated: dict) -> Non
         raise RunnerRejected("受控 runner 输出目录越界", reason_code="MAGICMIND_PATH_REJECTED") from error
     if output_dir.is_symlink():
         raise RunnerRejected("受控 runner 输出目录不能是符号链接", reason_code="MAGICMIND_SYMLINK_REJECTED")
-    output_dir.mkdir(parents=True, exist_ok=True)
+    runner_root = output_dir.parent
+    if runner_root.name != ".magicmind-runner":
+        raise RunnerRejected("受控 runner 输出目录不在独立请求根下",
+                             reason_code="MAGICMIND_PATH_REJECTED")
+    if runner_root.is_symlink() or (runner_root.exists() and not runner_root.is_dir()):
+        raise RunnerRejected("受控 runner 输出根目录不可用", reason_code="MAGICMIND_PATH_REJECTED")
+    if not runner_root.exists():
+        try:
+            runner_root.mkdir(mode=0o770)
+        except OSError as error:
+            raise RunnerRejected(
+                f"受控 runner 无法在工作目录下建立独立输出根：{error}",
+                reason_code="MAGICMIND_OUTPUT_PERMISSION_REJECTED",
+            ) from error
+    _apply_output_directory_policy(runner_root, profile)
+    try:
+        output_dir.mkdir(mode=0o770, exist_ok=False)
+    except FileExistsError as error:
+        raise RunnerRejected("受控 runner 本轮输出目录已存在，拒绝复用",
+                             reason_code="MAGICMIND_PATH_REJECTED") from error
+    except OSError as error:
+        raise RunnerRejected(
+            f"受控 runner 无法建立本轮独立输出目录：{error}",
+            reason_code="MAGICMIND_OUTPUT_PERMISSION_REJECTED",
+        ) from error
+    try:
+        _apply_output_directory_policy(output_dir, profile)
+    except Exception:
+        try:
+            output_dir.rmdir()
+        except OSError:
+            pass
+        raise
     if output_dir.is_symlink() or not output_dir.is_dir():
         raise RunnerRejected("受控 runner 输出目录不可用", reason_code="MAGICMIND_PATH_REJECTED")
-    os.chmod(output_dir, 0o700)
-    try:
-        uid_text, gid_text = str(profile["container_user"]).split(":", 1)
-        uid, gid = int(uid_text), int(gid_text)
-    except (KeyError, ValueError) as error:
-        raise RunnerRejected("受控 runner 容器用户配置无效", reason_code="MAGICMIND_PROFILE_INVALID") from error
-    if os.name != "nt":
+
+
+def _secure_output_file(path: Path, profile: dict) -> None:
+    """Verify artifact ownership and grant only group read for handoff."""
+    uid, gid = _container_uid_gid(profile)
+    if path.is_symlink() or not path.is_file():
+        raise RunnerRejected("受控 runner 产物缺失或为符号链接",
+                             reason_code="MAGICMIND_OUTPUT_REJECTED")
+    if _posix_output_permissions_enforced():
+        info = _stat_identity(path)
+        if info.st_uid != uid:
+            raise RunnerRejected(
+                f"受控 runner 产物 UID {info.st_uid} 与容器映射 UID {uid} 不一致",
+                reason_code="MAGICMIND_OUTPUT_PERMISSION_REJECTED",
+            )
         try:
-            os.chown(output_dir, uid, gid)
-        except OSError:
-            # Unprivileged runner: keep the directory isolated per request and
-            # writable by the non-root container user instead of failing the
-            # compile on host ownership changes.
-            os.chmod(output_dir, 0o777)
-        else:
-            os.chmod(output_dir, 0o700)
+            if info.st_gid != gid:
+                os.chown(path, -1, gid)
+            os.chmod(path, 0o640)
+        except OSError as error:
+            raise RunnerRejected(
+                f"受控 runner 无法设置产物收件权限 {uid}:{gid}：{error}",
+                reason_code="MAGICMIND_OUTPUT_PERMISSION_REJECTED",
+            ) from error
+        info = _stat_identity(path)
+        if (info.st_uid != uid or info.st_gid != gid
+                or stat.S_IMODE(info.st_mode) != 0o640):
+            raise RunnerRejected(
+                f"受控 runner 产物权限核验失败：实际 {info.st_uid}:{info.st_gid} "
+                f"{stat.S_IMODE(info.st_mode):04o}",
+                reason_code="MAGICMIND_OUTPUT_PERMISSION_REJECTED",
+            )
     else:
-        os.chmod(output_dir, 0o777)
+        try:
+            os.chmod(path, 0o640)
+        except OSError as error:
+            raise RunnerRejected(
+                f"受控 runner 无法设置产物权限：{error}",
+                reason_code="MAGICMIND_OUTPUT_PERMISSION_REJECTED",
+            ) from error
 
 
 def build_docker_command(profile: dict, request: dict, validated: dict,
@@ -686,6 +802,7 @@ def execute_request(request: dict, profile: dict, *, caller_uid: int | None = No
         }
         output = None
         if validated["action"] == "build":
+            _secure_output_file(validated["output_path"], profile)
             output = _file_record(validated["output_path"], validated["work_root"])
         response.update(status="OK", returncode=0, stdout=stdout, stderr=stderr or "",
                         receipt=receipt, observed=observed, output=output)
@@ -729,7 +846,26 @@ def serve_unix_socket(socket_path: str, profile: dict, *, allowed_uids: set[int]
         path.unlink()
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     server.bind(str(path))
-    os.chmod(path, 0o660)
+    try:
+        uid, gid = _container_uid_gid(profile)
+        if _posix_output_permissions_enforced():
+            os.chown(path, uid, gid)
+        os.chmod(path, 0o660)
+        if _posix_output_permissions_enforced():
+            info = _stat_identity(path)
+            if (info.st_uid != uid or info.st_gid != gid
+                    or stat.S_IMODE(info.st_mode) != 0o660):
+                raise OSError(
+                    f"socket identity {info.st_uid}:{info.st_gid} "
+                    f"{stat.S_IMODE(info.st_mode):04o} != {uid}:{gid} 0660"
+                )
+    except OSError as error:
+        server.close()
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise RuntimeError(f"受控 runner Socket 无法绑定调用组授权：{error}") from error
     server.listen(8)
     server.settimeout(0.2)
     if ready_event is not None:

@@ -11,34 +11,102 @@ modify a production service or Docker daemon.
    `/opt/magicmind-runner/venv`. Do not run the privileged service from a
    `vipuser`-writable checkout or another group/world-writable path.
 2. Copy `profile.example.json` to `/etc/magicmind-runner/profile.json` and
-   replace every placeholder with administrator-verified values:
+   replace every placeholder with administrator-verified values. Numeric
+   UID/GID values are explicit and must match the host accounts/groups below:
    - `image_digest` is the full local Image ID (`sha256:<64-hex>`). A Registry
-     RepoDigest is accepted only after `docker --host ... image inspect`
-     resolves that digest on the same daemon to one local Image ID.
+     RepoDigest is accepted only after `docker --host unix://<docker_socket>
+     image inspect` resolves that digest on the same daemon to one local Image
+     ID. A tag in `image` is only a lookup clue; all runs use `--pull=never`
+     and the resolved full local Image ID.
+   - `container_user` is the explicit `runner_uid:caller_gid` mapping, e.g.
+     `1001:1002`. `runner_uid` must be the UID of the dedicated
+     `magicmind-runner` service account; `caller_gid` must equal
+     `runner_socket_gid` (e.g. the `magicmind-callers` group GID). The runner
+     service runs with this UID and primary GID, uses the same numeric identity
+     for the container (`--user`), and creates each request output directory
+     with `0770` ownership `runner_uid:caller_gid`. Output artifacts are
+     normalized to `0640`.
+   - `runner_socket_gid` is the shared caller/receiver group GID
+     (`magicmind-callers`). `vipuser` (the Worker account) is a member of this
+     group and nothing more; this grants chain A: `vipuser -> runner Unix
+     Socket` (socket mode `0660`) and permission to read/rename/remove the
+     received artifact in the per-request directory.
+   - `docker_socket_gid` is the distinct group GID of
+     `magicmind-docker` owning the independent Docker Socket (`0660`,
+     root-owned). Only `magicmind-runner` is a supplementary member of
+     `magicmind-docker`; this grants chain B: `runner -> independent Docker
+     Socket`. `vipuser` and other platform accounts must not join it. The
+     profile validator rejects using the same GID for both chains.
    - `docker_binary` and `docker_socket` are the administrator-owned Docker CLI
-     and its independent Unix Socket. The Web/Worker accounts must not join the
-     Docker group and must not use this socket directly.
+     and its independent Unix Socket. The Web/Worker accounts must not use this
+     socket directly.
    - `entry_script` is a root-owned copy of the fixed MagicMind entry script.
    - `runner_socket` belongs to the runner service and is only shared with the
      configured caller UID(s).
-3. Install `magicmind-runner.service` as an administrator-owned systemd unit.
+3. Prepare the accounts, groups and directories (or equivalent managed
+   provisioning), keeping the two authorization chains separate:
+
+   ```sh
+   groupadd --gid 1002 magicmind-callers
+   groupadd --gid 1003 magicmind-docker
+   useradd --system --uid 1001 --no-create-home --shell /usr/sbin/nologin magicmind-runner
+   usermod -aG magicmind-callers vipuser          # chain A caller only
+   usermod -aG magicmind-docker magicmind-runner  # chain B daemon access only
+   # Do NOT add vipuser or the Web account to magicmind-docker.
+   ```
+
+   The systemd unit sets `User=magicmind-runner`, `Group=magicmind-callers`
+   and `SupplementaryGroups=magicmind-docker`, and creates
+   `/run/magicmind-runner` with owner `magicmind-runner:magicmind-callers` and
+   mode `0750`. The runner socket is `0660` with the same owner/group. Ensure
+   `/var/lib/magicmind-platform/data` (and job work directories) allow the
+   runner and Worker groups to prepare per-request output directories without
+   world-writable permissions; `/var/lib/magicmind-platform/data` is intended
+   to be owned `vipuser:magicmind-callers` with mode `2770` (or stricter
+   equivalent that still lets both mapped accounts create/lookup request
+   directories). The runner refuses with `MAGICMIND_OUTPUT_PERMISSION_REJECTED`
+   before the Docker executor if the mapped UID/GID or `0770`/`0640` policy
+   cannot be established; there is no `0777` fallback.
+4. Install `magicmind-runner.service` as an administrator-owned systemd unit.
    Replace `--allowed-uid 1001` with the explicit non-empty caller UID allowlist
-   (repeat `--allowed-uid` as needed). The service grants only `magicmind-docker`
-   daemon access and uses `NoNewPrivileges=yes` with AF_UNIX-only networking.
-4. Run the read-only preflight before starting the service:
+   (`vipuser` UID; repeat `--allowed-uid` as needed). The service grants only
+   `magicmind-docker` daemon access and uses `NoNewPrivileges=yes` with
+   AF_UNIX-only networking.
+5. Protect the independent Docker Socket as an administrator-managed socket:
+   owner `root`, group `magicmind-docker` (GID equals `docker_socket_gid`) and
+   mode `0660`; verify with `stat -c '%u:%g %a' /run/magicmind-docker/docker.sock`.
+   Verify the fixed image identity read-only on the same daemon with
+   `docker --host unix:///run/magicmind-docker/docker.sock image inspect --format '{{.Id}} {{json .RepoDigests}}' <profile.image>`;
+   it must return the full `sha256:<64-hex>` in `image_digest` (or a RepoDigest
+   mapped to that local Image ID). Missing/mismatched identity fails closed and
+   is never auto-pulled.
+6. Run the read-only preflight before starting the service:
 
    ```sh
    /opt/magicmind-runner/venv/bin/python -s \
      /opt/magicmind-runner/app/tools/cambricon_runner_preflight.py \
      --profile /etc/magicmind-runner/profile.json \
      --runner-script /opt/magicmind-runner/app/platform_core/cambricon_runner.py \
-     --runner-python /opt/magicmind-runner/venv/bin/python
+     --runner-python /opt/magicmind-runner/venv/bin/python \
+     --unit-file /etc/systemd/system/magicmind-runner.service \
+     --runner-user magicmind-runner --worker-user vipuser
    ```
 
    The preflight only reads files and reports JSON; it does not modify the
-   profile, socket, Docker daemon or service. It checks admin ownership/mode,
-   entry script, Docker CLI/socket paths, profile validation and required
-   Python modules.
+   profile, socket, Docker daemon or service. It distinguishes and validates:
+   chain A (worker UID/groups -> `magicmind-callers` GID -> runner socket
+   parent/socket mode and ownership), chain B (runner account membership ->
+   `magicmind-docker` GID -> independent Docker socket owner/group/mode), the
+   systemd unit identity/groups, work-root permissions, profile validation,
+   required Python modules and fixed image identity via read-only
+   `docker image inspect` on the configured endpoint. Missing accounts/groups,
+   wrong owners/modes, mixed authorization groups, unreadable paths and image
+   identity mismatches are reported as concrete reasons (for example
+   `RUNNER_NOT_IN_DOCKER_GROUP`, `WORKER_NOT_IN_RUNNER_SOCKET_GROUP`,
+   `WORKER_IN_DOCKER_GROUP_FORBIDDEN`, `DOCKER_SOCKET_MISSING`,
+   `RUNNER_SOCKET_PARENT_MISSING`, `MAGICMIND_IMAGE_IDENTITY_MISMATCH`).
+   Use `--skip-image-inspect` only for an offline/isolated preflight where the
+   daemon cannot be contacted; that result is explicitly marked `NOT_VERIFIED`.
 
 ## Rollback / revocation
 
