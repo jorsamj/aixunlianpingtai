@@ -320,6 +320,58 @@ test('algorithm library keeps conversion creation and opens the matching version
   await expect(nativeJobRow).toBeVisible();
  });
 
+test('algorithm library conversion history dialog binds the selected version and does not show the previous version records after switching',async({page})=>{
+ await assets(page);
+ const versions=[
+  {id:'v',algorithm_id:'a',version_name:'版本 V1',training_status:'SUCCEEDED',framework:'ultralytics',has_model:true},
+  {id:'v2',algorithm_id:'a',version_name:'版本 V2',training_status:'SUCCEEDED',framework:'ultralytics',has_model:true},
+ ];
+ const algorithm={id:'a',name:'算法 A',algorithm_type:'yolo_ultralytics',source_type:'local',trainable:true,version_count:2,
+  current_version_id:'v2',current_version:{id:'v2',version_name:'版本 V2'},editable:true};
+ const historyRequests:string[]=[];
+ const versionPage=(versionId:string,versionName:string,jobId:string)=>({...historyPage,
+  version_id:versionId,version:{id:versionId,version_name:versionName},total:1,
+  items:[{...deployment,id:jobId,source_identity:{...deployment.source_identity,algorithm_id:'a',version_id:versionId}}]});
+ await page.route('**/api/**',route=>{
+  const path=new URL(route.request().url()).pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+  if(path==='/api/v12/projects/p/algorithms')return route.fulfill({json:{ok:true,project_id:'p',items:[algorithm],total:1,page:1,page_size:10,filter_options:{algorithm_type:['yolo_ultralytics'],industry:[]}}});
+  if(path==='/api/v12/projects/p/algorithms/a')return route.fulfill({json:{ok:true,project_id:'p',algorithm,items:versions,total:2,page:1,page_size:20,versions_deferred:false}});
+  if(path.startsWith('/api/v42/projects/p/algorithms/a/versions/')&&path.endsWith('/deployments')){
+   const versionId=path.split('/').at(-2)!;
+   historyRequests.push(versionId);
+   return route.fulfill({json:versionId==='v'?versionPage('v','版本 V1','job-v'):versionPage('v2','版本 V2','job-v2')});
+  }
+  if(path==='/api/v42/projects/p/algorithms/a/training-totals')return route.fulfill({json:{project_id:'p',algorithm_id:'a',successful_training_count:1,total_epochs:10,training_material_count:1,unique_training_material_count:1,training_time_seconds:null}});
+  return route.fulfill({status:404,json:{detail:'unexpected '+path}});
+ });
+ await page.goto('/app/#/projects/p/algorithms');
+ await page.getByRole('link',{name:'算法 A',exact:true}).click();
+ const detailDialog=page.getByRole('dialog',{name:'算法 A',exact:true});
+ await expect(detailDialog).toBeVisible();
+ await detailDialog.getByRole('row',{name:/版本 V1/}).getByRole('button',{name:'转换',exact:true}).click();
+ const historyDialog=page.getByRole('dialog',{name:'转换记录',exact:true});
+ await expect(historyDialog).toBeVisible();
+ await expect(page).toHaveURL(/algorithm=a&conversions=v$/);
+ await expect(historyDialog.getByRole('button',{name:'查看转换job-v详情',exact:true})).toBeVisible();
+ await expect(historyDialog.getByRole('button',{name:'查看转换job-v2详情',exact:true})).toHaveCount(0);
+ await expect(historyDialog.locator('.conversion-record-identity strong')).toHaveText('a');
+ await expect(historyDialog.locator('.conversion-record-identity span')).toHaveText('v');
+ expect(historyRequests).toEqual(['v']);
+ await historyDialog.getByRole('button',{name:'关闭',exact:true}).click();
+ await expect(historyDialog).toBeHidden();
+ await expect(page).not.toHaveURL(/conversions=/);
+ await detailDialog.getByRole('row',{name:/版本 V2/}).getByRole('button',{name:'转换',exact:true}).click();
+ await expect(historyDialog).toBeVisible();
+ await expect(page).toHaveURL(/algorithm=a&conversions=v2$/);
+ await expect(historyDialog.getByRole('button',{name:'查看转换job-v2详情',exact:true})).toBeVisible();
+ await expect(historyDialog.getByRole('button',{name:'查看转换job-v详情',exact:true})).toHaveCount(0);
+ await expect(historyDialog.locator('.conversion-record-identity strong')).toHaveText('a');
+ await expect(historyDialog.locator('.conversion-record-identity span')).toHaveText('v2');
+ expect(historyRequests).toEqual(['v','v2']);
+});
+
 
 test('imported external conversion pages reset to page one when the filter is submitted',async({page})=>{
  await assets(page);

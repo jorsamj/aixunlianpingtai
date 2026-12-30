@@ -44,6 +44,17 @@ async function checkZoom(request, info, zoom) {
           progress: 35, created_at: '2026-12-18T03:00:00Z', outputs: []},
       ],
     }}));
+    await page.route('**/api/v39/projects/*/deploy/jobs/conv-zoom', route => route.fulfill({json: {
+      id: 'conv-zoom', project_id: projectId, target: 'onnx', target_name: 'ONNX', status: 'SUCCEEDED',
+      stage: 'completed', progress: 100, task_status: 'SUCCEEDED', durable_status: 'SUCCEEDED',
+      conversion_status: 'completed', validation_status: 'passed', numeric_status: 'matched',
+      publication_status: 'recorded', runtime_verified: true, hardware_verified: false,
+      source_name: '版本 V1', resource_name: '隔离转换资源', worker_id: 'worker-zoom',
+      created_at: '2026-12-18T02:00:00Z', started_at: '2026-12-18T02:00:10Z', finished_at: '2026-12-18T02:01:00Z',
+      source_identity: {source_id: 'source-zoom', sha256: 'a'.repeat(64), algorithm_id: 'algo-zoom', version_id: 'v-zoom'},
+      params: {precision: 'fp16'}, requested_params: {precision: 'fp16'}, execution_evidence: {},
+      outputs: [], outputs_truncated: false, error: null, message: null, resource_wait_reason: null,
+    }}));
     await page.goto(`${origin}/app/#/projects/${projectId}/algorithms`);
     await expect(page.locator('.algorithm-card')).toHaveCount(1);
     await expect(page.locator('.algorithm-card')).toContainText('真实缩放验收算法');
@@ -110,8 +121,8 @@ async function checkZoom(request, info, zoom) {
     await rowMore.click();
     const rowMenu=page.getByRole('menu').last();
     await expect(rowMenu).toBeVisible();
-    await expect(rowMenu.getByRole('menuitem', {name: '查看详情', exact: true})).toBeVisible();
     await expect(rowMenu.getByRole('menuitem', {name: '任务日志', exact: true})).toBeVisible();
+    await expect(rowMenu.getByRole('menuitem', {name: '查看详情', exact: true})).toHaveCount(0);
     const menuBox=await rowMenu.boundingBox();
     const rowMenuViewport=await page.evaluate(()=>({width:innerWidth,height:innerHeight}));
     expect(menuBox && menuBox.x >= -1 && menuBox.y >= -1 && menuBox.x + menuBox.width <= rowMenuViewport.width + 1
@@ -121,11 +132,53 @@ async function checkZoom(request, info, zoom) {
     await expect(rowMenu).toBeHidden();
     await expect(history).toBeVisible();
     await expect(rowMore).toBeFocused();
-    await recordRows.first().getByRole('button', {name: '查看转换conv-zoom详情', exact: true}).click();
-    const conversionDetail=page.getByRole('dialog', {name: '转换任务详情', exact: true});
-    await expect(conversionDetail).toBeVisible();
-    await conversionDetail.getByRole('button', {name: '关闭', exact: true}).click();
-    await expect(conversionDetail).toBeHidden();
+    const inlineDetailTrigger=recordRows.first().getByRole('button', {name: '查看转换conv-zoom详情', exact: true});
+    await inlineDetailTrigger.scrollIntoViewIfNeeded();
+    await expect(inlineDetailTrigger).toBeVisible();
+    await expect(inlineDetailTrigger).toBeInViewport();
+    await expect(inlineDetailTrigger).toHaveAttribute('aria-expanded', 'false');
+    await inlineDetailTrigger.click();
+    await expect(page).toHaveURL(/conversion_job=conv-zoom/);
+    await expect(page.getByRole('dialog', {name: '转换任务详情', exact: true})).toHaveCount(0);
+    await expect(history).toBeVisible();
+    const inlineDetail=history.locator('.conversion-detail-panel.embedded');
+    await expect(inlineDetail).toHaveCount(1);
+    await expect(inlineDetail).toBeVisible();
+    const inlineProgress=inlineDetail.getByRole('region', {name: '转换任务进度'});
+    await expect(inlineProgress).toBeVisible();
+    await expect(inlineProgress).toContainText('100%');
+    await expect(inlineDetail).toContainText('任务 conv-zoom');
+    const inlineGeometry=await history.evaluate(node=>{
+      const dialog=node.getBoundingClientRect();
+      const panel=node.querySelector('.conversion-detail-panel.embedded')?.getBoundingClientRect();
+      const body=node.querySelector('.el-dialog__body');
+      return {
+        dialog:{left:dialog.left,right:dialog.right,top:dialog.top,bottom:dialog.bottom},
+        panel:panel?{left:panel.left,right:panel.right,top:panel.top,bottom:panel.bottom}:null,
+        bodyOverflow:body?body.scrollWidth-body.clientWidth:0,
+        documentOverflow:document.documentElement.scrollWidth-innerWidth,
+      };
+    });
+    expect(inlineGeometry.panel, 'inline conversion detail geometry').not.toBeNull();
+    expect(inlineGeometry.panel.left).toBeGreaterThanOrEqual(inlineGeometry.dialog.left-1);
+    expect(inlineGeometry.panel.right).toBeLessThanOrEqual(inlineGeometry.dialog.right+1);
+    expect(inlineGeometry.bodyOverflow).toBeLessThanOrEqual(1);
+    expect(inlineGeometry.documentOverflow).toBeLessThanOrEqual(1);
+    await expect(newConversion).toBeVisible();
+    await expect(inlineDetailTrigger).toHaveAttribute('aria-expanded', 'true');
+    await expect(inlineDetailTrigger).toHaveText('收起');
+    await inlineDetailTrigger.focus();
+    await page.keyboard.press('Enter');
+    await expect(page).not.toHaveURL(/conversion_job=conv-zoom/);
+    await expect(inlineDetail).toHaveCount(0);
+    await expect(inlineDetailTrigger).toHaveAttribute('aria-expanded', 'false');
+    await expect(inlineDetailTrigger).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(page).toHaveURL(/conversion_job=conv-zoom/);
+    await expect(inlineDetail).toBeVisible();
+    await inlineDetailTrigger.click();
+    await expect(page).not.toHaveURL(/conversion_job=conv-zoom/);
+    await expect(inlineDetail).toHaveCount(0);
     await expect(history).toBeVisible();
     await expect(newConversion).toBeVisible();
     await page.screenshot({path: info.outputPath(`experience-r2-conversion-records-${Math.round(zoom * 100)}pct-1280x720.png`), animations: 'disabled'});
