@@ -1,5 +1,11 @@
 # 既有功能保护与 Vue 试点边界
 
+## 2026-12-30 · 寒武纪受控 runner 调用方 UID 与任务执行授权收口（`d14a30beb`）
+
+- **保持一致**：菜单名称/分组/顺序、页面职责、按钮与既有操作入口均未改；原生 `MC_MAGICMIND_PYTHON` 路径、既有 MagicMind 1.14.2/MLU370-S4/FP16 合同、受控容器固定命令白名单、转换任务/API 路径/响应/错误机制、项目隔离、Task 安全核心、数据库 Schema、VERSION、部署门禁与外发准入均保持；probe 继续不读取/挂载任务目录但要求调用方授权。
+- **发现差异（已修复）**：原 runner 在 UID 白名单或对端 UID 缺失时可跳过授权，build/inspect 的 `job.json` 可选且 `task_id`/`attempt` 缺失时不拦截；现启动与请求均强制非空 UID 白名单并用 `SO_PEERCRED` 可信对端 UID，build/inspect 必须核对 job 回执及可信 Worker 入口发布的当前 attempt 最小执行证明（或完整既有 job 身份），所有拒绝均沿用既有 REJECTED 机制且 Docker executor 不调用。无 UI/操作链路变化。
+- **尚未核实**：真实 Linux Unix Socket 握手（Windows 本地跳过，保持 `NOT_VERIFIED`）、真实 MagicMind SDK/固定镜像 probe/build/inspect、MLU370-S4 板端（`HARDWARE_PENDING`）、runner 生产部署/Socket 权限/管理员 profile；未操作 A800、生产服务或正式数据。
+
 ## 2026-12-30 · 转换治理专项批次 2：算能人工续转与寒武纪 MagicMind 受控容器适配（`bf42111a5`）
 
 - **保持一致**：菜单名称/分组/顺序、算法库卡片与版本行入口、转换记录弹窗行内详情/独立详情路由及旧 `conversion_job`/`conversion_detail_tab` 深链、既有 Sophon 续跑/诊断入口、转换资源页权限/选择/准入与旧前端入口；原 Sophon 数值阈值/输出映射/检查点身份合同、原失败任务与指标、正式启用/硬件验收/外发资格边界；原生 `MC_MAGICMIND_PYTHON` 路径与既有 MagicMind 1.14.2/MLU370-S4/FP16 合同；未改菜单/页面结构、Task 安全核心、数据库 Schema、部署空闲门禁、VERSION 或 CI workflow。
