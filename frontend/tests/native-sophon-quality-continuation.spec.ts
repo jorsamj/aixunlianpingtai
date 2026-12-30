@@ -71,3 +71,36 @@ test('quality continuation risk dialog shows bounded evidence and acknowledges b
  await expect(dialog).toHaveCount(0);
  await expect(open).toBeFocused();
 });
+
+test('conversion record row opens the same detail quality flow while ordinary ONNX resume stays separate',async({page})=>{
+ await serve(page);
+ const historyRow={
+  ...job, task_id:'qtask1234567890', source_identity:{source_id:'version::a::v',sha256:'f'.repeat(64),algorithm_id:'a',version_id:'v'},
+  resource_name:'sophon-local',
+ };
+ await page.route('**/api/v42/projects/p/algorithms/a/versions/v/deployments**',route=>route.fulfill({json:{
+  ok:true,project_id:'p',algorithm_id:'a',version_id:'v',version:{id:'v',version_name:'V1'},
+  total:1,page:1,page_size:20,complete:true,filter_options:{},diagnostics:[],items:[historyRow],
+ }}));
+ await page.route(`**/api/v39/projects/p/deploy/jobs/${jobId}`,route=>route.fulfill({json:{
+  ...job,task_id:'qtask1234567890',sophon_resume:['onnx'],
+ }}));
+ await page.goto('/app/#/projects/p/algorithms/a/versions/v/conversions');
+ const rowButton=page.locator(`[data-quality-trigger="${jobId}"]`);
+ await expect(rowButton).toBeVisible();
+ await expect(rowButton).toHaveText('确认风险并继续');
+ await rowButton.click();
+ await expect(page).toHaveURL(new RegExp(`/projects/p/conversions/${jobId}(\\?|$)`));
+ const dialog=page.getByRole('dialog',{name:'确认质量异常并继续编译'});
+ await expect(dialog).toBeVisible();
+ await dialog.getByRole('button',{name:'取消',exact:true}).click();
+ await expect(dialog).toHaveCount(0);
+ await page.getByRole('tab',{name:'执行日志',exact:true}).click();
+ const section=page.getByRole('region',{name:'算能质量异常人工续转'});
+ await expect(section.getByRole('button',{name:'确认风险并继续',exact:true})).toBeVisible();
+ const ordinary=page.getByRole('button',{name:'从 ONNX 续跑',exact:true});
+ await expect(ordinary).toBeVisible();
+ await ordinary.click();
+ await expect(page.getByRole('dialog',{name:'确认 Sophon 转换请求'})).toBeVisible();
+ await expect(page.getByRole('dialog',{name:'确认质量异常并继续编译'})).toHaveCount(0);
+});

@@ -24,6 +24,18 @@ test('Vue and legacy frontends share bounded Sophon quality continuation and con
   assert.match(legacy, /确认风险并继续/);
   assert.match(legacy, /sophonQualityAck/);
   assert.match(legacy, /人工确认续转任务已创建/);
+  const vueHistory = read('frontend/src/views/ConversionHistory.vue');
+  assert.match(vueHistory, /row\.sophon_quality_continuation\?\.available/);
+  assert.match(vueHistory, /data-quality-trigger/);
+  assert.match(vueHistory, /openQualityFromRow/);
+  assert.match(vueHistory, /quality-request/);
+  assert.match(vueDetail, /consumeConversionQualityOpen/);
+  assert.match(legacy, /job\?\.sophon_quality_continuation\?\.available/);
+  assert.match(legacy, /j\.sophon_quality_continuation\?\.available/);
+  assert.match(legacy, /确认风险并继续/);
+  assert.match(legacy, /state\.conv428Jobs/);
+  assert.doesNotMatch(vueHistory, /sophon_quality_confirmation/);
+  assert.match(legacy, /sophon_resume_/);
 
   const vueCard = read('frontend/src/app/ConversionEnvironmentResourceCard.vue');
   const vueEditor = read('frontend/src/components/ConversionResourceEditor.vue');

@@ -13,6 +13,7 @@ import PageHeader from '../components/PageHeader.vue';
 import ReadOnlyFacts from '../components/ReadOnlyFacts.vue';
 import OverflowActionMenu from '../components/OverflowActionMenu.vue';
 import {nativeWorkspaceHref} from './native-workspace';
+import {requestConversionQualityOpen} from '../app/conversion-quality-open';
 const ConversionDetailPanel=createAsyncView(()=>import('../app/ConversionDetailPanel.vue'),'转换任务详情');
 const props=defineProps<{context:BrowseContext;shellHeading?:boolean;inlineDetail?:boolean;selectedJobId?:string;selectedDetailTab?:string}>();
 const api=modelBrowseApi(props.context),reads=useReadScope(props.context);
@@ -56,6 +57,20 @@ function openDetail(row:ConversionRecord){
  if(inline.value){props.context.openConversionDetail?.(row.id);return}
  if(props.context.openConversionDetail){props.context.openConversionDetail(row.id);return}
  record.value=row;
+}
+const qualityOpen=reactive({jobId:'',token:0});
+function qualityRequestFor(jobId:string){return qualityOpen.jobId===jobId?qualityOpen.token:0}
+function openQualityFromRow(row:ConversionRecord){
+ const quality=row.sophon_quality_continuation;
+ if(!quality?.available||quality.existing_job_id)return;
+ if(!inline.value){
+  requestConversionQualityOpen(row.id);
+  openDetail(row);
+  return;
+ }
+ if(!isExpanded(row.id))openDetail(row);
+ qualityOpen.jobId=row.id;
+ qualityOpen.token++;
 }
 function openLog(row:ConversionRecord){const id=row.id;if(!id||!props.context.openConversionLog)return;props.context.openConversionLog(id)}
 function closeInline(){if(!inline.value)return;props.context.closeConversionDetail?.()}
@@ -264,15 +279,15 @@ onBeforeUnmount(()=>{document.removeEventListener('keydown',onDocumentKeydown);a
    <template v-else-if="history">
     <section v-if="linkedOutside" class="conversion-linked-task" aria-label="链接转换任务">
      <div class="conversion-linked-head"><span>链接任务 {{activeJobId}} 不在当前页，正在按当前项目和版本核对身份。</span><el-button size="small" @click="closeInline()">收起</el-button></div>
-     <ConversionDetailPanel :key="'linked:'+activeJobId" :project-id="context.projectId" :job-id="activeJobId" embedded :initial-tab="detailTab" :expected-algorithm-id="selection?.algorithmId" :expected-version-id="selection?.versionId" @changed="load(true)" @tab-change="onDetailTabChange"/>
+     <ConversionDetailPanel :key="'linked:'+activeJobId" :project-id="context.projectId" :job-id="activeJobId" embedded :initial-tab="detailTab" :quality-request="qualityRequestFor(activeJobId)" :expected-algorithm-id="selection?.algorithmId" :expected-version-id="selection?.versionId" @changed="load(true)" @tab-change="onDetailTabChange"/>
     </section>
     <el-table :data="history.items" row-key="id" :expand-row-keys="expandedRowKeys()" :row-class-name="rowClassName" empty-text="当前条件下没有转换记录">
-     <el-table-column type="expand" width="1" class-name="conversion-expand-col"><template #default="{row}"><div class="conversion-inline-wrap"><ConversionDetailPanel v-if="inline&&row.id===activeJobId" :key="'inline:'+row.id" :project-id="context.projectId" :job-id="row.id" embedded :initial-tab="detailTab" @changed="load(true)" @tab-change="onDetailTabChange"/></div></template></el-table-column>
+     <el-table-column type="expand" width="1" class-name="conversion-expand-col"><template #default="{row}"><div class="conversion-inline-wrap"><ConversionDetailPanel v-if="inline&&row.id===activeJobId" :key="'inline:'+row.id" :project-id="context.projectId" :job-id="row.id" embedded :initial-tab="detailTab" :quality-request="qualityRequestFor(row.id)" @changed="load(true)" @tab-change="onDetailTabChange"/></div></template></el-table-column>
      <el-table-column label="目标 / 精度" min-width="155"><template #default="{row}">{{ row.target_name||row.target||'未记录' }}<small class="browse-secondary">{{ shownValue(row.params?.chip||row.params?.soc_version) }} · {{ shownValue(row.params?.precision) }}</small></template></el-table-column>
      <el-table-column label="执行状态" min-width="140"><template #default="{row}"><el-tag :type="statusTone(row.status)" effect="plain" :title="row.status||'状态未提供'">{{ stateLabel(row.status) }}</el-tag><small class="browse-secondary"><span :title="row.stage||'阶段未提供'">{{ stageLabel(row.stage) }}</span></small><small v-if="row.error" class="browse-secondary history-ellipsis conversion-row-error" :title="row.error">{{ row.error }}</small></template></el-table-column>
      <el-table-column label="进度" min-width="150"><template #default="{row}"><div v-if="rowProgress(row)!==null" class="conversion-progress-cell"><el-progress :percentage="shownRowProgress(row)" :stroke-width="6" :show-text="false" aria-label="转换进度"/><span>{{ progressText(row) }}</span></div><span v-else class="evidence-note conversion-progress-missing" title="服务端未提供进度">未提供</span></template></el-table-column>
      <el-table-column label="执行耗时 / 资源" min-width="140"><template #default="{row}">{{ elapsedLabel(row) }}<small class="browse-secondary history-ellipsis" :title="row.resource_name||row.worker_id||''">{{ row.resource_name||row.worker_id||'未记录' }}</small></template></el-table-column>
-     <el-table-column label="操作" width="166" align="right" header-align="right"><template #default="{row}"><div class="conversion-row-actions"><el-button class="workspace-action-soft" :data-conversion-trigger="row.id" :aria-label="`查看转换${row.id}详情`" :aria-expanded="inline?isExpanded(row.id):undefined" @click="onRowAction(row)">{{ inline&&isExpanded(row.id)?'收起':'详情' }}</el-button><OverflowActionMenu :label="`更多操作：${row.id}`"><el-dropdown-item v-if="props.context.openConversionLog" @click="openLog(row)">任务日志</el-dropdown-item></OverflowActionMenu></div></template></el-table-column>
+     <el-table-column label="操作" width="300" align="right" header-align="right"><template #default="{row}"><div class="conversion-row-actions"><el-button v-if="row.sophon_quality_continuation?.available&&!row.sophon_quality_continuation.existing_job_id" type="warning" plain :data-quality-trigger="row.id" @click="openQualityFromRow(row)">确认风险并继续</el-button><el-button class="workspace-action-soft" :data-conversion-trigger="row.id" :aria-label="`查看转换${row.id}详情`" :aria-expanded="inline?isExpanded(row.id):undefined" @click="onRowAction(row)">{{ inline&&isExpanded(row.id)?'收起':'详情' }}</el-button><OverflowActionMenu :label="`更多操作：${row.id}`"><el-dropdown-item v-if="props.context.openConversionLog" @click="openLog(row)">任务日志</el-dropdown-item></OverflowActionMenu></div></template></el-table-column>
     </el-table>
     <footer class="preview-pagination"><span>共 {{ history.total }} 条 · 当前版本范围</span><el-pagination layout="prev, pager, next" :pager-count="5" :page-size="20" :total="history.total" :current-page="history.page" @current-change="changePage"/></footer>
    </template>

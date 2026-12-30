@@ -1232,6 +1232,7 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
                     official_transform_status="FAILED", official_tolerance="0.99,0.99",
                     input_record=verification_error.input_record,
                     output_record=verification_error.output_record,
+                    evidence_root=out_dir,
                 )
                 if (quality_continuation is not None
                         and quality.continuation_matches(quality_continuation, exception_record, checkpoint_identity)):

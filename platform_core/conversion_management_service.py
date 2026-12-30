@@ -1438,12 +1438,33 @@ class ConversionManagementService:
             )
         except ValueError as error:
             raise HTTPException(status_code=409, detail=str(error)) from error
+        recomputed_content = quality.evidence_content_identity(
+            context["exception"], context["directory"] / "work",
+        )
+        original_content = context["exception"].get("content_identity")
+        if isinstance(original_content, dict):
+            try:
+                stored_matches = (quality.canonical_json(original_content)
+                                  == quality.canonical_json(recomputed_content))
+            except (TypeError, ValueError):
+                stored_matches = False
+            if not stored_matches:
+                raise HTTPException(
+                    status_code=409,
+                    detail="原失败证据内容与结构化记录不一致，请重新核验原失败证据",
+                )
+        else:
+            # Legacy record without content proof: bind the verified content
+            # only when generated evidence slots exist; otherwise the legacy
+            # exact raw identity comparison remains the fail-closed contract.
+            original_content = recomputed_content if recomputed_content.get("files") else None
         continuation = quality.build_continuation(
             project_id=project_id, original_job_id=context["job"]["id"],
             attempt=context["task"].attempt,
             failure_digest=context["exception"]["failure_digest"],
             checkpoint_sha256=context["checkpoint_sha256"],
             exception=context["exception"],
+            original_content_identity=original_content,
         )
         if continuation["decision_id"] != context["decision_id"]:
             raise HTTPException(status_code=409, detail="人工续转决策身份不一致")
@@ -3151,6 +3172,26 @@ class ConversionManagementService:
         except ValueError as error:
             raise HTTPException(422,detail=str(error)) from error
 
+    def _sophon_quality_projection_for_list(self, project_id: str, job: dict):
+        """Attach the same explicit confirmability projection to list rows.
+
+        Only genuine Sophon numeric-tolerance failures are projected; other
+        rows return None so list contracts stay bounded and unchanged.
+        """
+        if (str(job.get("target") or "").lower() != "sophon"
+                or str(job.get("status") or "").lower() != "failed"
+                or job.get("error_code") != "SOPHON_TRANSFORM_NUMERIC_FAILED"):
+            return None
+        job_id = str(job.get("id") or "")
+        task = self.dependencies.shared_task_repository().get(job_id) if job_id else None
+        receipt = {}
+        if (task and task.project_id == project_id and task.kind is TaskKind.MODEL_CONVERSION
+                and task.status is TaskStatus.FAILED and task.result_ref):
+            receipt = self.dependencies.shared_task_artifacts().read_json(job_id, task.result_ref, default={})
+            if receipt.get("job_id") != job_id:
+                receipt = {}
+        return self._sophon_quality_projection(project_id, job, task, receipt)
+
     def v39_list_deploy_jobs(self, project_id: str):
         # Preserve the generic legacy response; version views use their scoped projection.
         root=self.dependencies.deploy_root(project_id)/'jobs';rows=[]
@@ -3158,7 +3199,12 @@ class ConversionManagementService:
             job=self._overlay_durable_deploy_job(self.dependencies.read_json(jf,{}))
             if job:rows.append(job)
         rows.sort(key=lambda row:row.get('created_at',''),reverse=True)
-        return {'ok':True,'items':rows[:100]}
+        rows=rows[:100]
+        for job in rows:
+            projection = self._sophon_quality_projection_for_list(project_id, job)
+            if projection is not None:
+                job["sophon_quality_continuation"] = projection
+        return {'ok':True,'items':rows}
 
     def _delivery_model_artifact_service(self, ) -> ModelArtifactService:
         """Read-only ModelArtifact owner used by delivery quality projections."""
@@ -3853,7 +3899,11 @@ class ConversionManagementService:
             version=store.asset_version(algorithm_id,version_id,detail=False)
             history=self._conversion_history_page(project_id,algorithm_id=algorithm_id,version_id=version_id,page=page,page_size=page_size,status=status,target=target,chip=chip,precision=precision,csc=csc,created_from=created_from,created_to=created_to,force=force,include_facets=True, import_page=import_page, import_page_size=import_page_size)
             rows=[conversion_record(job,self.dependencies.deploy_root(project_id)) for job in history['items']]
-            for row in rows:row['target_name']=self.dependencies.V423_DEPLOY_TARGET_NAMES().get(row.get('target'),row.get('target'))
+            for row, job in zip(rows, history['items']):
+                row['target_name']=self.dependencies.V423_DEPLOY_TARGET_NAMES().get(row.get('target'),row.get('target'))
+                projection = self._sophon_quality_projection_for_list(project_id, job)
+                if projection is not None:
+                    row['sophon_quality_continuation'] = projection
             history['filter_options']={key:[value for value in values if isinstance(value,str) and text(value)==value] for key,values in history.get('filter_options',{}).items()}
             return {'ok':True,'project_id':project_id,'algorithm_id':algorithm_id,'version_id':version_id,'version':version,**{key:value for key,value in history.items() if key not in ('items','diagnostics')},'diagnostics':[{'error':text(row.get('error'))} for row in history.get('diagnostics',[])],'items':rows}
         # Conversion history is scoped to one algorithm. Hydrating the full project
@@ -3904,6 +3954,9 @@ class ConversionManagementService:
                 'created_at': job.get('created_at'), 'finished_at': job.get('finished_at'),
                 'message': job.get('message') or '', 'error': job.get('error') or ''
             })
+            projection = self._sophon_quality_projection_for_list(project_id, job)
+            if projection is not None:
+                rows[-1]['sophon_quality_continuation'] = projection
         rows.sort(key=lambda x: x.get('created_at') or '', reverse=True)
         # Only source identity and conversion controls belong in this response.
         # Full evaluation/label contracts can be megabytes and are unrelated to

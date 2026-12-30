@@ -8,7 +8,8 @@ import {browseError} from '../api/model-browse';
 import {digestHex,sha256Bytes} from '../api/file-digest';
 import {canRecoverSophon,classifySophonRefusal,createNumericValidation,findNumericValidation,findSophonQualityContinuation,findSophonRecovery,loadConversionJob,loadConversionLog,loadConversionNumericHistory,loadNumericValidation,newConversionRequestId,resolveNumericVerificationId,stopConversionJob,submitSophonQualityContinuation,submitSophonRecovery,verifySophonQualityContinuationReceipt} from '../api/conversion-jobs';
 import type {ConversionJobDetail,ConversionJobOutput,ConversionNumericHistoryEntry,SophonRecoveryIntent,SophonRecoveryMode,SophonQualityContinuationIntent} from '../types/conversion-job';
-const props=defineProps<{projectId:string;jobId:string;embedded?:boolean;initialTab?:string;expectedAlgorithmId?:string;expectedVersionId?:string}>();
+import {consumeConversionQualityOpen} from './conversion-quality-open';
+const props=defineProps<{projectId:string;jobId:string;embedded?:boolean;initialTab?:string;expectedAlgorithmId?:string;expectedVersionId?:string;qualityRequest?:number}>();
 const emit=defineEmits<{changed:[];tabChange:[tab:string]}>();
 const projectId=props.projectId,jobId=props.jobId;
 const conversionStatusLabels:Record<string,string>={QUEUED:'排队中',PENDING:'等待中',WAITING:'等待中',WAITING_RESOURCE:'等待资源',RUNNING:'转换中',SUCCEEDED:'已完成',DONE:'已完成',FINISHED:'已完成',FAILED:'失败',STOPPED:'已停止',CANCELLED:'已取消',CANCEL_REQUESTED:'正在停止',STOPPING:'正在停止',BLOCKED:'已阻断',BLOCKED_BY_HARDWARE:'硬件待验证',BLOCKED_BY_ENVIRONMENT:'环境不可用',REVIEW_QUEUED:'等待标注入库',APPLYING_REVIEW:'统一标签并入库'};
@@ -96,6 +97,20 @@ function jobIdentityMatches(value:ConversionJobDetail){
   if(props.expectedVersionId&&traceText(trace.version_id)!==props.expectedVersionId)return false;
   return true;
 }
+const qualityTokenPending=ref(false);
+let handledQualityRequest=0;
+function noteQualityRequest(){
+  const token=Number(props.qualityRequest||0);
+  if(token>handledQualityRequest){handledQualityRequest=token;qualityTokenPending.value=true;}
+  if(consumeConversionQualityOpen(jobId))qualityTokenPending.value=true;
+}
+watch(()=>props.qualityRequest,noteQualityRequest,{immediate:true});
+watch([qualityTokenPending,()=>job.value,()=>reads.busy.job,()=>reads.errors.job],()=>{
+  if(!qualityTokenPending.value||reads.busy.job||!job.value)return;
+  qualityTokenPending.value=false;
+  if(reads.errors.job||!job.value.sophon_quality_continuation?.available||job.value.sophon_quality_continuation.existing_job_id)return;
+  openQualityContinuation();
+});
 function applyLoadedJob(value:ConversionJobDetail){
   if(!alive||value.id!==jobId)return false;
   if(!jobIdentityMatches(value)){
@@ -106,6 +121,7 @@ function applyLoadedJob(value:ConversionJobDetail){
   }
   identityError.value='';
   job.value=value;
+  if(consumeConversionQualityOpen(jobId))qualityTokenPending.value=true;
   return true;
 }
 onBeforeUnmount(()=>{alive=false;stopPolling();controller.abort()});

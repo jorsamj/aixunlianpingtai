@@ -26,21 +26,23 @@ CONTINUATION_SOLUTION = (
 )
 
 _DIGEST = re.compile(r"^[0-9a-f]{64}$")
+CONTENT_IDENTITY_SCHEMA = "sophon-evidence-content-v1"
 _CORE_FIELDS = (
     "schema", "category", "action_scope", "stage", "sample_id", "output_name",
     "metric", "details", "failed_tensor", "official_transform_status",
     "official_tolerance", "sdk_version", "contract_sha256",
     "checkpoint_identity_sha256", "identity", "input", "output",
 )
-# These records name generated archives/artifacts.  Their ZIP/MLIR container
-# bytes can differ between identical reruns (for example numpy/zip timestamps)
-# while the semantic inputs, outputs, contract and source bytes are unchanged.
-# The original failure_digest still binds all of them immutably.  Continuation
-# matching compares the stable failure semantics plus file names, never the
-# volatile container hashes; numeric details remain exact (no approximate match).
+# Generated evidence files are normalized by actual bound tensor/file content,
+# never by only their filename, timestamped archive bytes or a few metrics.
+# The original failure_digest still binds every raw record immutably.
 _GENERATED_FILE_IDENTITY_KEYS = frozenset({
     "original_input", "sdk_input", "sdk_onnx_reference", "top_output",
     "mlir", "weights", "report", "sample_input", "sample_output",
+})
+_NPZ_SLOTS = frozenset({
+    "original_input", "sdk_input", "sdk_onnx_reference", "top_output",
+    "weights", "sample_input", "sample_output", "input", "output",
 })
 _MATCH_FIELDS = tuple(key for key in _CORE_FIELDS if key not in {"identity", "input", "output"})
 
@@ -62,11 +64,120 @@ def _core(record):
     return {key: record.get(key) for key in _CORE_FIELDS}
 
 
+def _safe_evidence_name(name) -> bool:
+    return (isinstance(name, str) and bool(name) and name not in {".", ".."}
+            and Path(name).name == name and "\\" not in name and "/" not in name
+            and "\x00" not in name)
+
+
+def _file_sha256(path: Path) -> str:
+    digest_value = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest_value.update(chunk)
+    return digest_value.hexdigest()
+
+
+def _npz_content_digest(path: Path) -> tuple[str, int]:
+    """Bind tensor keys, shapes, dtypes and actual bytes, excluding ZIP metadata."""
+    import numpy as np
+
+    with np.load(path, allow_pickle=False) as archive:
+        keys = sorted(archive.files)
+        if not keys:
+            raise ValueError("NPZ 归档没有张量")
+        digest_value = hashlib.sha256()
+        for key in keys:
+            if not isinstance(key, str) or not key:
+                raise ValueError("NPZ 张量键无效")
+            value = archive[key]
+            if not isinstance(value, np.ndarray) or value.dtype.hasobject:
+                raise ValueError(f"NPZ 张量不可安全规范化：{key}")
+            metadata = canonical_json({
+                "key": key, "shape": list(value.shape), "dtype": value.dtype.str,
+            }).encode("utf-8")
+            payload = value.tobytes(order="C")
+            digest_value.update(len(metadata).to_bytes(8, "big"))
+            digest_value.update(metadata)
+            digest_value.update(len(payload).to_bytes(8, "big"))
+            digest_value.update(payload)
+        return digest_value.hexdigest(), len(keys)
+
+
+def _evidence_slot_records(record) -> dict:
+    identity = record.get("identity") if isinstance(record.get("identity"), dict) else {}
+    slots = {}
+    for key in _GENERATED_FILE_IDENTITY_KEYS:
+        value = identity.get(key)
+        if isinstance(value, dict) and value.get("name"):
+            slots[key] = value
+    for key in ("input", "output"):
+        value = record.get(key)
+        if isinstance(value, dict) and value.get("name"):
+            slots[key] = value
+    return slots
+
+
+def evidence_content_identity(record, evidence_root) -> dict:
+    """Derive verifiable content identities for generated evidence files.
+
+    NPZ files are normalized by sorted tensor key, Shape, dtype and exact bytes;
+    MLIR, report and non-NPZ files require exact bound bytes.  Any missing file,
+    raw-record mismatch or unsupported tensor is explicitly unverified so the
+    caller rejects the continuation instead of treating names/metrics as proof.
+    """
+    root = Path(evidence_root).resolve()
+    files = {}
+    for slot, raw_record in sorted(_evidence_slot_records(record).items()):
+        name = str(raw_record.get("name") or "")
+        descriptor = {"name": name, "verified": False}
+        try:
+            if not _safe_evidence_name(name):
+                raise ValueError("证据文件名不安全")
+            path = root / name
+            if path.is_symlink() or not path.is_file():
+                raise ValueError("证据文件缺失或不是普通文件")
+            actual_sha = _file_sha256(path)
+            if raw_record.get("sha256") != actual_sha:
+                raise ValueError("证据文件原始摘要与原记录不一致")
+            actual_size = path.stat().st_size
+            if "size_bytes" in raw_record and (
+                    type(raw_record.get("size_bytes")) is not int
+                    or raw_record["size_bytes"] != actual_size):
+                raise ValueError("证据文件大小与原记录不一致")
+            if slot in _NPZ_SLOTS or name.lower().endswith(".npz"):
+                content_sha, tensor_count = _npz_content_digest(path)
+                descriptor = {
+                    "name": name, "kind": "npz", "verified": True,
+                    "content_sha256": content_sha, "tensor_count": tensor_count,
+                }
+            else:
+                descriptor = {
+                    "name": name, "kind": "raw", "verified": True,
+                    "sha256": actual_sha, "size_bytes": actual_size,
+                }
+        except Exception as error:  # noqa: BLE001 - unverifiable evidence stays fail-closed
+            descriptor.update(kind="unverified",
+                              reason=f"{type(error).__name__}: {error}"[:300])
+        files[slot] = descriptor
+    return {"schema": CONTENT_IDENTITY_SCHEMA, "files": files,
+            "verified": bool(files) and all(item["verified"] for item in files.values())}
+
+
+def _content_identity_verified(value) -> bool:
+    return (isinstance(value, dict) and value.get("schema") == CONTENT_IDENTITY_SCHEMA
+            and isinstance(value.get("files"), dict) and value.get("verified") is True
+            and bool(value["files"])
+            and all(isinstance(item, dict) and item.get("verified") is True
+                    for item in value["files"].values()))
+
+
 def build_exception(*, category, stage, sample_id, output_name, metric, details,
                     original_error_code, original_message, original_job_id, attempt,
                     checkpoint_identity, identity, sdk_version, contract,
                     failed_tensor="", official_transform_status="FAILED",
-                    official_tolerance="0.99,0.99", input_record=None, output_record=None):
+                    official_tolerance="0.99,0.99", input_record=None, output_record=None,
+                    evidence_root=None):
     checkpoint_identity = checkpoint_identity if isinstance(checkpoint_identity, dict) else {}
     record = {
         "schema": EXCEPTION_SCHEMA,
@@ -95,6 +206,8 @@ def build_exception(*, category, stage, sample_id, output_name, metric, details,
         "formal_activation_eligible": False,
     }
     record["failure_digest"] = digest(_core(record))
+    if evidence_root is not None:
+        record["content_identity"] = evidence_content_identity(record, evidence_root)
     return record
 
 
@@ -116,6 +229,11 @@ def validate_exception(record) -> dict:
         raise ValueError("质量异常缺少原任务或尝试身份")
     if not is_digest(record.get("checkpoint_identity_sha256")) or not isinstance(record.get("identity"), dict):
         raise ValueError("质量异常缺少检查点或文件身份")
+    if "content_identity" in record:
+        content = record["content_identity"]
+        if (not isinstance(content, dict) or content.get("schema") != CONTENT_IDENTITY_SCHEMA
+                or not isinstance(content.get("files"), dict)):
+            raise ValueError("质量异常内容身份格式无效")
     return record
 
 
@@ -134,11 +252,11 @@ def decision_id(project_id: str, original_job_id: str, attempt: int,
 
 
 def build_continuation(*, project_id, original_job_id, attempt, failure_digest,
-                       checkpoint_sha256, exception) -> dict:
+                       checkpoint_sha256, exception, original_content_identity=None) -> dict:
     validate_exception(exception)
     if exception["failure_digest"] != failure_digest:
         raise ValueError("质量异常摘要不匹配")
-    return {
+    continuation = {
         "schema": CONTINUATION_SCHEMA,
         "action": ACTION,
         "decision_id": decision_id(project_id, original_job_id, attempt,
@@ -151,6 +269,13 @@ def build_continuation(*, project_id, original_job_id, attempt, failure_digest,
         "exception": exception,
         "acknowledged": True,
     }
+    content = (original_content_identity if original_content_identity is not None
+               else exception.get("content_identity"))
+    if content is not None:
+        if not isinstance(content, dict) or content.get("schema") != CONTENT_IDENTITY_SCHEMA:
+            raise ValueError("原失败证据内容身份格式无效")
+        continuation["original_content_identity"] = content
+    return continuation
 
 
 def validate_continuation(value) -> dict:
@@ -165,32 +290,30 @@ def validate_continuation(value) -> dict:
             or value.get("checkpoint_identity_sha256") != exception["checkpoint_identity_sha256"]
             or not is_digest(value.get("checkpoint_sha256")) or not is_digest(value.get("decision_id"))):
         raise ValueError("人工确认与原失败证据或检查点身份不一致")
+    if "original_content_identity" in value:
+        content = value["original_content_identity"]
+        if not isinstance(content, dict) or content.get("schema") != CONTENT_IDENTITY_SCHEMA:
+            raise ValueError("人工确认原证据内容身份格式无效")
+        if ("content_identity" in exception
+                and canonical_json(content) != canonical_json(exception["content_identity"])):
+            raise ValueError("人工确认原证据内容身份与原始异常记录不一致")
     return value
 
 
 def matching_identity(record) -> dict:
-    """Normalize only generated-file container records to their stable names."""
+    """Bind non-generated identity metadata; generated files use content proof."""
     identity = record.get("identity") if isinstance(record.get("identity"), dict) else {}
-    normalized = {}
-    for key, value in identity.items():
-        if key in _GENERATED_FILE_IDENTITY_KEYS:
-            normalized[key] = {"name": value.get("name") if isinstance(value, dict) else None}
-        else:
-            normalized[key] = value
-    for key in ("input", "output"):
-        value = record.get(key)
-        if isinstance(value, dict):
-            normalized[f"{key}_name"] = value.get("name")
-    return normalized
+    return {key: value for key, value in identity.items()
+            if key not in _GENERATED_FILE_IDENTITY_KEYS}
 
 
 def match_digest(record) -> str:
-    """Digest the exact stable failure contract used for continuation matching.
+    """Digest the exact failure contract excluding generated file byte records.
 
-    Unlike ``failure_digest`` (which remains immutable evidence identity), this
-    excludes only generated archive byte hashes.  Source ONNX/tools, stage,
-    sample, output, metric, numeric details, SDK, contract and checkpoint
-    identity remain exact; any changed value fails closed.
+    Generated evidence is compared separately by ``evidence_content_identity``
+    (NPZ tensor content or exact raw content); source ONNX/tools, stage, sample,
+    output, metric, complete numeric details, SDK, contract and checkpoint remain
+    exact.  No approximate matching or threshold relaxation is performed.
     """
     value = {key: record.get(key) for key in _MATCH_FIELDS}
     value["identity"] = matching_identity(record)
@@ -198,7 +321,7 @@ def match_digest(record) -> str:
 
 
 def continuation_matches(continuation, exception, checkpoint_identity) -> bool:
-    """True only for the same acknowledged failure on the same checkpoint contract."""
+    """True only for the same acknowledged failure with the same actual content."""
     try:
         continuation = validate_continuation(continuation)
         exception = validate_exception(exception)
@@ -206,11 +329,26 @@ def continuation_matches(continuation, exception, checkpoint_identity) -> bool:
         return False
     if not isinstance(checkpoint_identity, dict) or not checkpoint_identity:
         return False
-    return (
-        match_digest(continuation["exception"]) == match_digest(exception)
-        and continuation["checkpoint_identity_sha256"] == exception["checkpoint_identity_sha256"]
-        == digest(checkpoint_identity)
-    )
+    if match_digest(continuation["exception"]) != match_digest(exception):
+        return False
+    expected_checkpoint = digest(checkpoint_identity)
+    if (continuation["checkpoint_identity_sha256"] != exception["checkpoint_identity_sha256"]
+            or continuation["checkpoint_identity_sha256"] != expected_checkpoint):
+        return False
+    original = continuation["exception"]
+    original_content = continuation.get("original_content_identity")
+    if original_content is None:
+        original_content = original.get("content_identity")
+    new_content = exception.get("content_identity")
+    if original_content is not None or new_content is not None:
+        if not (_content_identity_verified(original_content)
+                and _content_identity_verified(new_content)):
+            return False
+        return canonical_json(original_content) == canonical_json(new_content)
+    # Legacy records without content proof may match only when every raw
+    # evidence record is byte-identical; otherwise require re-verification.
+    return all(canonical_json(original.get(key)) == canonical_json(exception.get(key))
+               for key in ("identity", "input", "output"))
 
 
 def decision_dir(job_dir: Path) -> Path:

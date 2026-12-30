@@ -241,3 +241,32 @@ def test_quality_continuation_rejects_mismatched_or_non_quality_failures(tmp_pat
     prior_path.write_text(json.dumps(prior), encoding="utf-8")
     projection = api.v39_get_deploy_job("p1", exception["original_job_id"])
     assert projection["sophon_quality_continuation"]["available"] is False
+
+
+def test_sophon_quality_list_projection_is_explicit_for_vue_and_legacy_rows(tmp_path, monkeypatch):
+    from platform_core.algorithms import save_algorithms
+
+    service, old_dir, exception, checkpoint, _ = _make_original(tmp_path, monkeypatch)
+    legacy = api.v39_list_deploy_jobs("p1")
+    legacy_row = next(row for row in legacy["items"] if row["id"] == exception["original_job_id"])
+    legacy_quality = legacy_row["sophon_quality_continuation"]
+    assert legacy_quality["available"] is True
+    assert legacy_quality["action"] == "continue_compile"
+    assert legacy_quality["exception"]["failure_digest"] == exception["failure_digest"]
+    assert legacy_quality["hardware_verified"] is False
+    assert legacy_quality["formal_activation_eligible"] is False
+
+    path = tmp_path / "p1" / "algorithms.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    save_algorithms(path, [{
+        "id": "algo", "name": "算能算法", "current_version_id": "version",
+        "versions": [{"id": "version", "version_name": "V1"}],
+    }])
+    monkeypatch.setattr(api, "algorithms_file", lambda project: path)
+    view = api.v423_version_deployments("p1", "algo", "version", asset_view=True)
+    vue_row = next(row for row in view["items"] if row["id"] == exception["original_job_id"])
+    vue_quality = vue_row["sophon_quality_continuation"]
+    assert vue_quality["available"] is True
+    assert vue_quality["decision_id"] == legacy_quality["decision_id"]
+    assert vue_quality["exception"]["failure_digest"] == exception["failure_digest"]
+    assert vue_quality["formal_activation_eligible"] is False
