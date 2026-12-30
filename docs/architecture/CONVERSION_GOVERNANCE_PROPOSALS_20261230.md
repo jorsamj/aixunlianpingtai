@@ -1,6 +1,8 @@
 # 转换治理专项｜第一批实施与后续待审定方案（2026-12-30）
 
-> 状态：任务 A（Sophon 输出映射与错误归类）已实施并完成本地定向验证；任务 B（寒武纪容器受控执行）已按后续登记/执行/清理合同部分落地（见 AI_DEVELOPMENT_HANDOFF），但真实镜像/SDK/板端未验；任务 C 的质量候选登记与单权重外发仍需批准，**未实施**。不改变 TaskRepository/Scheduler/Node Agent/Supervisor 安全核心、数据库 Schema、部署空闲门禁、VERSION 或受保护文档。
+> 状态：任务 A（Sophon 输出映射与错误归类）已实施并完成本地定向验证；任务 B（寒武纪容器受控执行）已按后续登记/执行/清理/权限与双授权链路合同部分落地（见 AI_DEVELOPMENT_HANDOFF），但真实镜像/SDK/Linux 权限与板端未验；任务 C 的质量候选登记与单权重外发仍需批准，**未实施**。不改变 TaskRepository/Scheduler/Node Agent/Supervisor 安全核心、数据库 Schema、部署空闲门禁、VERSION 或受保护文档。
+>
+> 2026-12-30 补：算能人工续转已改为绑定 `content_identity`（NPZ 张量键/Shape/dtype/实际字节，MLIR/报告精确内容）并按真实内容匹配；旧仅忽略归档字节的匹配已被取代。服务端列表行与 Vue/Legacy 行操作栏只把服务端明确 `available` 的确认入口接到既有详情确认流程；A3/A4 仍按下列待批准最小差异处理，未改变正式准入/API/状态机。
 
 ## 2026-12-30 待批准实施项（算能候选登记与单权重外发）
 

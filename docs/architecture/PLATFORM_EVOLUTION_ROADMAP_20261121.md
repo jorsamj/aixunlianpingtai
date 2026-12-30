@@ -12,6 +12,7 @@
 
 ## 0. 最新更新（2026-12-30 转换记录弹窗收口）
 
+- **算能内容身份匹配与寒武纪输出权限/双链路预检（`5e723e8` / `2cf1ebb`，LOCALLY_VERIFIED）**：算能 `content_identity` 对 NPZ 按绑定张量键/Shape/dtype/实际内容、MLIR/权重/报告按精确内容建立稳定身份，原 `failure_digest` 不变，归档元数据不同但内容相同可续转、同名同指标但内容变化拒绝；Vue/Legacy 转换记录行在服务端明确可确认时接入「确认风险并继续」，复用详情确认流程与请求身份，普通续跑/诊断保持独立；A3/A4 仍待批准。寒武纪删除 Linux 输出目录 `0777` 回退，按显式 UID/GID 映射建立每请求 `0770` 独立目录并核验产物 `0640`，权限失败在 Docker executor 前拒绝；Profile/systemd/README/只读预检区分 `vipuser→runner Socket` 与 `runner→独立 Docker Socket` 两条链路并报告具体缺失；保留 `--pull=never`、当前请求清理、UID 白名单与 Worker 锚点。定向算能 8 passed、寒武纪 88 passed/1 skipped、前端构建与 Chrome 定向通过；真实 Linux 权限/Socket、MagicMind 镜像与板端仍 `NOT_VERIFIED`/`HARDWARE_PENDING`，A800 未操作。
 - **当前阶段**：Vue 正式工作台定向整改、转换体验收口、同 SHA 发布证据核验；A800 现场仍未放行。
 - **本轮完成（LOCALLY_VERIFIED）**：实现提交 `1b9c69daa9ca1edaa6c0e83278895b99970ed1b4` 在算法库「转换记录」弹窗内整合行内详情与操作、首屏列表优先、训练概况折叠、进度/失败/日志/结果按需读取、状态轮询与迟到响应隔离、旧深链与独立详情路由兼容；测试边界见 handoff 与 `artifacts/test-runs/deepseek-ui-night/1b9c69daa/`。
 - **开放项 / 放行条件**：同最终 SHA 的正式离线制品与前端 CI/P1Z 待核验；真实隔离 FastAPI + SQLite 浏览器读取路径、完整权限矩阵与现场视觉未验；生产静态资源 404 根因缺现场 HAR/响应头/nginx 映射保持未核实；Sophon 数值/检查点继续遵循既有门禁，生产 Worker 真实构建、真实 SDK/板端、真实转换/外发仍 `HARDWARE_PENDING`/未验证；发布链路防断版方案与 Sophon 人工确认方案仍待用户/指挥官确认。

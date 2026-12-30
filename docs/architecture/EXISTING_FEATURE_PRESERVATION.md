@@ -1,5 +1,11 @@
 # 既有功能保护与 Vue 试点边界
 
+## 2026-12-30 · 算能内容身份/记录行确认与寒武纪输出权限/双链路预检（`5e723e8` / `2cf1ebb`）
+
+- **保持一致**：菜单名称/分组/顺序、算法库卡片、转换记录行内/独立详情路由、算能普通续跑/诊断与人工确认续转两个独立动作、原失败证据/阈值/指标/终态/检查点身份与正式启用/硬件/外发资格边界；Vue 保留详情内的确认弹窗、风险确认文案、原请求身份回查、取消焦点返回与既有行详情；Legacy 部署转换与版本转换记录行沿用原日志/续跑/停止/下载入口；寒武纪原生 `MC_MAGICMIND_PYTHON`、固定 MagicMind 1.14.2/MLU370-S4/FP16 合同、`--pull=never`、UID 白名单/SO_PEERCRED、Worker 执行锚点、当前请求标签清理与读回、路径隔离、无 privileged/任意挂载/平台密钥；未改 Task 安全核心、数据库 Schema、部署空闲门禁、正式外发准入、VERSION、PR 或 CI workflow。
+- **发现差异（已修复）**：上一版 `continuation_matches` 仅忽略生成归档文件字节，仍可能仅凭文件名与少量统计把内容变化误判为同一异常；现改由 NPZ 绑定张量键/Shape/dtype/实际字节与 MLIR/报告精确内容的 `content_identity` 判定，同归档元数据不同内容可继续、同名同指标但内容变化拒绝，原 `failure_digest` 不变。Vue 只读历史行此前只有详情入口没有行内确认动作；现仅在服务端明确 `available && !existing_job_id` 时把「确认风险并继续」接到 Vue/Legacy 行操作栏并交给详情同一个确认流程与请求身份。寒武纪此前 Linux 输出目录在 chown 失败时回退 `0777` 且 Profile/systemd/预检未区分两条授权链路；现删除 `0777` 回退，按显式 UID/GID 映射建立每请求 `0770` 目录、产物 `0640`、权限失败 executor 前拒绝；Profile/systemd/README/只读预检分别核验 `vipuser→runner Socket` 与 `runner→独立 Docker Socket` 的账号、组、权限、unit 与固定镜像身份。
+- **尚未核实/待批准**：生产算能真实失败 job ID/attempt/日志仍缺，生产“重复失败”根因未核实；A3 候选合法登记与 A4 单权重风险外发涉及状态机/正式外发准入/API，未改并待批准；真实 Linux 账号/组/目录/Socket/daemon/preflight、真实 MagicMind 1.14.2 镜像与 MLU370-S4 板端保持 `NOT_VERIFIED`/`HARDWARE_PENDING`；未操作 A800/生产服务/正式数据。
+
 ## 2026-12-30 · 算能人工确认稳定匹配与寒武纪镜像/端点执行闭环（`48a14d4a6` / `1541ad3cf`）
 
 - **保持一致**：菜单名称/分组/顺序、算法库卡片、转换记录行内/独立详情路由、算能普通续跑与诊断入口、原失败任务/指标/终态/检查点与正式启用/硬件/外发资格边界；Vue 保留当前同弹窗行内详情；寒武纪原生 `MC_MAGICMIND_PYTHON`、固定 MagicMind 1.14.2/MLU370-S4/FP16 合同、既有 UID 白名单/SO_PEERCRED、Worker 执行锚点、路径隔离、无 privileged/任意挂载/平台密钥；未改 Task 安全核心、数据库 Schema、部署空闲门禁、正式外发准入、VERSION、PR 或 CI workflow。
