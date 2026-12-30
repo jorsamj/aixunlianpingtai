@@ -63,7 +63,7 @@ function submit(){
    </template>
    <div v-if="form.kind==='cambricon'" class="resource-profile">
     <strong>MLU370-S4 离线编译</strong>
-    <p>使用管理员登记的 MagicMind 1.14.2。保存后在资源卡片上执行检测。</p>
+    <p>使用管理员登记的 MagicMind 1.14.2（宿主 Python 或固定镜像受控容器入口）。保存后在资源卡片上执行检测；业务请求不填写镜像或容器路径。</p>
    </div>
    <template v-if="form.mode==='local'&&form.kind!=='cambricon'">
     <label>工具目录<el-input v-model="form.tool_root" aria-label="工具目录" :disabled="busy"/></label>

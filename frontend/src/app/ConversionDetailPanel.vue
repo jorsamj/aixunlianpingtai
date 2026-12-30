@@ -6,8 +6,8 @@ import ReadOnlyFacts from '../components/ReadOnlyFacts.vue';
 import ConversionHardwareValidation from '../components/ConversionHardwareValidation.vue';
 import {browseError} from '../api/model-browse';
 import {digestHex,sha256Bytes} from '../api/file-digest';
-import {canRecoverSophon,classifySophonRefusal,createNumericValidation,findNumericValidation,findSophonRecovery,loadConversionJob,loadConversionLog,loadConversionNumericHistory,loadNumericValidation,newConversionRequestId,resolveNumericVerificationId,stopConversionJob,submitSophonRecovery} from '../api/conversion-jobs';
-import type {ConversionJobDetail,ConversionJobOutput,ConversionNumericHistoryEntry,SophonRecoveryIntent,SophonRecoveryMode} from '../types/conversion-job';
+import {canRecoverSophon,classifySophonRefusal,createNumericValidation,findNumericValidation,findSophonQualityContinuation,findSophonRecovery,loadConversionJob,loadConversionLog,loadConversionNumericHistory,loadNumericValidation,newConversionRequestId,resolveNumericVerificationId,stopConversionJob,submitSophonQualityContinuation,submitSophonRecovery,verifySophonQualityContinuationReceipt} from '../api/conversion-jobs';
+import type {ConversionJobDetail,ConversionJobOutput,ConversionNumericHistoryEntry,SophonRecoveryIntent,SophonRecoveryMode,SophonQualityContinuationIntent} from '../types/conversion-job';
 const props=defineProps<{projectId:string;jobId:string;embedded?:boolean;initialTab?:string;expectedAlgorithmId?:string;expectedVersionId?:string}>();
 const emit=defineEmits<{changed:[];tabChange:[tab:string]}>();
 const projectId=props.projectId,jobId=props.jobId;
@@ -213,6 +213,137 @@ const sophonStageFacts=computed<[string,string][]>(()=>{
   return [['来源任务',`${original.id}（保留原失败任务）`],['目标芯片',chip],['精度',precision],['当前阶段',current],['下一阶段',next]];
 });
 const conversionRoute=(id:string)=>({name:'conversion-detail-native',params:{projectId,jobId:id}});
+
+const qualityContinuation=computed(()=>job.value?.sophon_quality_continuation);
+const qualityKey='sophon-quality:'+JSON.stringify([actor,projectId,jobId]);
+const qualityIntent=ref<SophonQualityContinuationIntent|null>(null),qualityReceipt=ref<ConversionJobDetail|null>(null);
+const qualityBusy=ref(false),qualityMissing=ref(false),qualityError=ref(''),qualityStatus=ref('');
+const qualityConfirmOpen=ref(false),qualityAcknowledged=ref(false);
+const qualityExistingJobId=computed(()=>qualityContinuation.value?.existing_job_id||'');
+const qualityDetails=computed<[string,unknown][]>(()=>{
+  const value=qualityContinuation.value,exception=value?.exception||{},details=exception.details||{},checkpoint=value?.checkpoint||{};
+  const number=(key:string)=>details[key]===undefined||details[key]===null?'未提供':String(details[key]);
+  const thresholds=details.thresholds_checked;
+  const nms=details.nms_checked;
+  return [
+    ['原失败任务',`${job.value?.id||jobId}（保留失败终态与原证据）`],
+    ['原尝试',checkpoint.attempt??'未提供'],
+    ['失败阶段',exception.stage||'未提供'],
+    ['失败样本',exception.sample_id||'未提供'],
+    ['输出张量',exception.output_name||exception.failed_tensor||'未提供'],
+    ['异常指标',exception.metric||'未提供'],
+    ['最大绝对误差',number('max_abs_error')],
+    ['预算',number('budget')],
+    ['输入尺度',number('input_extent')],
+    ['P99 绝对误差',number('p99_abs_error')],
+    ['阈值比较',thresholds===false?'未执行（坐标检查先退出）':thresholds===true?'已执行':'未提供'],
+    ['NMS 比较',nms===false?'未执行（不能据此认定检测结果未变化）':nms===true?'已执行':'未提供'],
+    ['原错误代码',exception.original_error_code||'未提供'],
+    ['原错误消息',exception.original_message||'未提供'],
+    ['ONNX 检查点',checkpoint.kind==='onnx'&&checkpoint.sha256?`官方回执绑定 · ${checkpoint.sha256.slice(0,12)}…`:'未提供'],
+    ['检查点运行身份',checkpoint.identity_sha256?`${checkpoint.identity_sha256.slice(0,12)}…`:'未提供'],
+    ['失败证据摘要',exception.failure_digest?`${exception.failure_digest.slice(0,12)}…`:'未提供'],
+  ];
+});
+function restoreQualityIntent(){
+  if(!actor)return;
+  try{
+    const raw=sessionStorage.getItem(qualityKey);
+    if(!raw)return;
+    const value=JSON.parse(raw) as SophonQualityContinuationIntent|null;
+    const isDigest=(item:unknown)=>typeof item==='string'&&/^[a-f0-9]{64}$/.test(item);
+    if(!value||typeof value.requestId!=='string'||!/^[A-Za-z0-9_-]{12,80}$/.test(value.requestId)||
+        value.originalJobId!==jobId||!Number.isInteger(value.attempt)||value.attempt<1||
+        !isDigest(value.failureDigest)||!isDigest(value.checkpointSha256)||!isDigest(value.decisionId)||
+        typeof value.sourceId!=='string'||typeof value.resourceId!=='string')
+      throw new Error('invalid quality intent');
+    qualityIntent.value=value;
+  }catch{
+    qualityError.value='无法读取原人工确认请求记录，请刷新后重新确认。';
+  }
+}
+function openQualityContinuation(){
+  if(!qualityContinuation.value?.available||qualityExistingJobId.value||qualityBusy.value||reads.busy.job)return;
+  qualityAcknowledged.value=false;
+  qualityError.value='';
+  qualityConfirmOpen.value=true;
+}
+function qualityIntentValue(source:ConversionJobDetail,current:NonNullable<ConversionJobDetail['sophon_quality_continuation']>):SophonQualityContinuationIntent{
+  return {
+    requestId:newConversionRequestId(), originalJobId:source.id,
+    attempt:Number(current.checkpoint?.attempt||0),
+    failureDigest:String(current.exception?.failure_digest||''),
+    checkpointSha256:String(current.checkpoint?.sha256||''),
+    decisionId:String(current.decision_id||''),
+    sourceId:String(source.source_id||''), resourceId:String(source.resource_id||''),
+  };
+}
+async function confirmQualityContinuation(){
+  const source=job.value,current=qualityContinuation.value;
+  if(!source||!current?.available||!qualityAcknowledged.value||qualityBusy.value)return;
+  qualityBusy.value=true; qualityError.value='';
+  let sent=false,submitted:SophonQualityContinuationIntent|null=null;
+  try{
+    await verifySophonActor();
+    const latest=await loadConversionJob(projectId,jobId,controller.signal);
+    const fresh=latest.sophon_quality_continuation;
+    if(!fresh?.available||fresh.decision_id!==current.decision_id||
+        fresh.exception?.failure_digest!==current.exception?.failure_digest||
+        fresh.checkpoint?.sha256!==current.checkpoint?.sha256)
+      throw new Error('原任务质量异常证据已发生变化，请刷新后重新确认。');
+    await verifySophonActor();
+    if(!alive)return;
+    const intent=qualityIntent.value??qualityIntentValue(latest,fresh);
+    if(!intent.attempt||!intent.failureDigest||!intent.checkpointSha256||!intent.decisionId)
+      throw new Error('缺少可核验的质量异常或检查点身份，不能提交人工确认。');
+    try{sessionStorage.setItem(qualityKey,JSON.stringify(intent))}
+    catch{throw new Error('无法保存原请求编号，本次未提交。')}
+    qualityIntent.value=intent; qualityMissing.value=false; qualityStatus.value=''; qualityReceipt.value=null;
+    qualityConfirmOpen.value=false;
+    submitted=intent; sent=true;
+    const value=await submitSophonQualityContinuation(projectId,latest,intent,controller.signal);
+    await verifySophonActor();
+    if(!alive||qualityIntent.value?.requestId!==intent.requestId)return;
+    qualityReceipt.value=verifySophonQualityContinuationReceipt(value,projectId,latest,intent);
+    qualityStatus.value='已受理继续编译任务；原失败证据与资格保持不变。';
+    emit('changed');
+  }catch(error){
+    if(!alive)return;
+    if(!sent){qualityError.value=browseError(error);qualityConfirmOpen.value=true;return;}
+    if(!submitted||qualityIntent.value?.requestId!==submitted.requestId)return;
+    const refusal=classifySophonRefusal(error);
+    if(refusal==='not_accepted'){
+      try{sessionStorage.removeItem(qualityKey)}catch{/* keep explicit error below */}
+      qualityIntent.value=null;qualityReceipt.value=null;qualityMissing.value=false;qualityStatus.value='';
+      qualityError.value=`${browseError(error)}。服务端未受理本次人工确认。`;
+      return;
+    }
+    qualityReceipt.value=null;qualityMissing.value=false;
+    qualityStatus.value=refusal==='in_progress'
+      ?'服务端正在创建相同的人工确认续转请求；请核对原请求回执。'
+      :'人工确认续转回执未知；已保留原请求编号，请只核对原请求，不自动重试。';
+    qualityError.value=browseError(error);
+  }finally{if(alive)qualityBusy.value=false}
+}
+async function checkQualityContinuation(){
+  const intent=qualityIntent.value,source=job.value;
+  if(!intent||!source||qualityBusy.value)return;
+  qualityBusy.value=true;qualityMissing.value=false;qualityError.value='';
+  try{
+    await verifySophonActor();
+    const outcome=await findSophonQualityContinuation(projectId,intent,source,controller.signal);
+    await verifySophonActor();
+    if(!alive||qualityIntent.value?.requestId!==intent.requestId)return;
+    if(outcome.job){qualityReceipt.value=outcome.job;qualityStatus.value='已核对原请求受理回执；原失败证据与资格保持不变。';emit('changed');}
+    else{qualityMissing.value=!outcome.pending;qualityStatus.value=outcome.pending?'服务端正在处理原人工确认请求，保留原请求编号待后续核验。':'核验未发现回执，原请求仍可能待处理；请保留原请求编号继续核对。';}
+  }catch(error){if(alive)qualityError.value=browseError(error)}
+  finally{if(alive)qualityBusy.value=false}
+}
+function clearQualityIntent(){
+  if(qualityBusy.value)return;
+  try{sessionStorage.removeItem(qualityKey)}catch{/* non-blocking local cleanup */}
+  qualityIntent.value=null;qualityReceipt.value=null;qualityMissing.value=false;qualityStatus.value='';qualityError.value='';
+}
 
 function restoreSophonIntent(){
   if(!actor)return;
@@ -540,7 +671,7 @@ async function confirmStop(){
 onMounted(()=>{
   void loadJob();
   if(!props.embedded||activeTab.value==='logs')void loadLog();
-  restoreNumericIntent();restoreSophonIntent();
+  restoreNumericIntent();restoreSophonIntent();restoreQualityIntent();
 });
 const hasProgress=computed(()=>typeof job.value?.progress==='number'&&Number.isFinite(job.value.progress));
 const progress=computed(()=>{const value=hasProgress.value?Number(job.value?.progress):NaN;return Number.isFinite(value)?Math.max(0,Math.min(100,value)):0});
@@ -830,6 +961,31 @@ function downloadUrl(output:ConversionJobOutput){
     </div>
    </div>
    <el-alert v-if="sophonError" :title="sophonError" type="error" :closable="false"/>
+   <section v-if="qualityContinuation" class="sophon-quality" aria-label="算能质量异常人工续转">
+    <h4>质量对照异常人工续转</h4>
+    <template v-if="qualityContinuation.available">
+     <ReadOnlyFacts :fields="qualityDetails" compact/>
+     <el-alert :title="qualityContinuation.risk_notice||'人工确认仅授权继续编译候选；不代表验证通过。'" type="warning" :closable="false"/>
+     <p v-if="qualityExistingJobId" class="evidence-note">已存在人工确认续转任务：<RouterLink :to="conversionRoute(qualityExistingJobId)">查看新任务 {{ qualityExistingJobId }}</RouterLink>。同一确认不会重复创建编译任务。</p>
+     <div v-else class="sophon-actions">
+      <el-button type="warning" plain :disabled="qualityBusy||reads.busy.job" @click="openQualityContinuation">确认质量异常并继续编译</el-button>
+     </div>
+    </template>
+    <template v-else>
+     <p class="evidence-note">{{ qualityContinuation.reason||'当前不可人工确认续转' }}</p>
+     <p v-if="qualityContinuation.solution" class="evidence-note">处理建议：{{ qualityContinuation.solution }}</p>
+    </template>
+    <div v-if="qualityIntent" class="sophon-receipt">
+     <p v-if="!qualityReceipt" role="status">{{ qualityStatus||'人工确认回执待核验' }}</p>
+     <p>原请求编号 <code>{{ qualityIntent.requestId }}</code></p>
+     <p v-if="qualityReceipt" role="status">{{ qualityStatus }} · <RouterLink :to="conversionRoute(qualityReceipt.id)">查看新任务 {{ qualityReceipt.id }}</RouterLink></p>
+     <div class="sophon-actions">
+      <el-button :loading="qualityBusy" @click="checkQualityContinuation">核对原请求</el-button>
+      <el-button v-if="qualityReceipt" :disabled="qualityBusy" @click="clearQualityIntent">返回人工确认说明</el-button>
+     </div>
+    </div>
+    <el-alert v-if="qualityError" :title="qualityError" type="error" :closable="false"/>
+   </section>
   </section>
   <section class="card technical-card" aria-label="技术诊断：Manifest 与执行证据">
    <h3>Manifest 摘要</h3>
@@ -885,13 +1041,25 @@ function downloadUrl(output:ConversionJobOutput){
    <el-button type="primary" :loading="sophonBusy" :disabled="sophonMode==='diagnostic'&&!validSophonInput" @click="confirmSophon">确认提交</el-button>
   </template>
  </el-dialog>
+ <el-dialog align-center append-to-body v-model="qualityConfirmOpen" title="确认质量异常并继续编译" width="min(640px, 92vw)" :show-close="!qualityBusy" :close-on-click-modal="false" :close-on-press-escape="!qualityBusy">
+  <ReadOnlyFacts :fields="qualityDetails"/>
+  <p class="evidence-note">{{ qualityContinuation?.risk_notice||'人工确认仅授权继续编译候选；原失败证据、阈值、指标和终态保留，不代表验证通过，不改变正式启用、硬件验收或外发资格。' }}</p>
+  <el-checkbox v-model="qualityAcknowledged" :disabled="qualityBusy">我已核对上述原始失败证据、失败阶段与检查点身份，确认仅授权继续编译候选，不把本次确认视为验证通过。</el-checkbox>
+  <el-alert v-if="qualityError" :title="qualityError" type="error" :closable="false"/>
+  <template #footer>
+   <el-button :disabled="qualityBusy" @click="qualityConfirmOpen=false">取消</el-button>
+   <el-button type="warning" :loading="qualityBusy" :disabled="!qualityAcknowledged" @click="confirmQualityContinuation">确认风险并继续编译</el-button>
+  </template>
+ </el-dialog>
 </section>
 </template>
 <style scoped>
 .sophon-actions{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}.sophon-actions :deep(.el-button){margin:0}
 .sophon-receipt{margin:12px 0;padding:12px;background:var(--workspace-page,#f7f8fa);border-radius:var(--workspace-radius,8px);overflow-wrap:anywhere}
 .sophon-receipt p{margin:0 0 6px}.sophon-receipt .sophon-actions{margin-bottom:0}
-.sophon-receipt a,.sophon-lineage a{text-decoration:underline;text-underline-offset:.18em}
+.sophon-receipt a,.sophon-lineage a,.sophon-quality a{text-decoration:underline;text-underline-offset:.18em}
+.sophon-quality{margin:14px 0 0;padding:12px;border:1px dashed var(--ui-border);border-radius:var(--ui-radius-panel);background:var(--ui-surface);display:grid;gap:8px}
+.sophon-quality h4{margin:0;font-size:13px}
 .sophon-files{display:grid;gap:8px;margin-top:12px}.sophon-files input{max-width:100%}
 .sophon-previews{display:grid;grid-template-columns:repeat(auto-fit,minmax(100px,1fr));gap:8px;padding:0;list-style:none}
 .sophon-previews li{min-width:0;overflow-wrap:anywhere}.sophon-previews img{display:block;width:100%;height:68px;object-fit:contain;background:var(--workspace-page,#f7f8fa)}

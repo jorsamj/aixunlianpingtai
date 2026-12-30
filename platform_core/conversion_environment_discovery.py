@@ -171,6 +171,12 @@ def _from_resource(row: dict[str, Any], now: datetime) -> dict[str, Any]:
             else:
                 capabilities.append(_capability(chip, [], "tool_level_precision_needs_chip_evidence"))
     state, code, message = _resource_state(row, now)
+    if kind == "cambricon" and state != "available":
+        probe = row.get("cambricon_probe") if isinstance(row.get("cambricon_probe"), dict) else {}
+        if probe.get("reason_code"):
+            code = str(probe["reason_code"])
+        if row.get("solution"):
+            message = f"{message}；解决动作：{row['solution']}"
     if state == "available":
         version = reported_sdk_version(row.get("version"))
         if kind == "rockchip":

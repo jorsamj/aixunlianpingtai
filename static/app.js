@@ -2165,13 +2165,24 @@ window.installUsability417=function(){
     if(state==='evidence_incomplete')return '<span class="pill warn">工具检测通过，芯片精度待核验</span>';
     return statusPill({unavailable:'工具不可用',failed:'检测请求失败',checking:'检测中',expired:'检测已过期',not_checked:'待检测',unknown:'待核验'}[state]||'待核验');
   }
+  const cambriconStatusLabels={MAGICMIND_NOT_REGISTERED:'MagicMind 未登记',MAGICMIND_CONFIG_CONFLICT:'执行入口配置冲突',MAGICMIND_PROFILE_INVALID:'受控容器配置无效',MAGICMIND_RUNNER_UNAVAILABLE:'受控执行入口不可用',MAGICMIND_ENTRY_UNAVAILABLE:'MagicMind 执行入口不可用',MAGICMIND_CONTAINER_UNAVAILABLE:'受控执行入口不可用',MAGICMIND_VERSION_MISMATCH:'MagicMind 版本不匹配',MAGICMIND_IMAGE_IDENTITY_MISMATCH:'镜像身份变化',MAGICMIND_IDENTITY_CHANGED:'运行身份已变化'};
+  function deployResourceMessage(r){
+    if(r.kind==='cambricon'&&deployResourceState(r)!=='evidence_incomplete'){
+      const probe=r.cambricon_probe||{},code=probe.reason_code||r.error_code||'';
+      const raw=r.detection?.error||r.message||probe.error||'';
+      const solution=r.solution||probe.solution||'';
+      const label=cambriconStatusLabels[code]|| (r.status==='ready'?'离线编译可用':'受控执行入口不可用');
+      return `${label}${raw?'：'+raw:''}${solution?' · 解决动作：'+solution:''}`;
+    }
+    return r.detection?.error||r.message||'';
+  }
   function deployResourceCard(r){
     const targetHtml=(r.targets||[]).map(x=>`<span class="chip-tag">${esc(targetName(x))}</span>`).join('')||'<span class="muted-line">暂无可用转换能力</span>';
     const built=!!r.builtin;
     const missingSdk=r.mode==='agent'
       ? !(Array.isArray(r.agent_nodes)&&r.agent_nodes.some(node=>typeof node?.sdk_version==='string'&&node.sdk_version.trim()))
       : typeof r.version!=='string'||!r.version.trim();
-    return `<div class="deploy-resource-card" data-resource-id="${esc(r.id)}" ${deployResourceState(r)==='available'?'is-ready':''}"><div class="deploy-res-head"><div class="deploy-res-logo">${r.kind==='sophon'?'BM':r.kind==='ascend'?'A':r.kind==='rockchip'?'RK':r.kind==='tensorrt'?'N':r.kind==='paddle'?'P':'U'}</div><div class="grow"><div class="item-title">${esc(r.name)}</div><div class="item-sub">${esc(r.mode==='agent'?'服务节点 Agent':r.mode==='remote'?'远程服务器':'本机')} · ${esc(r.version||'')}</div></div>${deployResourcePill(r)}</div><div class="deploy-capabilities">${targetHtml}</div><div class="item-sub deploy-message">${esc(deployResourceState(r)==='evidence_incomplete'?(missingSdk?'工具检测通过，芯片精度待核验；缺少 SDK 版本。':'工具检测通过，芯片精度待核验；缺少逐芯片精度证据。'):(r.detection?.error||r.message||''))}</div><div class="row end">${!built?`<button class="btn mini" onclick="editDeployResource('${r.id}')">编辑</button>`:''}<button class="btn mini primary" data-deploy-detect aria-busy="false" onclick="detectDeployResource('${r.id}')">检测</button>${!built?`<button class="btn mini danger" onclick="deleteDeployResource('${r.id}')">删除</button>`:''}</div></div>`;
+    return `<div class="deploy-resource-card" data-resource-id="${esc(r.id)}" ${deployResourceState(r)==='available'?'is-ready':''}"><div class="deploy-res-head"><div class="deploy-res-logo">${r.kind==='sophon'?'BM':r.kind==='ascend'?'A':r.kind==='rockchip'?'RK':r.kind==='tensorrt'?'N':r.kind==='paddle'?'P':'U'}</div><div class="grow"><div class="item-title">${esc(r.name)}</div><div class="item-sub">${esc(r.mode==='agent'?'服务节点 Agent':r.mode==='remote'?'远程服务器':'本机')} · ${esc(r.version||'')}</div></div>${deployResourcePill(r)}</div><div class="deploy-capabilities">${targetHtml}</div><div class="item-sub deploy-message">${esc(deployResourceState(r)==='evidence_incomplete'?(missingSdk?'工具检测通过，芯片精度待核验；缺少 SDK 版本。':'工具检测通过，芯片精度待核验；缺少逐芯片精度证据。'):deployResourceMessage(r))}</div><div class="row end">${!built?`<button class="btn mini" onclick="editDeployResource('${r.id}')">编辑</button>`:''}<button class="btn mini primary" data-deploy-detect aria-busy="false" onclick="detectDeployResource('${r.id}')">检测</button>${!built?`<button class="btn mini danger" onclick="deleteDeployResource('${r.id}')">删除</button>`:''}</div></div>`;
   }
   window.renderDeployResources=function(){
     if(!primeDeployRenderV39('部署资源',window.renderDeployResources,'首次读取部署资源...'))return;
@@ -2347,7 +2358,7 @@ function conversionDiscoveryFailureRowHtml(failure,index){
     openAgentDiscoveryDraft(window._conversionDiscoveryLastResult?.items[index]?.candidate_id);
   };
   function deployResourceForm(r={}){
-    return `<div class="form"><div class="grid2-mini"><div class="field"><label>资源名称</label><input id="drName" class="input" value="${esc(r.name||'')}"></div><div class="field"><label>运行位置</label><select id="drMode" class="select" onchange="toggleDeployResourceFields()"><option value="local" ${(r.mode||'local')==='local'?'selected':''}>本机</option><option value="remote" ${r.mode==='remote'?'selected':''}>远程转换服务器</option><option value="agent" ${r.mode==='agent'?'selected':''}>服务节点 Agent</option></select></div></div><div class="field"><label>资源类型</label><select id="drKind" class="select" onchange="toggleDeployResourceFields()"><option value="sophon" ${r.kind==='sophon'?'selected':''}>算能 TPU-MLIR</option><option value="ascend" ${r.kind==='ascend'?'selected':''}>华为 CANN / ATC</option><option value="cambricon" ${r.kind==='cambricon'?'selected':''}>寒武纪 MagicMind</option><option value="rockchip" ${r.kind==='rockchip'?'selected':''}>瑞芯微 RKNN-Toolkit2</option><option value="tensorrt" ${r.kind==='tensorrt'?'selected':''}>NVIDIA TensorRT</option><option value="ultralytics" ${r.kind==='ultralytics'?'selected':''}>Ultralytics 导出</option><option value="paddle" ${r.kind==='paddle'?'selected':''}>PaddleDetection 导出</option></select></div><div id="drMagicMind" class="compact-note hidden">MLU370-S4 使用管理员登记的本机 MagicMind 1.14.2。保存后在资源卡片上执行检测。</div><div id="drRemote"><div class="field"><label>服务地址</label><input id="drUrl" class="input" value="${esc(r.base_url||'')}" placeholder="http://192.168.10.20:8030" oninput="toggleDeployResourceFields()"></div><div class="field"><label>API Key</label><input id="drKey" class="input" value="${esc(r.api_key||'')}"></div></div><div id="drLocal"><div class="field"><label>工具目录</label><input id="drRoot" class="input" value="${esc(r.tool_root||'')}" placeholder="例如 /workspace/tpu-mlir 或 /usr/local/Ascend/ascend-toolkit/latest"></div><div class="field"><label>Python 路径</label><input id="drPython" class="input" value="${esc(r.python_path||'')}" placeholder="留空使用平台 Python"></div><div id="drPaddle"><div class="field"><label>PaddleDetection 目录</label><input id="drPaddleDir" class="input" value="${esc(r.paddledet_dir||'')}"></div><div class="field"><label>paddle2onnx</label><input id="drP2O" class="input" value="${esc(r.paddle2onnx_path||'')}"></div></div><div id="drTrt"><div class="field"><label>trtexec 路径</label><input id="drTrtPath" class="input" value="${esc(r.trtexec_path||'')}"></div></div><div id="drAscend"><div class="field"><label>ATC 路径</label><input id="drAtcPath" class="input" value="${esc(r.atc_path||'')}"></div><div class="field"><label>CANN 环境脚本</label><input id="drEnv" class="input" value="${esc(r.env_script||'')}" placeholder="/usr/local/Ascend/ascend-toolkit/set_env.sh"></div></div></div><div class="field"><label>备注</label><input id="drRemark" class="input" value="${esc(r.remark||'')}"></div><button class="btn primary" onclick="saveDeployResource('${esc(r.id||'')}')">保存并返回</button></div>`;
+    return `<div class="form"><div class="grid2-mini"><div class="field"><label>资源名称</label><input id="drName" class="input" value="${esc(r.name||'')}"></div><div class="field"><label>运行位置</label><select id="drMode" class="select" onchange="toggleDeployResourceFields()"><option value="local" ${(r.mode||'local')==='local'?'selected':''}>本机</option><option value="remote" ${r.mode==='remote'?'selected':''}>远程转换服务器</option><option value="agent" ${r.mode==='agent'?'selected':''}>服务节点 Agent</option></select></div></div><div class="field"><label>资源类型</label><select id="drKind" class="select" onchange="toggleDeployResourceFields()"><option value="sophon" ${r.kind==='sophon'?'selected':''}>算能 TPU-MLIR</option><option value="ascend" ${r.kind==='ascend'?'selected':''}>华为 CANN / ATC</option><option value="cambricon" ${r.kind==='cambricon'?'selected':''}>寒武纪 MagicMind</option><option value="rockchip" ${r.kind==='rockchip'?'selected':''}>瑞芯微 RKNN-Toolkit2</option><option value="tensorrt" ${r.kind==='tensorrt'?'selected':''}>NVIDIA TensorRT</option><option value="ultralytics" ${r.kind==='ultralytics'?'selected':''}>Ultralytics 导出</option><option value="paddle" ${r.kind==='paddle'?'selected':''}>PaddleDetection 导出</option></select></div><div id="drMagicMind" class="compact-note hidden">MLU370-S4 使用管理员登记的 MagicMind 1.14.2（宿主 Python 或固定镜像受控容器入口）。保存后在资源卡片上执行检测；业务请求不填写镜像或容器路径。</div><div id="drRemote"><div class="field"><label>服务地址</label><input id="drUrl" class="input" value="${esc(r.base_url||'')}" placeholder="http://192.168.10.20:8030" oninput="toggleDeployResourceFields()"></div><div class="field"><label>API Key</label><input id="drKey" class="input" value="${esc(r.api_key||'')}"></div></div><div id="drLocal"><div class="field"><label>工具目录</label><input id="drRoot" class="input" value="${esc(r.tool_root||'')}" placeholder="例如 /workspace/tpu-mlir 或 /usr/local/Ascend/ascend-toolkit/latest"></div><div class="field"><label>Python 路径</label><input id="drPython" class="input" value="${esc(r.python_path||'')}" placeholder="留空使用平台 Python"></div><div id="drPaddle"><div class="field"><label>PaddleDetection 目录</label><input id="drPaddleDir" class="input" value="${esc(r.paddledet_dir||'')}"></div><div class="field"><label>paddle2onnx</label><input id="drP2O" class="input" value="${esc(r.paddle2onnx_path||'')}"></div></div><div id="drTrt"><div class="field"><label>trtexec 路径</label><input id="drTrtPath" class="input" value="${esc(r.trtexec_path||'')}"></div></div><div id="drAscend"><div class="field"><label>ATC 路径</label><input id="drAtcPath" class="input" value="${esc(r.atc_path||'')}"></div><div class="field"><label>CANN 环境脚本</label><input id="drEnv" class="input" value="${esc(r.env_script||'')}" placeholder="/usr/local/Ascend/ascend-toolkit/set_env.sh"></div></div></div><div class="field"><label>备注</label><input id="drRemark" class="input" value="${esc(r.remark||'')}"></div><button class="btn primary" onclick="saveDeployResource('${esc(r.id||'')}')">保存并返回</button></div>`;
   }
   window.openDeployResourceModal=(draft={},candidateId='')=>{
     discoveryResourceDraft=candidateId?{candidateId,snapshot:window._conversionDiscoveryLastResult}:null;
@@ -2582,6 +2593,59 @@ function conversionDiscoveryFailureRowHtml(failure,index){
         pre.parentElement.querySelector('.deploy-log-head .row')?.append(button);
       }
     }
+    if(pre&&job.sophon_quality_continuation?.available){
+      const qualityButton=document.createElement('button');
+      qualityButton.className='btn mini primary';
+      qualityButton.textContent=job.sophon_quality_continuation.existing_job_id?'已确认续转任务':'确认质量异常并继续编译';
+      qualityButton.onclick=()=>window.openSophonQualityContinuation(id,project,job);
+      pre.parentElement.querySelector('.deploy-log-head .row')?.append(qualityButton);
+    }
+  };
+  window.openSophonQualityContinuation=(id,project,job)=>{
+    const q=job?.sophon_quality_continuation;
+    if(!q?.available||pid()!==project)return toast(q?.reason||'当前任务不支持人工确认续转');
+    if(q.existing_job_id){toast(`已存在人工确认续转任务：${q.existing_job_id}`);return window.openDeployLog?.(q.existing_job_id);}
+    const ex=q.exception||{},details=ex.details||{},cp=q.checkpoint||{};
+    const key=`sophon-quality:${project}:${id}`;
+    const isDigest=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+    let intent=null;
+    try{const stored=JSON.parse(sessionStorage.getItem(key)||'null');if(stored&&stored.originalJobId===id&&isDigest(stored.failureDigest)&&isDigest(stored.checkpointSha256)&&isDigest(stored.decisionId)&&typeof stored.requestId==='string'&&/^[A-Za-z0-9_-]{12,80}$/.test(stored.requestId))intent=stored}catch{/* ignore invalid local intent */}
+    if(!intent){
+      const requestId=`sq_${window.crypto?.randomUUID?.().replace(/-/g,'')||`${Date.now().toString(36)}${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`}`;
+      intent={requestId,originalJobId:id,attempt:Number(cp.attempt||0),failureDigest:String(ex.failure_digest||''),checkpointSha256:String(cp.sha256||''),decisionId:String(q.decision_id||''),sourceId:String(job.source_id||''),resourceId:String(job.resource_id||'')};
+    }
+    if(!intent.attempt||!isDigest(intent.failureDigest)||!isDigest(intent.checkpointSha256)||!isDigest(intent.decisionId))return toast('当前质量异常证据或检查点身份不完整，不能人工确认续转');
+    const row=(label,value)=>`<div><dt>${esc(label)}</dt><dd>${esc(value??'未提供')}</dd></div>`;
+    const html=`<div class="alert warn">${esc(q.risk_notice||'人工确认仅授权继续编译候选；原失败证据、阈值、指标和终态保留，不代表验证通过，不改变正式启用、硬件验收或外发资格。')}</div><dl class="facts">${row('原失败任务',`${id}（保留失败终态与原证据）`)}${row('原尝试',intent.attempt)}${row('失败阶段',ex.stage)}${row('失败样本',ex.sample_id)}${row('输出张量',ex.output_name||ex.failed_tensor)}${row('异常指标',ex.metric)}${row('最大绝对误差',details.max_abs_error)}${row('预算',details.budget)}${row('输入尺度',details.input_extent)}${row('P99 绝对误差',details.p99_abs_error)}${row('阈值比较',details.thresholds_checked===false?'未执行（坐标检查先退出）':'未提供')}${row('NMS 比较',details.nms_checked===false?'未执行（不能据此认定检测结果未变化）':'未提供')}${row('原错误代码',ex.original_error_code)}${row('原错误消息',ex.original_message)}${row('ONNX 检查点',`${String(cp.sha256).slice(0,12)}…`)}${row('检查点运行身份',`${String(cp.identity_sha256).slice(0,12)}…`)}${row('失败证据摘要',`${String(ex.failure_digest).slice(0,12)}…`)}${row('原请求编号',intent.requestId)}</dl><label class="check"><input id="sophonQualityAck" type="checkbox"> 我已核对上述原始失败证据、失败阶段和检查点身份，确认仅授权继续编译候选，不把本次确认视为验证通过。</label><div id="sophonQualityError" class="alert err hidden"></div><div class="row end"><button class="btn" onclick="closeModal()">取消</button><button class="btn primary" id="sophonQualitySubmit" disabled>确认风险并继续编译</button></div>`;
+    modal('确认质量异常并继续编译',html,true);
+    const ack=document.getElementById('sophonQualityAck'),submit=document.getElementById('sophonQualitySubmit'),errorBox=document.getElementById('sophonQualityError');
+    if(!ack||!submit||!errorBox)return;
+    ack.onchange=()=>{submit.disabled=!ack.checked};
+    const showError=message=>{errorBox.textContent=message;errorBox.classList.remove('hidden')};
+    submit.onclick=async()=>{
+      if(!ack.checked||submit.disabled)return;
+      submit.disabled=true;errorBox.classList.add('hidden');
+      try{
+        sessionStorage.setItem(key,JSON.stringify(intent));
+        const latest=await safe(api(`/api/v39/projects/${encodeURIComponent(project)}/deploy/jobs/${encodeURIComponent(id)}`));
+        const current=latest?.sophon_quality_continuation;
+        if(!current?.available||current.decision_id!==intent.decisionId||current.exception?.failure_digest!==intent.failureDigest||current.checkpoint?.sha256!==intent.checkpointSha256)
+          throw new Error('原任务质量异常证据已变化，请刷新后重新确认');
+        const params={...(latest.requested_params||job.requested_params||{})};
+        delete params.sophon_resume_bmodel_from;delete params.sophon_resume_onnx_from;delete params.sophon_diagnostic_sha256;
+        params.sophon_resume_onnx_from=id;
+        const payload={source_id:latest.source_id,target:'sophon',resource_id:latest.resource_id,request_id:intent.requestId,params,
+          sophon_quality_confirmation:{schema:'sophon-quality-continuation-v1',action:'continue_compile',original_job_id:id,attempt:intent.attempt,failure_digest:intent.failureDigest,checkpoint_sha256:intent.checkpointSha256,acknowledged:true}};
+        const response=await window.PlatformCore.withRequestDeadline(signal=>api(`/api/v39/projects/${project}/deploy/jobs`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),signal}),{label:'Sophon 人工确认续转',mutation:true});
+        const submitted=response?.job;
+        if(response?.ok!==true||!submitted?.id||submitted.project_id!==project||submitted.target!=='sophon'||submitted.source_id!==latest.source_id||submitted.requested_params?.sophon_resume_onnx_from!==id||submitted.quality_continuation?.decision_id!==intent.decisionId)
+          throw new Error('Sophon 人工确认续转回执与原任务或决策身份不一致');
+        sessionStorage.removeItem(key);closeModal();
+        if(pid()===project){toast('人工确认续转任务已创建');await window.refreshDeployJobsV39?.();}
+      }catch(error){
+        submit.disabled=false;showError(error?.message||String(error));
+      }
+    };
   };
   window.refreshDeployLog=async id=>{const txt=await safe(api(`/api/v39/projects/${pid()}/deploy/jobs/${id}/log`))||'';const raw=String(txt);state.deployLogRaw={id:String(id),text:raw};const p=document.getElementById('deployLogText');if(p){p.textContent=cleanDeployLogText(raw);p.scrollTop=p.scrollHeight}};
 

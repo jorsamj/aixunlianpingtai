@@ -336,10 +336,11 @@ SUPPORTED_ROCKCHIP_CHIPS = frozenset({"rk3568", "rk3576", "rk3588"})
 
 
 class ConversionError(RuntimeError):
-    def __init__(self, code: str, message: str, *, solution: str):
+    def __init__(self, code: str, message: str, *, solution: str, evidence: dict | None = None):
         super().__init__(message)
         self.code = code
         self.solution = solution
+        self.evidence = evidence if isinstance(evidence, dict) else None
 
 
 def sha256_file(path: Path) -> str:

@@ -9,6 +9,7 @@ import type {
   DeployResource,
   SophonRecoveryIntent,
   SophonRecoveryMode,
+  SophonQualityContinuationIntent,
 } from '../types/conversion-job';
 
 const projectRoot = (projectId: string) =>
@@ -274,6 +275,70 @@ export async function submitSophonRecovery(
     request_id: intent.requestId, params: expectedParameters,
   }, signal);
   return verifySophonReceipt(job, projectId, intent, expectedParameters);
+}
+
+export async function submitSophonQualityContinuation(
+  projectId: string, source: ConversionJobDetail, intent: SophonQualityContinuationIntent, signal: AbortSignal,
+) {
+  const params = {...(source.requested_params || {})};
+  delete params.sophon_resume_bmodel_from;
+  delete params.sophon_resume_onnx_from;
+  delete params.sophon_diagnostic_sha256;
+  params.sophon_resume_onnx_from = intent.originalJobId;
+  const payload = {
+    source_id: source.source_id,
+    target: 'sophon',
+    resource_id: source.resource_id,
+    request_id: intent.requestId,
+    params,
+    sophon_quality_confirmation: {
+      schema: 'sophon-quality-continuation-v1',
+      action: 'continue_compile',
+      original_job_id: intent.originalJobId,
+      attempt: intent.attempt,
+      failure_digest: intent.failureDigest,
+      checkpoint_sha256: intent.checkpointSha256,
+      acknowledged: true,
+    },
+  };
+  const value = await request<{
+    ok?: boolean; job?: ConversionJobDetail; idempotent?: boolean;
+    quality_continuation?: {decision_id?: string; action?: string; reused?: boolean};
+  }>(`${projectRoot(projectId)}/deploy/jobs`, {
+    method: 'POST', signal, body: JSON.stringify(payload),
+  });
+  const job = value?.job;
+  if (value?.ok !== true || !job?.id || job.project_id !== projectId || job.target !== 'sophon' ||
+      job.source_id !== source.source_id || !job.task_id ||
+      job.requested_params?.sophon_resume_onnx_from !== intent.originalJobId ||
+      job.quality_continuation?.decision_id !== intent.decisionId) {
+    throw new Error('Sophon 人工确认续转回执与原任务或决策身份不一致');
+  }
+  return job;
+}
+
+export function verifySophonQualityContinuationReceipt(
+  job: ConversionJobDetail | undefined, projectId: string, source: ConversionJobDetail,
+  intent: SophonQualityContinuationIntent,
+) {
+  if (!job?.id || job.project_id !== projectId || job.target !== 'sophon' ||
+      job.source_id !== source.source_id || !job.task_id ||
+      job.requested_params?.sophon_resume_onnx_from !== intent.originalJobId ||
+      job.quality_continuation?.decision_id !== intent.decisionId) {
+    throw new Error('Sophon 人工确认续转回执与原任务或决策身份不一致');
+  }
+  return job;
+}
+
+export async function findSophonQualityContinuation(
+  projectId: string, intent: SophonQualityContinuationIntent, source: ConversionJobDetail, signal: AbortSignal,
+) {
+  const value = await findConversionByRequest(projectId, intent.requestId, signal);
+  if (typeof value.pending !== 'boolean' || (value.found && value.pending))
+    throw new Error('Sophon 人工确认续转核验响应格式无效');
+  return value.found
+    ? {job: verifySophonQualityContinuationReceipt(value.job, projectId, source, intent), pending: false}
+    : {job: null, pending: value.pending};
 }
 
 export async function findSophonRecovery(

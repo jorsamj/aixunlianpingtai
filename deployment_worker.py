@@ -551,7 +551,11 @@ def preflight_vendor_tool(target: str, resource: Dict[str, Any], params: Dict[st
         try:
             return verify_probe(resource)
         except ValueError as error:
-            raise ConversionError('MAGICMIND_ENVIRONMENT_UNAVAILABLE', str(error)) from error
+            raise ConversionError(
+                'MAGICMIND_ENVIRONMENT_UNAVAILABLE', str(error),
+                solution=getattr(error, 'solution', '') or
+                '请管理员核对 MagicMind 1.14.2、受控容器入口、固定镜像摘要和运行身份后重新检测部署资源。',
+            ) from error
     elif target == 'rockchip':
         py = str(resource.get('python_path') or params.get('rknn_python') or sys.executable)
         if not py or not Path(py).exists():
@@ -820,9 +824,22 @@ def verify_sophon_top_failure(error, *, onnx, onnx_identity, mlir, name, baselin
             raise ValueError("TOP 样本输入在推理期间发生变化")
         return input_file, output_file
 
-    samples = numeric.verify_top_samples(session, contract, baseline_input=baseline, sdk_input=sdk_input,
-                                        reference=reference, top_output=top_output, failed_tensor=failed_tensor,
-                                        run_top=run_top)
+    try:
+        samples = numeric.verify_top_samples(session, contract, baseline_input=baseline, sdk_input=sdk_input,
+                                            reference=reference, top_output=top_output, failed_tensor=failed_tensor,
+                                            run_top=run_top)
+    except numeric.NumericToleranceError as tolerance_error:
+        tolerance_error.top_verification_context = {
+            "policy": numeric.POLICY,
+            "scope": "TOP_MLIR_SYNTHETIC_CANDIDATE_ONLY",
+            "identity": {**records, **mlir_identity, "report": file_record(report)},
+            "contract": contract,
+            "failed_tensor": failed_tensor,
+            "original_compared": original_count,
+            "sdk_version": environment["version"],
+            "official_exit_code": error.returncode,
+        }
+        raise
     if (mlir_identity != numeric.mlir_records(mlir)
             or any(records[key] != file_record(path) for key, path in bound_files.items())):
         raise ValueError("TOP 验证期间源文件或工具身份发生变化")
@@ -1065,7 +1082,19 @@ def _check_sophon_workspace(out_dir: Path, estimated_bytes: int) -> None:
         )
 
 
-def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Dict[str, Any], calibration_dir: Optional[Path], log_file: Path, *, verified_toolchain: Dict[str, Any] | None = None, verified_detect_labels=(), source_identity=None, stage_update=None, checkpoint_identity=None, attempt=None) -> Path:
+def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Dict[str, Any], calibration_dir: Optional[Path], log_file: Path, *, verified_toolchain: Dict[str, Any] | None = None, verified_detect_labels=(), source_identity=None, stage_update=None, checkpoint_identity=None, attempt=None, quality_continuation=None) -> Path:
+    from platform_core.deployment import sophon_quality as quality
+    if quality_continuation is not None:
+        try:
+            quality_continuation = quality.validate_continuation(quality_continuation)
+        except ValueError as error:
+            raise ConversionError("SOPHON_QUALITY_CONTINUATION_REJECTED", str(error),
+                                  solution="请从原失败任务重新核对质量异常证据并确认，不能复用其他任务或检查点的人工确认。") from error
+        if (not isinstance(checkpoint_identity, dict) or not checkpoint_identity
+                or quality.digest(checkpoint_identity) != quality_continuation["checkpoint_identity_sha256"]):
+            raise ConversionError("SOPHON_QUALITY_CONTINUATION_REJECTED",
+                                  "人工确认续转与原检查点身份不一致",
+                                  solution="请重新核对原失败任务、源摘要、参数和 SDK 身份后重新确认。")
     params = validate_target("sophon", params)
     environment = verified_toolchain if verified_toolchain is not None else require_sophon_toolchain(resource, chip=params["chip"], precision=params["precision"])
     tools, py = environment["tools"], environment["python_path"]
@@ -1092,7 +1121,10 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
     supplemental_path.unlink(missing_ok=True)
     fp16_evidence_path = out_dir / "sophon_fp16_source_comparison.json"
     fp16_evidence_path.unlink(missing_ok=True)
+    accepted_exception_path = out_dir / "sophon_quality_exception_accepted.json"
+    accepted_exception_path.unlink(missing_ok=True)
     supplemental = None
+    accepted_quality_exception = None
     timeout = max(1, min(int(params.get("timeout") or 3600), 14400))
     reference_supported = environment.get("reference_supported") is True
     reference_available = environment.get("offline_reference_available") is True
@@ -1173,10 +1205,49 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
             )
             write_json_atomic(supplemental_path, supplemental)
         except Exception as verification_error:
-            append_log(log_file, f"TOP MLIR 补充验证未通过：{verification_error}")
-            raise ConversionError("SOPHON_TRANSFORM_NUMERIC_FAILED",
-                                  f"算能 ONNX 与 MLIR 官方数值对照未通过：{verification_error}",
-                                  solution="请检查完整比较日志和 TOP MLIR 补充验证记录。") from error
+            from platform_core.deployment import sophon_numeric as numeric
+            if isinstance(verification_error, numeric.NumericToleranceError):
+                context = getattr(verification_error, "top_verification_context", {}) or {}
+                identity = dict(context.get("identity") or {})
+                if verification_error.input_record:
+                    identity["sample_input"] = verification_error.input_record
+                if verification_error.output_record:
+                    identity["sample_output"] = verification_error.output_record
+                exception_record = quality.build_exception(
+                    category="numeric_tolerance",
+                    stage=verification_error.stage or "TOP_MLIR_SUPPLEMENTAL_SAMPLE",
+                    sample_id=verification_error.sample_id,
+                    output_name=verification_error.output_name,
+                    metric=verification_error.metric,
+                    details=verification_error.details,
+                    original_error_code="SOPHON_TRANSFORM_NUMERIC_FAILED",
+                    original_message=str(verification_error),
+                    original_job_id=(source_identity or {}).get("job_id") or "",
+                    attempt=int(attempt or 0),
+                    checkpoint_identity=checkpoint_identity,
+                    identity=identity,
+                    sdk_version=context.get("sdk_version") or environment.get("version") or "",
+                    contract=context.get("contract"),
+                    failed_tensor=context.get("failed_tensor") or "",
+                    official_transform_status="FAILED", official_tolerance="0.99,0.99",
+                    input_record=verification_error.input_record,
+                    output_record=verification_error.output_record,
+                )
+                if (quality_continuation is not None
+                        and quality.continuation_matches(quality_continuation, exception_record, checkpoint_identity)):
+                    accepted_quality_exception = exception_record
+                    append_log(log_file, "人工确认质量异常匹配：保留原失败证据并继续编译候选")
+                else:
+                    append_log(log_file, f"TOP MLIR 补充验证未通过：{verification_error}")
+                    raise ConversionError("SOPHON_TRANSFORM_NUMERIC_FAILED",
+                                          f"算能 ONNX 与 MLIR 官方数值对照未通过：{verification_error}",
+                                          solution="请检查完整比较日志和 TOP MLIR 补充验证记录。",
+                                          evidence={"quality_exception": exception_record}) from error
+            else:
+                append_log(log_file, f"TOP MLIR 补充验证未通过：{verification_error}")
+                raise ConversionError("SOPHON_TRANSFORM_NUMERIC_FAILED",
+                                      f"算能 ONNX 与 MLIR 官方数值对照未通过：{verification_error}",
+                                      solution="请检查完整比较日志和 TOP MLIR 补充验证记录。") from error
     if reference_available:
         from platform_core.deployment.sophon_numeric import NumericEvidenceError, source_output_contract, validate_final_output_archive
 
@@ -1254,6 +1325,13 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
             "preprocessing": params["preprocessing"], "input_shape": [1, 3, height, width],
             "supplemental": file_record(supplemental_path) if supplemental else None,
             "fp16_source_comparison": file_record(fp16_evidence_path) if fp16_evidence_path.exists() else None,
+            "official_transform_status": "FAILED" if (supplemental or accepted_quality_exception) else "PASSED",
+            "quality_exception": accepted_quality_exception,
+            "quality_exception_accepted": file_record(accepted_exception_path) if accepted_exception_path.exists() else None,
+            "quality_continuation": ({key: quality_continuation.get(key) for key in (
+                "decision_id", "original_job_id", "original_attempt", "failure_digest",
+                "checkpoint_sha256", "checkpoint_identity_sha256")} if quality_continuation else None),
+            "formal_activation_eligible": False,
             "output_mappings": {key: value for key, value in {
                 "top_reference": top_mapping, "tpu_ir": tpu_mapping,
                 "bmodel_comparison": bmodel_mapping,
@@ -1415,6 +1493,70 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
                                   solution="保留原始官方失败和合成输入对照证据，候选仍需经正式验证和登记入口。")
         raise ConversionError("SOPHON_SUPPLEMENTAL_CANDIDATE", "TOP MLIR 补充验证通过，BMODEL 候选仍需独立数值验证",
                               solution="保留候选证据，完成绑定源 ONNX 的独立 BMODEL 数值验证后方可登记。")
+    if accepted_quality_exception is not None:
+        from platform_core.deployment import sophon_numeric as numeric
+        expected = accepted_quality_exception.get("identity") or {}
+        try:
+            current_mlir = numeric.mlir_records(mlir)
+            for key, path in (("onnx", onnx), ("original_input", reference_input),
+                              ("top_output", reference_output),
+                              ("sdk_input", out_dir / f"{name}_in_f32.npz"),
+                              ("sdk_onnx_reference", out_dir / f"{name}_ref_outputs.npz"),
+                              ("report", out_dir / "sophon_top_official_replay.csv")):
+                if path is None:
+                    continue
+                if not path.is_file() or path.is_symlink() or file_record(path) != expected.get(key):
+                    raise ValueError(f"人工确认续转的必需文件缺失或身份变化：{key}")
+            if accepted_quality_exception.get("input"):
+                input_path = out_dir / accepted_quality_exception["input"]["name"]
+                if not input_path.is_file() or input_path.is_symlink() or file_record(input_path) != accepted_quality_exception["input"]:
+                    raise ValueError("人工确认续转的样本输入文件身份发生变化")
+            if accepted_quality_exception.get("output"):
+                output_path = out_dir / accepted_quality_exception["output"]["name"]
+                if not output_path.is_file() or output_path.is_symlink() or file_record(output_path) != accepted_quality_exception["output"]:
+                    raise ValueError("人工确认续转的样本输出文件身份发生变化")
+            for role, path in tools.items():
+                if role in expected:
+                    tool_path = Path(str(path))
+                    if not tool_path.is_file() or tool_path.is_symlink() or file_record(tool_path) != expected[role]:
+                        raise ValueError(f"人工确认续转期间 SDK 工具身份发生变化：{role}")
+            if current_mlir["mlir"] != expected.get("mlir") or current_mlir["weights"] != expected.get("weights"):
+                raise ValueError("人工确认续转期间 MLIR 或权重身份发生变化")
+        except (OSError, ValueError, TypeError) as evidence_error:
+            raise ConversionError(
+                "SOPHON_NUMERIC_EVIDENCE_FAILED",
+                f"人工确认续转的必需文件或运行身份校验失败：{evidence_error}",
+                solution="停止续转并核对原失败 attempt 的 MLIR、权重、参考输出与 SDK 文件身份；不得复用缺失或变化的文件。",
+                evidence={"quality_exception": accepted_quality_exception},
+            ) from evidence_error
+        accepted_record = {
+            **accepted_quality_exception,
+            "continued_from_job_id": quality_continuation["original_job_id"],
+            "continued_from_attempt": quality_continuation["original_attempt"],
+            "decision_id": quality_continuation["decision_id"],
+            "resume_onnx_checkpoint_identity_sha256": quality_continuation["checkpoint_identity_sha256"],
+            "subsequent_validation": {
+                "model_deploy": "PASSED",
+                "inspection": "PASSED",
+                "split_simulation": bool(split_evidence),
+                "tpu_ir_comparison": (split_evidence or {}).get("tpu_ir_comparison_report"),
+                "bmodel_simulation_comparison": (split_evidence or {}).get("comparison_report"),
+            },
+            "candidate_only": True,
+            "validation_passed": False,
+            "formal_activation_eligible": False,
+            "hardware_verified": False,
+            "artifact": artifact,
+        }
+        write_json_atomic(accepted_exception_path, accepted_record)
+        record_candidate("QUALITY_EXCEPTION_CONFIRMED_CONTINUE", artifact, info,
+                         tpu_reference=(split_evidence or {}).get("tpu_reference"),
+                         official_deploy_status="PASSED")
+        append_log(log_file, "已按人工确认继续编译候选；原失败证据保留，未标记验证通过")
+        raise ConversionError(quality.CONTINUATION_ERROR_CODE, quality.CONTINUATION_ERROR_MESSAGE,
+                              solution=quality.CONTINUATION_SOLUTION,
+                              evidence={"quality_exception": accepted_quality_exception,
+                                        "quality_exception_accepted": accepted_record})
     write_json(out_dir / "sophon_validation.json", {
         "structure": "passed", "chip": params["chip"], "hardware_verified": False,
         "toolchain": environment, "inspection": info, "artifact": artifact,
@@ -1741,6 +1883,7 @@ def main():
             )
 
             resume = json.loads(args.sophon_onnx_resume) if args.sophon_onnx_resume else None
+            quality_continuation = (resume or {}).get("quality_continuation")
             checkpoint_path = work / CHECKPOINT
             checkpoint_path.unlink(missing_ok=True)
             checkpoint_contract = checkpoint_identity(job, params, toolchain, computed_source_sha) if (
@@ -1794,6 +1937,7 @@ def main():
                 bmodel = build_sophon(onnx, work, resource, params, calibration_dir, log_file,
                                   verified_toolchain=toolchain, verified_detect_labels=detect_labels,
                                   checkpoint_identity=checkpoint_contract, attempt=args.conversion_attempt,
+                                  quality_continuation=quality_continuation,
                                   source_identity={
                                       'job_id': job.get('id'), 'project_id': job.get('project_id'),
                                       'algorithm_id': source_trace.get('algorithm_id'),
@@ -1833,6 +1977,11 @@ def main():
             try:
                 mm_model, compiler_input, magicmind_facts = compile_model(
                     onnx, work, resource, source_trace, run_magicmind, verify_onnx_origin=imported_onnx,
+                    job_identity={
+                        'project_id': job.get('project_id'), 'job_id': job.get('id'),
+                        'task_id': job.get('task_id') or job.get('id'),
+                        'attempt': int(args.conversion_attempt or 0) or 1,
+                    },
                 )
             except ValueError as error:
                 raise ConversionError('MAGICMIND_CONTRACT_REJECTED', str(error),
@@ -2022,6 +2171,12 @@ def main():
         append_log(log_file, '转换完成。')
     except Exception as e:
         append_log(log_file, '转换失败：' + str(e))
+        evidence = getattr(e, 'evidence', None)
+        extra = {}
+        if isinstance(evidence, dict):
+            for key in ("quality_exception", "quality_exception_accepted"):
+                if isinstance(evidence.get(key), dict):
+                    extra[key] = evidence[key]
         update(
             job_file,
             status='failed',
@@ -2031,6 +2186,7 @@ def main():
             error_code=str(getattr(e, 'code', 'CONVERSION_FAILED')),
             solution=str(getattr(e, 'solution', '请查看转换日志并检查源模型、目标参数和官方编译工具。')),
             finished_at=now(),
+            **extra,
         )
         raise
 

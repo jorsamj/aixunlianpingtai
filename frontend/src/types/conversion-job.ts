@@ -109,6 +109,9 @@ export interface DeployResource {
   detection?: DeployResourceDetection | null;
   message?: string;
   solution?: string;
+  error_code?: string;
+  cambricon_probe?: Record<string, unknown>;
+  execution_identity?: Record<string, unknown>;
   version?: string;
   builtin?: boolean;
   base_url?: string;
@@ -197,6 +200,74 @@ export interface ConversionJobRequest {
   calibration_split?: string;
   calibration_count?: number;
   request_id?: string;
+  sophon_quality_confirmation?: Record<string, unknown>;
+}
+
+export interface SophonQualityContinuation {
+  schema?: string;
+  available?: boolean;
+  action?: string;
+  original_job_id?: string;
+  decision_id?: string;
+  decision_status?: string | null;
+  existing_job_id?: string | null;
+  reason_code?: string;
+  reason?: string;
+  solution?: string;
+  scope?: string;
+  risk_notice?: string;
+  hardware_verified?: boolean;
+  formal_activation_eligible?: boolean;
+  exception?: {
+    schema?: string;
+    category?: string;
+    stage?: string;
+    sample_id?: string;
+    output_name?: string;
+    metric?: string;
+    details?: Record<string, unknown>;
+    failed_tensor?: string;
+    official_transform_status?: string;
+    official_tolerance?: string;
+    sdk_version?: string;
+    original_error_code?: string;
+    original_message?: string;
+    failure_digest?: string;
+    preserved_failure?: boolean;
+    hardware_verified?: boolean;
+    formal_activation_eligible?: boolean;
+    identity?: Record<string, unknown>;
+  };
+  checkpoint?: {
+    kind?: string;
+    sha256?: string;
+    size_bytes?: number;
+    attempt?: number;
+    identity_sha256?: string;
+    onnx?: string | null;
+  };
+}
+
+export interface SophonQualityContinuationJobRef {
+  decision_id?: string;
+  action?: string;
+  original_job_id?: string;
+  original_attempt?: number;
+  failure_digest?: string;
+  checkpoint_sha256?: string;
+  checkpoint_identity_sha256?: string;
+  original_failure_preserved?: boolean;
+}
+
+export interface SophonQualityContinuationIntent {
+  requestId: string;
+  originalJobId: string;
+  attempt: number;
+  failureDigest: string;
+  checkpointSha256: string;
+  decisionId: string;
+  sourceId: string;
+  resourceId: string;
 }
 
 export type SophonRecoveryMode = 'onnx' | 'bmodel' | 'diagnostic';
@@ -335,6 +406,8 @@ export interface ConversionJobDetail {
   requested_params?: Record<string, unknown>;
   sophon_resume?: Array<'onnx' | 'bmodel'>;
   sophon_diagnostic_available?: boolean;
+  sophon_quality_continuation?: SophonQualityContinuation;
+  quality_continuation?: SophonQualityContinuationJobRef;
   source_trace?: Record<string, unknown>;
   source_meta?: Record<string, unknown>;
   outputs?: ConversionJobOutput[];

@@ -1,0 +1,44 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+
+const read = path => readFileSync(new URL('../../' + path, import.meta.url), 'utf8');
+
+test('Vue and legacy frontends share bounded Sophon quality continuation and controlled MagicMind status surfaces', () => {
+  const vueDetail = read('frontend/src/app/ConversionDetailPanel.vue');
+  const vueApi = read('frontend/src/api/conversion-jobs.ts');
+  const legacy = read('static/app.js');
+  for (const text of [vueApi, legacy]) {
+    assert.match(text, /sophon-quality-continuation-v1/);
+    assert.match(text, /continue_compile/);
+  }
+  assert.match(vueDetail, /confirmQualityContinuation/);
+  assert.match(legacy, /continue_compile/);
+  assert.match(vueDetail, /确认质量异常并继续编译/);
+  assert.match(vueDetail, /qualityAcknowledged/);
+  assert.match(vueDetail, /sophon_quality_continuation/);
+  assert.match(vueDetail, /verifySophonQualityContinuationReceipt|findSophonQualityContinuation/);
+  assert.match(vueApi, /submitSophonQualityContinuation/);
+  assert.match(vueApi, /findSophonQualityContinuation/);
+  assert.match(legacy, /openSophonQualityContinuation/);
+  assert.match(legacy, /确认风险并继续编译/);
+  assert.match(legacy, /sophonQualityAck/);
+  assert.match(legacy, /人工确认续转任务已创建/);
+
+  const vueCard = read('frontend/src/app/ConversionEnvironmentResourceCard.vue');
+  const vueEditor = read('frontend/src/components/ConversionResourceEditor.vue');
+  for (const label of ['未登记', '受控执行入口不可用', '版本不匹配', '镜像身份变化', '离线编译可用', 'HARDWARE_PENDING']) {
+    assert.ok(vueCard.includes(label), `Vue resource card missing controlled MagicMind status: ${label}`);
+  }
+  for (const code of ['MAGICMIND_NOT_REGISTERED', 'MAGICMIND_RUNNER_UNAVAILABLE', 'MAGICMIND_VERSION_MISMATCH',
+    'MAGICMIND_IMAGE_IDENTITY_MISMATCH', 'MAGICMIND_IDENTITY_CHANGED']) {
+    assert.ok(vueCard.includes(code), `Vue resource card missing reason code: ${code}`);
+    assert.ok(legacy.includes(code), `legacy resource card missing reason code: ${code}`);
+  }
+  assert.match(vueCard, /row\.solution|cambriconProbe\.value\.solution/);
+  assert.match(legacy, /deployResourceMessage/);
+  assert.match(legacy, /解决动作/);
+  assert.match(vueEditor, /宿主 Python 或固定镜像受控容器入口/);
+  assert.match(legacy, /宿主 Python 或固定镜像受控容器入口/);
+  assert.doesNotMatch(vueDetail, /legacyUrl\(/);
+});

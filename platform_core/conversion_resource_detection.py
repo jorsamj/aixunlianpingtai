@@ -29,7 +29,8 @@ _entries = {}
 _registry_lock = threading.Lock()
 _OBSERVATIONS = {'status', 'targets', 'supported_chips', 'supported_precisions',
     'chip_capabilities', 'precision_capabilities', 'supported_precisions_evidence',
-    'message', 'version', 'last_checked_at', 'remote_health', 'sophon_probe', 'cambricon_probe',
+    'message', 'solution', 'version', 'last_checked_at', 'remote_health', 'sophon_probe',
+    'cambricon_probe', 'execution_identity',
     'agent_nodes', 'detection', 'detection_error', 'error_code', 'api_key', 'has_api_key', 'api_key_masked',
     'detection_run', 'detection_config_key', 'detection_environment_fingerprint',
     'detection_timings_ms',
@@ -61,8 +62,9 @@ def environment_fingerprint(resource):
     if str(resource.get('mode') or 'local').lower() == 'local':
         locations = {field: resource.get(field) for field in LOCAL_CONFIGURED_PATH_FIELDS}
         if resource.get('kind') == 'cambricon':
-            from .cambricon_runtime import CONFIG_ENV
+            from .cambricon_runtime import CONFIG_ENV, CONTAINER_PROFILE_ENV
             locations[CONFIG_ENV] = os.environ.get(CONFIG_ENV)
+            locations[CONTAINER_PROFILE_ENV] = os.environ.get(CONTAINER_PROFILE_ENV)
         for field, location in locations.items():
             value = str(location or '').strip()
             if not value:

@@ -10,6 +10,7 @@ import platform
 import re
 import subprocess
 import sys
+import uuid
 
 
 BOARD = "mlu370-s4"
@@ -17,9 +18,11 @@ ARCH = "mtp_372"
 VERSION = "1.14.2"
 PROFILE = "magicmind-mlu370-s4-fp16-v1"
 CONFIG_ENV = "MC_MAGICMIND_PYTHON"
+CONTAINER_PROFILE_ENV = "MC_MAGICMIND_CONTAINER_PROFILE"
 INPUT_SHAPE = [1, 3, 640, 640]
 OUTPUT_SHAPE = [1, 5, 8400]
 SDK_RECEIPT = "__MC_MAGICMIND__="
+CONTAINER_MODE_ENV = "MC_MAGICMIND_CONTAINER_MODE"
 BUILD_CONFIG = {
     "archs": [{ARCH: [1]}],
     "graph_shape_mutable": False,
@@ -72,13 +75,32 @@ def offline_archive_ready(job):
             and inspection.get("deserialized") is True)
 
 
+def _container_error(message, *, reason_code="MAGICMIND_CONTAINER_UNAVAILABLE", solution=""):
+    from .cambricon_container import CambriconContainerError
+    return CambriconContainerError(message, reason_code=reason_code, solution=solution)
+
+
 def configured_python():
     raw = os.environ.get(CONFIG_ENV, "").strip()
     path = Path(raw)
-    if not raw or not path.is_absolute() or not path.is_file():
-        raise ValueError("请由管理员登记转换主机上的 MagicMind 1.14.2 Python 环境")
+    if not raw:
+        raise _container_error(
+            "请由管理员登记转换主机上的 MagicMind 1.14.2 Python 环境",
+            reason_code="MAGICMIND_NOT_REGISTERED",
+            solution="管理员可登记宿主解释器 MC_MAGICMIND_PYTHON 或固定镜像受控容器 profile。",
+        )
+    if not path.is_absolute() or not path.is_file():
+        raise _container_error(
+            "请由管理员登记转换主机上的 MagicMind 1.14.2 Python 环境",
+            reason_code="MAGICMIND_ENTRY_UNAVAILABLE",
+            solution="请管理员核对本机 MagicMind Python 路径或改用固定镜像受控容器入口。",
+        )
     if sys.platform != "linux" or platform.machine().lower() != "x86_64":
-        raise ValueError("MLU370-S4 离线编译当前要求 Linux x86_64 转换主机")
+        raise _container_error(
+            "MLU370-S4 离线编译当前要求 Linux x86_64 转换主机",
+            reason_code="MAGICMIND_ENTRY_UNAVAILABLE",
+            solution="请在支持的 Linux x86_64 转换主机登记 MagicMind 1.14.2 环境。",
+        )
     # Keep the configured venv path when its python executable is a symlink.
     return str(path)
 
@@ -95,53 +117,142 @@ def sdk_command(python, action, *paths):
 def read_receipt(stdout):
     markers = [line[len(SDK_RECEIPT):] for line in stdout.splitlines() if line.startswith(SDK_RECEIPT)]
     if len(markers) != 1:
-        raise ValueError("MagicMind 未返回唯一的核验回执")
-    result = json.loads(markers[0])
-    if (not isinstance(result, dict) or result.get("profile") != PROFILE or result.get("version") != VERSION
-            or not re.fullmatch(r"[0-9a-f]{64}", str(result.get("fingerprint") or ""))):
-        raise ValueError("MagicMind 工具链或编译配置与登记不符")
+        raise _container_error("MagicMind 未返回唯一的核验回执",
+                               reason_code="MAGICMIND_ENTRY_UNAVAILABLE")
+    try:
+        result = json.loads(markers[0])
+    except json.JSONDecodeError as error:
+        raise _container_error("MagicMind 核验回执无法解析",
+                               reason_code="MAGICMIND_ENTRY_UNAVAILABLE") from error
+    if not isinstance(result, dict):
+        raise _container_error("MagicMind 工具链或编译配置与登记不符",
+                               reason_code="MAGICMIND_VERSION_MISMATCH")
+    if result.get("profile") != PROFILE or result.get("version") != VERSION:
+        raise _container_error(
+            "MagicMind 工具链或编译配置与登记不符",
+            reason_code="MAGICMIND_VERSION_MISMATCH",
+            solution=f"请管理员核对 MagicMind {VERSION} 与 MLU370-S4 FP16 profile。",
+        )
+    if not re.fullmatch(r"[0-9a-f]{64}", str(result.get("fingerprint") or "")):
+        raise _container_error("MagicMind 工具链或编译配置与登记不符",
+                               reason_code="MAGICMIND_ENTRY_UNAVAILABLE")
     return result
+
+
+def _execution_mode():
+    native = bool(os.environ.get(CONFIG_ENV, "").strip())
+    container = bool(os.environ.get(CONTAINER_PROFILE_ENV, "").strip())
+    if native and container:
+        raise _container_error(
+            "原生 Python 与受控容器入口同时配置，不能静默选择",
+            reason_code="MAGICMIND_CONFIG_CONFLICT",
+            solution="管理员只能保留 MC_MAGICMIND_PYTHON 或 MC_MAGICMIND_CONTAINER_PROFILE 其中一种入口。",
+        )
+    return "container" if container else "native_python"
 
 
 def probe_toolchain():
     try:
+        mode = _execution_mode()
+        if mode == "container":
+            from .cambricon_container import ContainerRunnerClient, load_profile
+
+            profile = load_profile()
+            facts = ContainerRunnerClient(profile).call(
+                action="probe", job_identity={
+                    "project_id": "resource-probe", "job_id": "resource-probe",
+                    "task_id": "resource-probe", "attempt": 0,
+                },
+            )
+            return {
+                "available": True, "version": facts["version"], "profile": PROFILE,
+                "fingerprint": facts["fingerprint"], "mode": "container",
+                "profile_id": profile["id"], "image_digest": profile["image_digest"],
+                "python_version": facts["python_version"],
+                "execution_identity_digest": facts["execution_identity_digest"],
+                "sdk_fingerprint": facts["sdk_fingerprint"],
+                "runner_protocol": facts["runner_protocol"],
+            }
         python = configured_python()
         completed = subprocess.run(sdk_command(python, "probe"), env=sdk_environment(),
                                    capture_output=True, text=True, encoding="utf-8", errors="replace",
                                    timeout=15, check=True)
         facts = read_receipt(completed.stdout)
         if facts.get("action") != "probe":
-            raise ValueError("MagicMind 检测回执动作不符")
+            raise _container_error("MagicMind 检测回执动作不符",
+                                   reason_code="MAGICMIND_ENTRY_UNAVAILABLE")
         return {"available": True, "version": facts["version"], "profile": PROFILE,
-                "fingerprint": facts["fingerprint"]}
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
-        reason = str(error) if isinstance(error, ValueError) else "无法加载登记的 MagicMind 运行环境，请核对 SDK 及依赖"
-        return {"available": False, "error": reason}
+                "fingerprint": facts["fingerprint"], "mode": "native_python"}
+    except Exception as error:  # noqa: BLE001 - probe must return structured refusal
+        from .cambricon_container import CambriconContainerError
+        if isinstance(error, CambriconContainerError):
+            defaults = {
+                "MAGICMIND_RUNNER_UNAVAILABLE": "请管理员核对受控 runner 服务、Unix Socket 权限与网络隔离。",
+                "MAGICMIND_CONTAINER_UNAVAILABLE": "请管理员核对受控容器入口、固定镜像摘要和 SDK 状态。",
+                "MAGICMIND_IMAGE_IDENTITY_MISMATCH": "请管理员核对固定镜像摘要并重新检测资源。",
+                "MAGICMIND_IDENTITY_CHANGED": "原检测证据已失效，请管理员核对镜像/SDK 后重新检测。",
+                "MAGICMIND_VERSION_MISMATCH": "请管理员核对固定镜像内 MagicMind 1.14.2、Python 与 MLU370-S4 FP16 合同。",
+                "MAGICMIND_PROFILE_INVALID": "请管理员核对受控容器 profile 的绝对路径、固定摘要、Python 和资源限制。",
+            }
+            solution = error.solution or defaults.get(error.reason_code, "")
+            return {"available": False, "error": str(error),
+                    "reason_code": error.reason_code, "solution": solution}
+        if isinstance(error, ValueError):
+            return {"available": False, "error": str(error),
+                    "reason_code": "MAGICMIND_ENTRY_UNAVAILABLE", "solution": ""}
+        return {
+            "available": False,
+            "error": "无法加载登记的 MagicMind 运行环境，请核对 SDK 及依赖",
+            "reason_code": "MAGICMIND_ENTRY_UNAVAILABLE",
+            "solution": "请管理员核对受控容器入口、镜像身份和运行权限后重新检测。",
+        }
 
 
 def probe_local_resource(resource, now_iso):
     probe = probe_toolchain()
     available = probe["available"]
-    return {**resource, "status": "ready" if available else "missing",
-            "targets": ["cambricon"] if available else [],
-            "supported_chips": [BOARD] if available else [],
-            "supported_precisions": ["fp16"] if available else [],
-            "chip_capabilities": {BOARD: {"precisions": ["fp16"]}} if available else {},
-            "version": probe.get("version", ""), "cambricon_probe": probe,
-            "last_checked_at": now_iso(), "message": (
-                "MagicMind 离线编译环境已核验，MLU370-S4 实机待验证" if available else probe["error"])}
+    result = {
+        **resource, "status": "ready" if available else "missing",
+        "targets": ["cambricon"] if available else [],
+        "supported_chips": [BOARD] if available else [],
+        "supported_precisions": ["fp16"] if available else [],
+        "chip_capabilities": {BOARD: {"precisions": ["fp16"]}} if available else {},
+        "version": probe.get("version", ""), "cambricon_probe": probe,
+        "last_checked_at": now_iso(), "message": (
+            "MagicMind 离线编译环境已核验，MLU370-S4 实机待验证" if available else probe["error"]),
+        "solution": "" if available else probe.get("solution", ""),
+        "error_code": "" if available else probe.get("reason_code", ""),
+    }
+    if available and probe.get("mode") == "container":
+        result["execution_identity"] = {
+            "mode": "container", "profile_id": probe.get("profile_id"),
+            "image_digest": probe.get("image_digest"),
+            "execution_identity_digest": probe.get("execution_identity_digest"),
+            "runner_protocol": probe.get("runner_protocol"),
+            "hardware_verification": "HARDWARE_PENDING",
+        }
+    return result
 
 
 def has_compatible_evidence(resource):
     probe = resource.get("cambricon_probe")
     matrix = resource.get("chip_capabilities")
     chip = matrix.get(BOARD) if isinstance(matrix, dict) else None
-    return (resource.get("mode") == "local" and isinstance(probe, dict) and probe.get("available") is True
+    if not (resource.get("mode") == "local" and isinstance(probe, dict) and probe.get("available") is True
             and probe.get("profile") == PROFILE and probe.get("version") == VERSION
             and re.fullmatch(r"[0-9a-f]{64}", str(probe.get("fingerprint") or "")) is not None
             and isinstance(resource.get("supported_chips"), list) and BOARD in resource["supported_chips"]
             and isinstance(resource.get("supported_precisions"), list) and "fp16" in resource["supported_precisions"]
-            and isinstance(chip, dict) and chip.get("precisions") == ["fp16"])
+            and isinstance(chip, dict) and chip.get("precisions") == ["fp16"]):
+        return False
+    if probe.get("mode") == "container":
+        if (not isinstance(probe.get("image_digest"), str)
+                or not re.fullmatch(r"sha256:[0-9a-f]{64}", probe["image_digest"])
+                or not probe.get("profile_id")
+                or probe.get("execution_identity_digest") != probe.get("fingerprint")
+                or not probe.get("runner_protocol")):
+            return False
+    return True
 
 
 def verify_probe(resource):
@@ -150,9 +261,24 @@ def verify_probe(resource):
     saved = resource["cambricon_probe"]
     live = probe_toolchain()
     if not live["available"]:
-        raise ValueError(live["error"])
-    if saved.get("fingerprint") != live["fingerprint"]:
-        raise ValueError("MagicMind 环境与保存的检测证据不一致，请重新检测")
+        error = _container_error(live["error"], reason_code=live.get("reason_code", "MAGICMIND_ENTRY_UNAVAILABLE"),
+                                 solution=live.get("solution", ""))
+        raise error
+    if saved.get("mode") == "container":
+        if (saved.get("profile_id") != live.get("profile_id")
+                or saved.get("image_digest") != live.get("image_digest")
+                or saved.get("fingerprint") != live.get("fingerprint")):
+            raise _container_error(
+                "MagicMind 受控容器镜像或运行身份已变化，请重新检测",
+                reason_code="MAGICMIND_IDENTITY_CHANGED",
+                solution="请管理员核对固定镜像摘要、SDK 和配置后重新执行资源检测。",
+            )
+    elif saved.get("fingerprint") != live["fingerprint"]:
+        raise _container_error(
+            "MagicMind 环境与保存的检测证据不一致，请重新检测",
+            reason_code="MAGICMIND_IDENTITY_CHANGED",
+            solution="请管理员核对 MagicMind 环境后重新执行资源检测。",
+        )
     return live
 
 
@@ -273,7 +399,8 @@ def prepare_compiler_input(source, destination, *, source_trace, verify_onnx_ori
             "max_abs_error": max(errors), "input_shape": INPUT_SHAPE, "output_shape": OUTPUT_SHAPE}
 
 
-def compile_model(onnx_path, work, resource, source_trace, run, *, verify_onnx_origin=False):
+def compile_model(onnx_path, work, resource, source_trace, run, *, verify_onnx_origin=False,
+                  job_identity=None):
     from .conversion import sha256_file
 
     derivative = work / "magicmind-input.onnx"
@@ -282,7 +409,54 @@ def compile_model(onnx_path, work, resource, source_trace, run, *, verify_onnx_o
         raise ValueError("已有 MagicMind 中间文件或产物，请新建转换任务")
     equivalence = prepare_compiler_input(onnx_path, derivative, source_trace=source_trace,
                                           verify_onnx_origin=verify_onnx_origin)
-    fingerprint = resource["cambricon_probe"]["fingerprint"]
+    probe = resource.get("cambricon_probe") or {}
+    fingerprint = probe.get("fingerprint")
+    mode = _execution_mode()
+    if mode == "container":
+        from .cambricon_container import ContainerRunnerClient, load_profile
+
+        profile = load_profile()
+        if (probe.get("mode") != "container" or probe.get("profile_id") != profile["id"]
+                or probe.get("image_digest") != profile["image_digest"]
+                or probe.get("fingerprint") != probe.get("execution_identity_digest")):
+            raise _container_error(
+                "MagicMind 检测证据与受控容器配置不一致，请重新检测",
+                reason_code="MAGICMIND_IDENTITY_CHANGED",
+            )
+        identity = job_identity if isinstance(job_identity, dict) else {}
+        if (not identity.get("project_id") or not identity.get("job_id")
+                or not identity.get("task_id") or int(identity.get("attempt") or 0) < 1):
+            raise _container_error("MagicMind 受控容器编译缺少任务或尝试身份",
+                                   reason_code="MAGICMIND_ACTION_REJECTED")
+        client = ContainerRunnerClient(profile)
+        built = client.call(action="build", input_path=derivative, output_path=output,
+                            job_identity=identity, timeout_seconds=600)
+        if built.get("action") != "build" or built.get("fingerprint") != fingerprint:
+            raise _container_error("MagicMind 编译回执与检测环境不一致",
+                                   reason_code="MAGICMIND_IDENTITY_CHANGED")
+        if output.is_symlink() or not output.is_file() or output.stat().st_size <= 0:
+            raise _container_error("MagicMind 未生成有效的 MM 模型文件",
+                                   reason_code="MAGICMIND_OUTPUT_REJECTED")
+        output_sha256 = sha256_file(output)
+        if built.get("artifact_sha256") != output_sha256:
+            raise _container_error("MagicMind 受控容器产物摘要与编译回执不一致",
+                                   reason_code="MAGICMIND_IDENTITY_CHANGED")
+        inspected = client.call(action="inspect", input_path=output, job_identity=identity,
+                                timeout_seconds=30)
+        if (inspected.get("action") != "inspect" or inspected.get("fingerprint") != fingerprint
+                or inspected.get("deserialized") is not True
+                or inspected.get("input_shape") != INPUT_SHAPE or inspected.get("output_shape") != OUTPUT_SHAPE
+                or output.is_symlink() or sha256_file(output) != output_sha256):
+            raise _container_error("MagicMind 独立反序列化回执与编译合同不一致",
+                                   reason_code="MAGICMIND_IDENTITY_CHANGED")
+        return output, derivative, {
+            **inspected, "artifact_sha256": output_sha256,
+            "onnx_equivalence": equivalence, "hardware_verified": False,
+            "execution_mode": "container", "execution_identity_digest": fingerprint,
+            "image_digest": profile["image_digest"], "profile_id": profile["id"],
+            "python_version": profile["python_version"],
+            "runner_protocol": inspected.get("runner_protocol", ""),
+        }
     python = configured_python()
     built = read_receipt(run(sdk_command(python, "build", derivative, output), "MagicMind 编译", 600))
     if built.get("action") != "build" or built.get("fingerprint") != fingerprint:
@@ -297,7 +471,8 @@ def compile_model(onnx_path, work, resource, source_trace, run, *, verify_onnx_o
             or output.is_symlink() or sha256_file(output) != output_sha256):
         raise ValueError("MagicMind 独立反序列化回执与编译合同不一致")
     return output, derivative, {**inspected, "artifact_sha256": output_sha256,
-                                 "onnx_equivalence": equivalence, "hardware_verified": False}
+                                 "onnx_equivalence": equivalence, "hardware_verified": False,
+                                 "execution_mode": "native_python"}
 
 
 def _sdk_main():
@@ -312,13 +487,26 @@ def _sdk_main():
     config = mm.BuilderConfig()
     if not config.parse_from_string(json.dumps(BUILD_CONFIG)).ok():
         raise RuntimeError("MagicMind 拒绝 MLU370-S4 固定编译策略")
-    identity = []
-    for filename in (sys.executable, mm.__file__, _pywrap_runtime.__file__):
-        path = Path(filename).resolve()
-        stat = path.stat()
-        identity.append([str(path), stat.st_size, stat.st_mtime_ns])
-    fingerprint = hashlib.sha256(json.dumps([version, PROFILE, platform.node(), identity]).encode()).hexdigest()
+    container_mode = os.environ.get(CONTAINER_MODE_ENV) == "1"
+    if container_mode:
+        identity = []
+        for filename in (sys.executable, mm.__file__, _pywrap_runtime.__file__):
+            path = Path(filename)
+            stat = path.stat()
+            identity.append([path.name, stat.st_size])
+        fingerprint = hashlib.sha256(json.dumps(
+            [version, PROFILE, sys.version, identity], sort_keys=True
+        ).encode()).hexdigest()
+    else:
+        identity = []
+        for filename in (sys.executable, mm.__file__, _pywrap_runtime.__file__):
+            path = Path(filename).resolve()
+            stat = path.stat()
+            identity.append([str(path), stat.st_size, stat.st_mtime_ns])
+        fingerprint = hashlib.sha256(json.dumps([version, PROFILE, platform.node(), identity]).encode()).hexdigest()
     facts = {"profile": PROFILE, "version": version, "fingerprint": fingerprint, "action": action}
+    if container_mode:
+        facts.update(container_mode=True, python_version=platform.python_version())
     if action == "build":
         source, output = paths
         network = mm.Network()

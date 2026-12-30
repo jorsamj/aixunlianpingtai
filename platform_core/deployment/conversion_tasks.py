@@ -114,6 +114,9 @@ def _finalize_conversion_job(
         "hardware_verified": bool(job.get("hardware_verified")),
         "recovered_from_completed_work": bool(recovered_from_completed_work),
     }
+    for key in ("quality_exception", "quality_exception_accepted"):
+        if isinstance(job.get(key), dict):
+            result[key] = job[key]
     if status is TaskStatus.FAILED and job.get("target") == "sophon":
         from platform_core.conversion import file_record
         from platform_core.deployment.sophon_checkpoint import BMODEL_CHECKPOINT, BMODEL_RESUMABLE, CHECKPOINT

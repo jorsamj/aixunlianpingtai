@@ -58,9 +58,41 @@ function observedVersion(value:unknown){
   return typeof value==='string'&&!!value.trim();
 }
 
+const cambriconReasons:Record<string,{label:string;next:string}> = {
+  MAGICMIND_NOT_REGISTERED:{label:'MagicMind 未登记',next:'请管理员登记宿主 Python 或固定镜像受控容器 profile 后重新检测。'},
+  MAGICMIND_CONFIG_CONFLICT:{label:'执行入口配置冲突',next:'管理员只能保留原生 Python 或受控容器其中一种入口后重新检测。'},
+  MAGICMIND_PROFILE_INVALID:{label:'受控容器配置无效',next:'请管理员核对固定镜像摘要、容器解释器、SDK 和资源限制。'},
+  MAGICMIND_RUNNER_UNAVAILABLE:{label:'受控执行入口不可用',next:'请管理员核对受控 runner 服务、Unix Socket 权限与网络隔离。'},
+  MAGICMIND_ENTRY_UNAVAILABLE:{label:'MagicMind 执行入口不可用',next:'请管理员核对 MagicMind 1.14.2 Python 环境及依赖后重新检测。'},
+  MAGICMIND_CONTAINER_UNAVAILABLE:{label:'受控执行入口不可用',next:'请管理员核对受控容器、镜像摘要和 runner 状态后重新检测。'},
+  MAGICMIND_VERSION_MISMATCH:{label:'MagicMind 版本不匹配',next:'请管理员核对固定镜像内 MagicMind 1.14.2、Python 与 MLU370-S4 FP16 合同。'},
+  MAGICMIND_IMAGE_IDENTITY_MISMATCH:{label:'镜像身份变化',next:'请管理员核对管理员登记的固定镜像摘要，不得只依赖可变标签。'},
+  MAGICMIND_IDENTITY_CHANGED:{label:'运行身份已变化',next:'原检测证据已失效，请管理员核对镜像/SDK 后重新检测。'},
+};
+const cambriconProbe=computed<Record<string,unknown>>(()=>{
+  const value=props.row.cambricon_probe;
+  return value&&typeof value==='object'&&!Array.isArray(value)?value:{};
+});
+const cambriconReasonCode=computed(()=>String(cambriconProbe.value.reason_code||props.row.error_code||''));
+const cambriconStatusLabel=computed(()=>{
+  if(props.row.kind!=='cambricon')return '';
+  if(props.category==='available')return capability.value.qualified?'离线编译可用':'离线编译证据待核验';
+  const reason=cambriconReasons[cambriconReasonCode.value];
+  return reason?.label|| (props.category==='checking'?'检测中':props.category==='not_checked'?'未登记/待检测':'受控执行入口不可用');
+});
 const capability = computed<CapabilityAssessment>(() => {
   const { row, category, detectionLabel } = props;
   if(category!=='available'){
+    if(row.kind==='cambricon'&&!['checking','not_checked','expired'].includes(category)){
+      const reason=cambriconReasons[cambriconReasonCode.value];
+      const rawReason=String(row.detection?.error||row.message||cambriconProbe.value.error||'检测请求未通过。');
+      return {
+        qualified:false,combos:[],
+        headline:reason?.label||'受控执行入口不可用',
+        gap:rawReason,
+        next:String(row.solution||cambriconProbe.value.solution||reason?.next||'请管理员核对受控执行入口与 MagicMind 1.14.2 登记后重新检测。'),
+      };
+    }
     if(category==='checking')return {qualified:false,headline:'尚未形成转换组合',combos:[],gap:'',next:'完成后读取检测结果。'};
     if(category==='not_checked')return {qualified:false,headline:'尚未形成转换组合',combos:[],gap:'尚未完成当前工具环境检测。',next:'点击“检测”获取当前工具证据。'};
     if(category==='expired')return {qualified:false,headline:detectionLabel+'，尚未形成转换组合',combos:[],gap:row.detection?.reason?reasons[row.detection.reason]||row.detection.reason:'检测证据已过期，需重新验证。',next:'重新检测当前环境。'};
@@ -124,7 +156,7 @@ const capability = computed<CapabilityAssessment>(() => {
 <template>
  <article class="environment-resource">
   <header><div><h2>{{ row.name||row.id }}</h2><p>{{ kindLabel }} · {{ modeLabel }}</p></div>
-   <el-tag :type="capability.qualified?'success':row.detection?.state==='failed'?'danger':'info'" effect="plain">{{ detectionLabel }}</el-tag></header>
+   <el-tag :type="capability.qualified?'success':row.detection?.state==='failed'?'danger':'info'" effect="plain">{{ row.kind==='cambricon'?cambriconStatusLabel:detectionLabel }}</el-tag></header>
   <dl class="environment-overview" aria-label="资源摘要">
    <div v-if="row.mode==='agent'"><dt>所属节点</dt><dd>{{ nodeNames.slice(0,3).join('、')||'未上报' }}<template v-if="nodeNames.length>3"> 等 {{nodeNames.length}} 个</template></dd></div>
    <div><dt>SDK 版本</dt><dd>{{ sdkVersions.join(' / ')||'未上报' }}</dd></div>
@@ -169,9 +201,11 @@ const capability = computed<CapabilityAssessment>(() => {
     <dt>最近检测</dt><dd>{{ row.detection?.checked_at||row.last_checked_at||'未记录' }}</dd>
    </dl>
    <p v-if="row.detection?.reason">{{ reasons[row.detection.reason]||row.detection.reason }}</p>
+   <p v-if="row.kind==='cambricon'&&cambriconReasonCode">状态分类：{{ cambriconStatusLabel }} · {{ cambriconReasonCode }}</p>
+   <p v-if="row.kind==='cambricon'&&row.execution_identity">受控运行身份：{{ row.execution_identity.mode }} · {{ String(row.execution_identity.execution_identity_digest||'').slice(0,12) }}… · 板端 {{ row.execution_identity.hardware_verification||'HARDWARE_PENDING' }}</p>
    <p v-if="row.message">{{ row.message }}</p>
    <p v-if="row.detection?.error" role="status">{{ row.detection.error }}</p>
-   <p v-if="row.solution">{{ row.solution }}</p>
+   <p v-if="row.solution">解决动作：{{ row.solution }}</p>
   </details>
  </article>
 </template>

@@ -1,0 +1,273 @@
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+import onnx
+from onnx import TensorProto, helper, save
+import pytest
+
+import deployment_worker as worker
+from platform_core.conversion import ConversionError, file_record
+from platform_core.deployment import sophon_numeric as numeric
+from platform_core.deployment import sophon_quality as quality
+
+
+def _detector_onnx(path: Path):
+    nodes = [
+        helper.make_node("Sigmoid", ["logits"], ["score"]),
+        helper.make_node("Concat", ["boxes", "score"], ["output"], axis=1),
+    ]
+    graph = helper.make_graph(
+        nodes, "detect",
+        [helper.make_tensor_value_info("images", TensorProto.FLOAT, [1, 3, 32, 32])],
+        [helper.make_tensor_value_info("output", TensorProto.FLOAT, [1, 5, 2])],
+        [
+            helper.make_tensor("boxes", TensorProto.FLOAT, [1, 4, 2],
+                               [16, 20, 17, 22, 4, 5, 6, 7]),
+            helper.make_tensor("logits", TensorProto.FLOAT, [1, 1, 2], [-18, -12.25]),
+        ],
+    )
+    save(helper.make_model(graph, opset_imports=[helper.make_opsetid("", 12)], ir_version=7), path)
+
+
+def test_detector_coordinate_tolerance_is_pure_quality_evidence():
+    reference = np.array([[[16.0, 17.0], [20.0, 22.0], [4.0, 5.0], [6.0, 7.0],
+                           [0.01, 0.02]]], dtype=np.float32)
+    converted = reference.copy()
+    converted[0, 0, 0] = np.float32(16.0 + 0.00381469726562)
+    with pytest.raises(numeric.NumericToleranceError) as error:
+        numeric.compare_detector_outputs(
+            reference, converted, class_count=1, input_extent=640,
+            stage="TOP_MLIR_SUPPLEMENTAL_SAMPLE", sample_id="bright",
+            output_name="output_Concat",
+        )
+    exc = error.value
+    assert exc.metric == "coordinate_max_abs_error"
+    assert exc.sample_id == "bright"
+    assert exc.output_name == "output_Concat"
+    assert exc.details["budget"] == pytest.approx(32 * np.finfo(np.float32).eps * 640)
+    assert exc.details["budget"] == pytest.approx(0.00244140625)
+    assert exc.details["max_abs_error"] == pytest.approx(0.00381469726562, rel=1e-9)
+    assert exc.details["thresholds_checked"] is False
+    assert exc.details["nms_checked"] is False
+    assert "TOP 坐标绝对误差超过输入像素尺度预算" in str(exc)
+
+
+def test_quality_exception_digest_and_continuation_bind_exact_evidence():
+    checkpoint_identity = {"project_id": "p", "source_sha256": "a" * 64,
+                           "parameters": {"chip": "bm1688", "precision": "fp16"},
+                           "sdk_version": "1.30.2"}
+    exception = quality.build_exception(
+        category="numeric_tolerance", stage="TOP_MLIR_SUPPLEMENTAL_SAMPLE",
+        sample_id="bright", output_name="output_Concat",
+        metric="coordinate_max_abs_error",
+        details={"max_abs_error": 0.00381469726562, "budget": 0.00244140625,
+                 "input_extent": 640, "thresholds_checked": False, "nms_checked": False},
+        original_error_code="SOPHON_TRANSFORM_NUMERIC_FAILED",
+        original_message="TOP 坐标绝对误差超过输入像素尺度预算",
+        original_job_id="a" * 12, attempt=2,
+        checkpoint_identity=checkpoint_identity,
+        identity={"onnx": {"name": "model.onnx", "sha256": "b" * 64, "size_bytes": 10}},
+        sdk_version="1.30.2", contract={"input_shape": [1, 3, 640, 640]},
+        failed_tensor="score_Sigmoid",
+    )
+    assert quality.validate_exception(exception) is exception
+    continuation = quality.build_continuation(
+        project_id="p", original_job_id="a" * 12, attempt=2,
+        failure_digest=exception["failure_digest"],
+        checkpoint_sha256="c" * 64, exception=exception,
+    )
+    assert quality.validate_continuation(continuation) is continuation
+    assert quality.continuation_matches(continuation, exception, checkpoint_identity)
+    assert not quality.continuation_matches(continuation, exception, {**checkpoint_identity, "source_sha256": "d" * 64})
+    with pytest.raises(ValueError):
+        quality.validate_exception({**exception, "details": {**exception["details"], "max_abs_error": 1.0}})
+    with pytest.raises(ValueError):
+        quality.validate_confirmation_payload(
+            {"schema": quality.CONTINUATION_SCHEMA, "action": "continue_compile",
+             "acknowledged": False, "original_job_id": "a" * 12, "attempt": 2,
+             "failure_digest": exception["failure_digest"], "checkpoint_sha256": "c" * 64},
+            original_job_id="a" * 12, attempt=2,
+            failure_digest=exception["failure_digest"], checkpoint_sha256="c" * 64,
+        )
+
+
+def _build_fixture(tmp_path):
+    source = tmp_path / "source.onnx"
+    _detector_onnx(source)
+    tools = {role: str(tmp_path / f"{role}.py") for role in
+             ("model_transform", "model_deploy", "model_runner", "npz_tool", "model_tool")}
+    for path in tools.values():
+        Path(path).write_text(f"tool:{Path(path).name}", encoding="utf-8")
+    checkpoint_identity = {
+        "project_id": "p1", "source_id": "source", "resource_id": "sdk",
+        "source_trace": {"sha256": "a" * 64}, "source_sha256": "a" * 64,
+        "parameters": {"chip": "bm1688", "precision": "fp16", "input_height": 32, "input_width": 32},
+        "sdk_version": "1.30.2", "tools": {role: file_record(Path(path)) for role, path in tools.items()},
+        "python": {"name": "python", "sha256": "d" * 64, "size_bytes": 1},
+    }
+    environment = {
+        "version": "1.30.2", "tools": tools, "python_path": sys.executable,
+        "reference_supported": True, "offline_reference_available": True,
+        "numeric_compare_verified": True, "separate_bmodel_simulation": False,
+    }
+    params = {"chip": "bm1688", "precision": "fp16", "input_height": 32, "input_width": 32}
+    return source, tools, checkpoint_identity, environment, params
+
+
+def test_build_sophon_requires_matching_confirmation_and_keeps_candidate_only(tmp_path, monkeypatch):
+    source, tools, checkpoint_identity, environment, params = _build_fixture(tmp_path)
+    seen = []
+    actions = []
+
+    def run(argv, *args, **kwargs):
+        def arg(flag):
+            return Path(argv[argv.index(flag) + 1])
+        if "--model_def" in argv:
+            actions.append("transform")
+            mlir = arg("--mlir")
+            mlir.write_text('module.weight_file = "weights.npz"', encoding="utf-8")
+            np.savez(mlir.with_name("weights.npz"), weights=np.ones(1, dtype=np.float32))
+            np.savez(arg("--test_result"), output=np.zeros((1, 5, 2), dtype=np.float32))
+            raise worker.ConversionCommandFailed(
+                "failed", 1,
+                "[score_Sigmoid] NOT_SIMLIAR [FAILED]\n2 compared\n1 passed\n1 failed\n"
+                "npz compare FAILED.\n--tolerance 0.99,0.99\n",
+            )
+        if "--quantize" in argv:
+            actions.append("deploy")
+            arg("--model").write_bytes(b"candidate-bmodel")
+            return ""
+        if "--info" in argv:
+            actions.append("info")
+            return "bm1688"
+        return ""
+
+    def fake_verify(error, *, onnx, onnx_identity, mlir, name, baseline, top_output, labels,
+                    preprocessing, shape, environment, sdk_env, timeout, log_file):
+        work = mlir.parent
+        sdk_input = work / f"{name}_in_f32.npz"
+        sdk_ref = work / f"{name}_ref_outputs.npz"
+        report = work / "sophon_top_official_replay.csv"
+        sdk_input.write_bytes(b"sdk-input")
+        sdk_ref.write_bytes(b"sdk-reference")
+        report.write_text("name, op, quant, pass, sim_cos, sim_euc, sqnr\n"
+                          "output_Concat, -, -, False, 0.99, 0.89, 19\n", encoding="utf-8")
+        sample_in = work / "sophon_top_bright_input.npz"
+        sample_out = work / "sophon_top_bright_output.npz"
+        sample_in.write_bytes(b"bright-input")
+        sample_out.write_bytes(b"bright-output")
+        mlir_identity = numeric.mlir_records(mlir)
+        bound = {"onnx": onnx, "original_input": baseline, "sdk_input": sdk_input,
+                 "sdk_onnx_reference": sdk_ref, "top_output": top_output,
+                 **{role: Path(environment["tools"][role]) for role in
+                    ("model_runner", "npz_tool", "model_transform", "model_deploy")}}
+        records = {key: file_record(path) for key, path in bound.items()}
+        error = numeric.NumericToleranceError(
+            "TOP 坐标绝对误差超过输入像素尺度预算：max_abs_error=0.00381469726562, "
+            "budget=0.00244140625, input_extent=32",
+            stage="TOP_MLIR_SUPPLEMENTAL_SAMPLE", sample_id="bright",
+            output_name="output_Concat", metric="coordinate_max_abs_error",
+            details={"max_abs_error": 0.00381469726562, "budget": 0.00244140625,
+                     "input_extent": 32, "p99_abs_error": 0.001,
+                     "thresholds_checked": False, "nms_checked": False},
+        )
+        error.input_record = file_record(sample_in)
+        error.output_record = file_record(sample_out)
+        error.top_verification_context = {
+            "identity": {**records, **mlir_identity, "report": file_record(report)},
+            "contract": {"input_name": "images", "output_name": "output", "labels": labels,
+                         "input_shape": list(shape)},
+            "failed_tensor": "score_Sigmoid", "sdk_version": environment["version"],
+        }
+        raise error
+
+    monkeypatch.setattr(worker, "run_cmd", run)
+    monkeypatch.setattr(worker, "verify_sophon_top_failure", fake_verify)
+    work1 = tmp_path / "first"
+    work1.mkdir()
+    with pytest.raises(ConversionError) as first:
+        worker.build_sophon(
+            source, work1, {}, params, None, tmp_path / "convert.log",
+            verified_toolchain=environment, verified_detect_labels=["car"],
+            source_identity={"job_id": "old-job"}, checkpoint_identity=checkpoint_identity,
+            attempt=2,
+        )
+    assert first.value.code == "SOPHON_TRANSFORM_NUMERIC_FAILED"
+    assert actions == ["transform"]
+    exception = first.value.evidence["quality_exception"]
+    assert exception["sample_id"] == "bright"
+    assert exception["metric"] == "coordinate_max_abs_error"
+    assert exception["details"]["max_abs_error"] == pytest.approx(0.00381469726562)
+    assert exception["details"]["thresholds_checked"] is False
+    assert exception["original_job_id"] == "old-job"
+    assert exception["attempt"] == 2
+    assert exception["checkpoint_identity_sha256"] == quality.digest(checkpoint_identity)
+    continuation = quality.build_continuation(
+        project_id="p1", original_job_id="old-job", attempt=2,
+        failure_digest=exception["failure_digest"],
+        checkpoint_sha256="c" * 64, exception=exception,
+    )
+
+    actions.clear()
+    work2 = tmp_path / "second"
+    work2.mkdir()
+    with pytest.raises(ConversionError) as resumed:
+        worker.build_sophon(
+            source, work2, {}, params, None, tmp_path / "convert2.log",
+            verified_toolchain=environment, verified_detect_labels=["car"],
+            source_identity={"job_id": "new-job"}, checkpoint_identity=checkpoint_identity,
+            attempt=3, quality_continuation=continuation,
+        )
+    assert resumed.value.code == quality.CONTINUATION_ERROR_CODE
+    assert actions == ["transform", "deploy", "info"]
+    candidate = json.loads((work2 / "sophon_candidate.json").read_text(encoding="utf-8"))
+    assert candidate["official_transform_status"] == "FAILED"
+    assert candidate["compiler_numeric_status"] == "QUALITY_EXCEPTION_CONFIRMED_CONTINUE"
+    assert candidate["quality_exception"]["failure_digest"] == exception["failure_digest"]
+    assert candidate["hardware_verified"] is False
+    accepted = json.loads((work2 / "sophon_quality_exception_accepted.json").read_text(encoding="utf-8"))
+    assert accepted["decision_id"] == continuation["decision_id"]
+    assert accepted["validation_passed"] is False
+    assert accepted["formal_activation_eligible"] is False
+    assert accepted["original_message"] == exception["original_message"]
+    assert not (work2 / "sophon_validation.json").exists()
+    assert first.value.evidence["quality_exception"]["failure_digest"] == exception["failure_digest"]
+
+    # A different failure/new validation cannot reuse the old confirmation.
+    actions.clear()
+    work3 = tmp_path / "third"
+    work3.mkdir()
+    wrong_environment = {**environment}
+    original_run = run
+
+    def wrong_run(argv, *args, **kwargs):
+        if "--info" in argv:
+            actions.append("info")
+            return "bm1684x"
+        return original_run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(worker, "run_cmd", wrong_run)
+    with pytest.raises(ConversionError) as blocked:
+        worker.build_sophon(
+            source, work3, {}, params, None, tmp_path / "convert3.log",
+            verified_toolchain=wrong_environment, verified_detect_labels=["car"],
+            source_identity={"job_id": "new-job-3"}, checkpoint_identity=checkpoint_identity,
+            attempt=4, quality_continuation=continuation,
+        )
+    assert blocked.value.code == "SOPHON_MODEL_CHIP_MISMATCH"
+    assert actions == ["transform", "deploy", "info"]
+
+    # Invalid/tampered confirmation is rejected before any transform/deploy.
+    actions.clear()
+    tampered = {**continuation, "failure_digest": "f" * 64}
+    with pytest.raises(ConversionError) as rejected:
+        worker.build_sophon(
+            source, tmp_path / "fourth", {}, params, None, tmp_path / "convert4.log",
+            verified_toolchain=environment, verified_detect_labels=["car"],
+            source_identity={"job_id": "new-job-4"}, checkpoint_identity=checkpoint_identity,
+            attempt=5, quality_continuation=tampered,
+        )
+    assert rejected.value.code == "SOPHON_QUALITY_CONTINUATION_REJECTED"
+    assert actions == []

@@ -93,17 +93,28 @@ class NumericEvidenceError(ValueError):
 class NumericToleranceError(ValueError):
     category = "numeric_tolerance"
 
-    def __init__(self, message, *, stage="", failed_outputs=(), tolerance="", report=""):
+    def __init__(self, message, *, stage="", failed_outputs=(), tolerance="", report="",
+                 metric="", sample_id="", output_name="", details=None,
+                 input_record=None, output_record=None):
         super().__init__(message)
         self.stage = stage
         self.failed_outputs = list(failed_outputs)
         self.tolerance = tolerance
         self.report = report
+        self.metric = metric
+        self.sample_id = sample_id
+        self.output_name = output_name
+        self.details = dict(details or {})
+        self.input_record = dict(input_record) if isinstance(input_record, dict) else None
+        self.output_record = dict(output_record) if isinstance(output_record, dict) else None
 
     def as_evidence(self):
         return {"category": self.category, "stage": self.stage,
                 "failed_outputs": self.failed_outputs, "tolerance": self.tolerance,
-                "report": self.report}
+                "report": self.report, "metric": self.metric,
+                "sample_id": self.sample_id, "output_name": self.output_name,
+                "details": self.details,
+                "input": self.input_record, "output": self.output_record}
 
 
 def _near_zero_metrics(scores_a, scores_b, *, fp16: bool):
@@ -136,7 +147,8 @@ def _near_zero_metrics(scores_a, scores_b, *, fp16: bool):
     }
 
 
-def compare_detector_outputs(reference, converted, *, class_count, input_extent, fp16=False):
+def compare_detector_outputs(reference, converted, *, class_count, input_extent, fp16=False,
+                             stage="", sample_id="", output_name=""):
     import numpy as np
 
     if (not isinstance(class_count, int) or isinstance(class_count, bool)
@@ -173,11 +185,23 @@ def compare_detector_outputs(reference, converted, *, class_count, input_extent,
     # below instead of silently switching to the looser normal error budget.
     scores.update({key: value for key, value in near.items() if not key.startswith("_")})
     scores["near_zero"] = False
+    context = {"stage": stage, "sample_id": sample_id, "output_name": output_name,
+               "failed_outputs": [output_name] if output_name else []}
     if coordinates["max_abs_error"] > coordinate_budget:
-        raise ValueError(
+        details = {
+            "max_abs_error": float(coordinates["max_abs_error"]),
+            "budget": float(coordinate_budget),
+            "input_extent": int(input_extent),
+            "p99_abs_error": float(coordinates.get("p99_abs_error", 0.0)),
+            "mean_abs_error": float(coordinates.get("mean_abs_error", 0.0)),
+            "euclidean_similarity": float(coordinates.get("euclidean_similarity", 0.0)),
+            "thresholds_checked": False, "nms_checked": False,
+        }
+        raise NumericToleranceError(
             "TOP 坐标绝对误差超过输入像素尺度预算："
             f"max_abs_error={coordinates['max_abs_error']:.12g}, "
-            f"budget={coordinate_budget:.12g}, input_extent={input_extent}"
+            f"budget={coordinate_budget:.12g}, input_extent={input_extent}",
+            metric="coordinate_max_abs_error", details=details, **context,
         )
     active_a, active_b = scores_a.max(axis=1), scores_b.max(axis=1)
     comparisons = []
@@ -188,45 +212,79 @@ def compare_detector_outputs(reference, converted, *, class_count, input_extent,
         class_changes = int(np.count_nonzero(
             mask_a & mask_b & (scores_a.argmax(axis=1) != scores_b.argmax(axis=1))))
         if added or lost:
-            raise ValueError(
-                f"检测阈值 {threshold} 出现候选框数量变化："
-                f"added={added}, lost={lost}"
-            )
+            raise NumericToleranceError(
+                f"检测阈值 {threshold} 出现候选框数量变化：added={added}, lost={lost}",
+                metric="threshold_candidates", details={
+                    "threshold": threshold, "added": added, "lost": lost,
+                    "thresholds_checked": True, "nms_checked": False,
+                }, **context)
         if class_changes:
-            raise ValueError(
-                f"检测阈值 {threshold} 出现类别变化：class_changes={class_changes}"
-            )
+            raise NumericToleranceError(
+                f"检测阈值 {threshold} 出现类别变化：class_changes={class_changes}",
+                metric="threshold_classes", details={
+                    "threshold": threshold, "class_changes": class_changes,
+                    "thresholds_checked": True, "nms_checked": False,
+                }, **context)
         result = compare_yolo_detections(reference, converted, class_count=class_count, confidence=threshold)
         if not result["comparable"] or not result["within_tolerance"]:
-            raise ValueError(f"检测阈值 {threshold} 的 NMS 结果不一致")
+            raise NumericToleranceError(
+                f"检测阈值 {threshold} 的 NMS 结果不一致",
+                metric="threshold_nms", details={
+                    "threshold": threshold, "thresholds_checked": True, "nms_checked": True,
+                }, **context)
         comparisons.append({**result, "added_candidates": added, "lost_candidates": lost,
                             "class_changes": class_changes})
     if near["near_zero_range"]:
         if scores["max_abs_error"] > score_budget:
-            raise ValueError(
+            details = {
+                "max_abs_error": float(scores["max_abs_error"]),
+                "budget": float(score_budget),
+                "reference_max": float(near["reference_max_probability"]),
+                "converted_max": float(near["converted_max_probability"]),
+                "thresholds_checked": False, "nms_checked": False,
+            }
+            raise NumericToleranceError(
                 "低值类别概率最大绝对误差超过 FP16 次正规误差预算："
                 f"max_abs_error={scores['max_abs_error']:.12g}, "
                 f"budget={score_budget:.12g}, "
                 f"reference_max={near['reference_max_probability']:.12g}, "
-                f"converted_max={near['converted_max_probability']:.12g}"
+                f"converted_max={near['converted_max_probability']:.12g}",
+                metric="low_score_max_abs_error", details=details, **context,
             )
         if scores["mean_abs_error"] > mean_score_budget:
-            raise ValueError(
+            details = {
+                "mean_abs_error": float(scores["mean_abs_error"]),
+                "budget": float(mean_score_budget),
+                "max_abs_error": float(scores["max_abs_error"]),
+                "reference_max": float(near["reference_max_probability"]),
+                "converted_max": float(near["converted_max_probability"]),
+                "thresholds_checked": False, "nms_checked": False,
+            }
+            raise NumericToleranceError(
                 "低值类别概率平均绝对误差超过 FP16 次正规误差预算："
                 f"mean_abs_error={scores['mean_abs_error']:.12g}, "
                 f"budget={mean_score_budget:.12g}, "
                 f"max_abs_error={scores['max_abs_error']:.12g}, "
                 f"reference_max={near['reference_max_probability']:.12g}, "
-                f"converted_max={near['converted_max_probability']:.12g}"
+                f"converted_max={near['converted_max_probability']:.12g}",
+                metric="low_score_mean_abs_error", details=details, **context,
             )
         scores["near_zero"] = True
     elif scores["max_abs_error"] > score_budget:
-        raise ValueError(
+        details = {
+            "max_abs_error": float(scores["max_abs_error"]),
+            "budget": float(score_budget),
+            "reference_max": float(near["reference_max_probability"]),
+            "converted_max": float(near["converted_max_probability"]),
+            "thresholds_checked": False, "nms_checked": False,
+        }
+        raise NumericToleranceError(
             "TOP 类别概率绝对误差超过对应预算："
             f"max_abs_error={scores['max_abs_error']:.12g}, "
             f"budget={score_budget:.12g}, "
             f"reference_max={near['reference_max_probability']:.12g}, "
-            f"converted_max={near['converted_max_probability']:.12g}"
+            f"converted_max={near['converted_max_probability']:.12g}",
+            metric="score_max_abs_error", details=details, **context,
         )
     scores["near_zero_qualified"] = bool(scores["near_zero"])
     return {"coordinates": coordinates, "scores": scores, "thresholds": comparisons,
@@ -910,16 +968,38 @@ def verify_top_samples(session, contract, *, baseline_input, sdk_input, referenc
             raise ValueError("SDK 的最终检测输出身份无法唯一确认")
         return keys.pop()
 
-    def compare(expected, actual):
-        return compare_detector_outputs(expected, actual, class_count=class_count, input_extent=max(shape[-2:]))
+    def compare(expected, actual, *, stage, sample_id, chosen_output, input_record, output_record):
+        try:
+            return compare_detector_outputs(
+                expected, actual, class_count=class_count, input_extent=max(shape[-2:]),
+                stage=stage, sample_id=sample_id, output_name=chosen_output,
+            )
+        except NumericToleranceError as error:
+            error.stage = stage
+            error.sample_id = sample_id
+            error.output_name = chosen_output
+            error.failed_outputs = [chosen_output]
+            error.input_record = dict(input_record)
+            error.output_record = dict(output_record)
+            raise
 
     canonical = session.run([output_name], {input_name: baseline})[0]
     with np.load(reference, allow_pickle=False) as sdk, np.load(top_output, allow_pickle=False) as mlir:
-        sdk_final = sdk[output_key(sdk)]
-        top_final = mlir[output_key(mlir)]
-        sdk_metrics = compare(canonical, sdk_final)
-        baseline_metrics = compare(canonical, top_final)
-        official_pair_stats = compare(sdk_final, top_final)
+        sdk_key, mlir_key = output_key(sdk), output_key(mlir)
+        sdk_final = sdk[sdk_key]
+        top_final = mlir[mlir_key]
+        baseline_record = file_record(baseline_input)
+        sdk_reference_record = file_record(reference)
+        top_output_record = file_record(top_output)
+        sdk_metrics = compare(canonical, sdk_final, stage="TOP_SDK_ONNX_REFERENCE",
+                              sample_id="rgb-gradient", chosen_output=sdk_key,
+                              input_record=baseline_record, output_record=sdk_reference_record)
+        baseline_metrics = compare(canonical, top_final, stage="TOP_MLIR_REFERENCE",
+                                   sample_id="rgb-gradient", chosen_output=mlir_key,
+                                   input_record=baseline_record, output_record=top_output_record)
+        official_pair_stats = compare(sdk_final, top_final, stage="TOP_OFFICIAL_PAIR",
+                                      sample_id="rgb-gradient", chosen_output=mlir_key,
+                                      input_record=baseline_record, output_record=top_output_record)
         expected_failed_tensor = contract["score_tensor"] + "_Sigmoid"
         if failed_tensor != expected_failed_tensor:
             raise ValueError(
@@ -978,7 +1058,12 @@ def verify_top_samples(session, contract, *, baseline_input, sdk_input, referenc
         with np.load(output_file, allow_pickle=False) as actual:
             if len(actual.files) != 1:
                 raise ValueError("附加样本没有唯一的 TOP 模型输出")
-            metrics = compare(expected, actual[output_key(actual)])
+            chosen_output = output_key(actual)
+            metrics = compare(
+                expected, actual[chosen_output], stage="TOP_MLIR_SUPPLEMENTAL_SAMPLE",
+                sample_id=sample_id, chosen_output=chosen_output,
+                input_record=file_record(input_file), output_record=file_record(output_file),
+            )
         samples.append({"id": sample_id, "input": file_record(input_file), "top_output": file_record(output_file),
                         "source_vs_top": metrics})
     return samples
