@@ -15,6 +15,7 @@
 - **当前阶段**：Vue 正式工作台定向整改、转换体验收口、同 SHA 发布证据核验；A800 现场仍未放行。
 - **本轮完成（LOCALLY_VERIFIED）**：实现提交 `1b9c69daa9ca1edaa6c0e83278895b99970ed1b4` 在算法库「转换记录」弹窗内整合行内详情与操作、首屏列表优先、训练概况折叠、进度/失败/日志/结果按需读取、状态轮询与迟到响应隔离、旧深链与独立详情路由兼容；测试边界见 handoff 与 `artifacts/test-runs/deepseek-ui-night/1b9c69daa/`。
 - **开放项 / 放行条件**：同最终 SHA 的正式离线制品与前端 CI/P1Z 待核验；真实隔离 FastAPI + SQLite 浏览器读取路径、完整权限矩阵与现场视觉未验；生产静态资源 404 根因缺现场 HAR/响应头/nginx 映射保持未核实；Sophon 数值/检查点继续遵循既有门禁，生产 Worker 真实构建、真实 SDK/板端、真实转换/外发仍 `HARDWARE_PENDING`/未验证；发布链路防断版方案与 Sophon 人工确认方案仍待用户/指挥官确认。
+- **转换治理专项批次 1（`d5a0c887a`，LOCALLY_VERIFIED）**：Sophon 统一输出映射契约（可信编译器映射/精确名/唯一 SDK 别名/单输出独立确认/多输出一对一）、结构化输出归属/结构/证据/数值分类与错误详情已实现；现场 `output0` 错误无 TPU NPZ/ONNX 清单/映射材料，根因保持未核实，未重跑真实转换。定向 228 passed / 2 skipped；任务 B 寒武纪固定镜像受控执行方案与任务 C 质量异常决策最小状态数据合同已写入 `docs/architecture/CONVERSION_GOVERNANCE_PROPOSALS_20261230.md`，**待审定未实施**；涉及 Task 安全核心/数据库迁移/部署空闲门禁须单独确认。
 
 ---
 
