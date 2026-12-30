@@ -1,5 +1,10 @@
-import {test,expect,type Page} from '@playwright/test';
+import {test,expect,type Locator,type Page} from '@playwright/test';
 import {resolve} from 'node:path';
+
+async function expectHistoryReady(history:Locator){
+  await expect(history.locator('.el-loading-mask')).toHaveCount(0);
+  await expect(history.locator('.el-dialog__headerbtn')).toBeVisible();
+}
 
 async function assets(page:Page){
   await page.route('**/app/**',route=>{
@@ -66,6 +71,7 @@ test('version operation history keeps layer focus, independent scroll and real p
     }).toBe(true);
     const footer=history.locator('.el-dialog__footer');
     await expect(footer.getByRole('button',{name:'关闭',exact:true})).toBeInViewport();
+    await expectHistoryReady(history);
     await page.keyboard.press('Escape');
     await expect(history).toBeHidden();
     await expect(detail).toBeVisible();
@@ -82,24 +88,30 @@ test('version operation history reports empty and refused reads without inventin
   await page.goto('/app/#/projects/p/algorithms?algorithm=a');
   const detail=page.getByRole('dialog',{name:'隔离算法 A',exact:true});
   await expect(detail).toBeVisible();
-  await detail.getByRole('button',{name:'版本操作历史',exact:true}).click();
+  const historyTrigger=detail.getByRole('button',{name:'版本操作历史',exact:true});
+  await historyTrigger.click();
   const history=page.getByRole('dialog',{name:'版本操作历史',exact:true});
   await expect(history).toContainText('暂无版本操作记录');
+  await expectHistoryReady(history);
   await page.keyboard.press('Escape');
   await expect(history).toBeHidden();
   await expect(detail).toBeVisible();
+  await expect(historyTrigger).toBeFocused();
   await page.unroute('**/api/**');
   await mockApi(page,{historyStatus:403});
   await page.reload();
   const refreshed=page.getByRole('dialog',{name:'隔离算法 A',exact:true});
   await expect(refreshed).toBeVisible();
-  await refreshed.getByRole('button',{name:'版本操作历史',exact:true}).click();
+  const refusedTrigger=refreshed.getByRole('button',{name:'版本操作历史',exact:true});
+  await refusedTrigger.click();
   const refused=page.getByRole('dialog',{name:'版本操作历史',exact:true});
   await expect(refused).toContainText('当前账号没有版本历史权限');
   await expect(refused.getByRole('row').filter({hasText:'op-1001'})).toHaveCount(0);
+  await expectHistoryReady(refused);
   await page.keyboard.press('Escape');
   await expect(refused).toBeHidden();
   await expect(refreshed).toBeVisible();
+  await expect(refusedTrigger).toBeFocused();
 });
 
 test('external retirement diagnostics keeps focus on the detail trigger and never offers execution', async({page})=>{
