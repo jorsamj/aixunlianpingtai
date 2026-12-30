@@ -694,6 +694,11 @@ VERSION 42.24.592；未启用正式 PG Picker，未操作生产或 4070/A800。
 - 本地验证 Node v22.23.4：类型检查与正式 SPA 离线构建通过；训练 9 项、图片 3 项、ZIP 2 项定向 passed。证据 `artifacts/test-runs/deepseek-ui-night/22c087cc1/index.html`。
 - 仍开放：固定 ZIP 正式用途样例、受信训练资源二次确认、现场上传线索、完整逐页异常/权限矩阵；其余 25 步沿用 `1b402b53c` 真隔离前后图，本轮未改其代码；当前候选 CI/制品与真实硬件（`HARDWARE_PENDING`）仍待独立核验。
 
+## 2026-12-30 · ZIP 关闭上传弹窗保留待传文件与任务回显
+
+- 实现提交 `a9f850a9c`（基线 `5883d9f55`）。`Materials.vue` 关闭上传弹窗只释放图片初始化宿主，ZIP 宿主保持原有生命周期，修复关闭重开丢失本地待传 ZIP 队列；图片迟到挂载清理与活动上传保留语义不变。
+- 回归：`native-zip-import-ownership.spec.ts` 覆盖选文件关闭重开待传项保留、既有 ZIP 任务行回显、无 API 写请求；`native-material-selection.spec.ts` 覆盖图片关闭后迟到初始化不回填与读取失败阻断；两 spec 定向 **15 passed**；`vue-tsc`/`build:app` 通过。未测试传输中关闭后的字节续传，真实硬件/生产 `HARDWARE_PENDING`/未验证。
+
 ## 2026-12-30 · X02 硬件有效性、上传入口存储来源与 row-action 核对
 
 - 实现提交 `66909f69a`（X02）、`e70296bdd`（上传入口）；基线 `800713bb3`；VERSION `42.24.615`，唯一分支与受保护文档未改。

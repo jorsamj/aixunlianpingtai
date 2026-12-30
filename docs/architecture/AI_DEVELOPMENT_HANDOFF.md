@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-30 · ZIP 关闭上传弹窗保留待传文件与任务回显
+- **实现提交** `a9f850a9ca151de3fb0278aa951a9e9d02814b2a`；基线 `5883d9f55`；唯一分支 `feature/external-algorithm-publishing`，VERSION `42.24.615` 未改；四份受保护文档哈希未变。
+- **根因**：上轮 `e70296bdd` 的 `Materials.vue` 关闭清理同时卸载了图片与 ZIP 宿主；`ZipImport.vue` 卸载会销毁 Uppy ZIP 适配器与 `ZipImportRuntime`，`uppy-zip-adapter.js` 清空本地待传队列，导致选文件后关闭重开丢失待传文件。
+- **修复**：`frontend/src/app/Materials.vue` 的 `releaseUploadRuntimeAfterClose()` 仅释放图片上传初始化宿主（`uploadMounted.images=false`），保留 ZIP 宿主原有生命周期与隐藏挂载语义；图片关闭后迟到初始化仍被丢弃，已选 ZIP 本地文件与既有任务镜像保持。
+- **验证**：`frontend/tests/native-zip-import-ownership.spec.ts` 新增关闭重开回归，断言待传 `pending-dataset.zip` 关闭前 1 项、重开后仍 1 项、既有 `existing-task.zip` 行仍显示、全程无 API 写请求；`native-material-selection.spec.ts` 原图片关闭迟到挂载/重开与读取失败阻断用例继续通过。定向两 spec **15 passed**；`vue-tsc --noEmit` 0；`npm run build:app` 0（存量 chunk 警告）。证据目录 `artifacts/test-runs/deepseek-ui-night/a9f850a9c/`；未进行真实上传或传输中关闭字节续传，真实硬件/生产 `HARDWARE_PENDING`/未验证。
+
 ## 2026-12-30 · X02 硬件有效性、上传入口存储来源与 row-action 核对
 - **实现提交** `66909f69a8de18a1aed0478c11fadfcd592088ef`（X02 硬件行/汇总）、`e70296bdddb45b0c37e4918d39f26f4dceeacead`（上传入口夹具与关闭后迟到挂载）；基线 `800713bb3`，唯一分支 `feature/external-algorithm-publishing`，VERSION `42.24.615` 未改；四份受保护文档哈希未变。
 - **X02**：`platform_core/model_artifacts.py` 只有当前文件存在、实际字节 SHA 匹配、权威 job/manifest 存在且无身份冲突时才显示 `hardware_acceptance=VERIFIED`；文件缺失、同大小篡改、版本/身份冲突或板端证据不足退为 `NOT_VERIFIED`，历史 job/manifest 板端回执保留审计。`platform_core/conversion_management_service.py` 的转换交付质量汇总改为聚合已登记制品行，仅全部产物行均 VERIFIED 才显示硬件已验收，多产物逐行隔离。定向测试覆盖制品行+汇总的合法/篡改/缺失/恢复/冲突与同任务 RKNN+ONNX：`test_conversion_numeric_consistency.py` + `test_delivery_quality_endpoints.py` + `test_delivery_quality_read_only.py` **60 passed**；model 定向 **6 passed**、external 定向 **3 passed**；原附件/下载/外发/正式启用/诊断准入未改。
