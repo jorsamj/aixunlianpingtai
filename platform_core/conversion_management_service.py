@@ -1726,6 +1726,18 @@ class ConversionManagementService:
                     params["precision"] = inherited
                 params["source_training_precision"] = defaults.get("training_precision") or ""
                 params["source_training_imgsz"] = defaults["input_size"]
+        # Final precision and compatible resource decisions are now resolved
+        # (including inherited/chip-adjusted values). The algorithm-version INT8
+        # pause must hold for every final INT8 request before any calibration
+        # snapshot or task is created.
+        if (
+            str(source.get("kind") or "") == "algorithm_version"
+            and str(params.get("precision") or "").strip().lower() == "int8"
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="算法版本 INT8 转换暂时停用：校准集尚未与版本冻结 Snapshot 绑定；可选择 FP16 或 ONNX。",
+            )
         job_id = (self._deploy_request_job_id(project_id, payload.request_id)
                   if payload.request_id else uuid.uuid4().hex[:12])
         portable_calibration = None
