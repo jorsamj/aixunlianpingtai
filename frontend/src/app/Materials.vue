@@ -186,7 +186,10 @@ function clearUploadRoute(){
 }
 function releaseUploadRuntimeAfterClose(){
   if(uploadView.value?.hasActiveWork?.())return;
-  uploadMounted.images=false;uploadMounted.zip=false;
+  // Only release the image upload initialization host here. ZIP keeps its
+  // original host lifetime so local pending files and task mirror survive
+  // closing and reopening the upload dialog.
+  uploadMounted.images=false;
 }
 function onUploadDialogClose(){
   uploadDialog.value=false;

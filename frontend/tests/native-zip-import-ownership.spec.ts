@@ -167,3 +167,47 @@ test('upload and receipt surfaces keep the project-scoped entry points',async({p
  await expect(page.locator('.uppy-Dashboard')).toBeVisible();
  await uxSample(page,'material-upload');
 });
+
+test('closing material upload keeps pending ZIP files and existing task rows on reopen',async({page})=>{
+ const writes:string[]=[];
+ const archive=Buffer.from('UEsDBBQAAAAAANBsnl2DFtyMAQAAAAEAAAAIAAAAbm90ZS50eHR4UEsBAhQAFAAAAAAA0GyeXYMW3IwBAAAAAQAAAAgAAAAAAAAAAAAAAIABAAAAAG5vdGUudHh0UEsFBgAAAAABAAEANgAAACcAAAAAAA==','base64');
+ await assets(page);
+ await page.route('**/api/**',route=>{
+  const request=route.request(),path=new URL(request.url()).pathname;
+  if(request.method()!=='GET')writes.push(`${request.method()} ${path}`);
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
+  if(path==='/api/system/version')return route.fulfill({json:{version:'fixture'}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+  if(path==='/api/projects/p')return route.fulfill({json:{id:'p',labels:[]}});
+  if(path==='/api/v61/storage-sources')return route.fulfill({json:{items:[{id:'default_local',name:'平台本地存储',type:'local',enabled:true,is_default:true,config:{},health_status:'HEALTHY',secret_configured:false}]}});
+  if(path==='/api/v19/projects/p/import/jobs')return route.fulfill({json:{ok:true,items:[job({id:'existing-task',file_name:'existing-task.zip',status:'done',stage:'done',progress:100})]}});
+  if(path.endsWith('/materials/ids'))return route.fulfill({json:{items:[],total:0,repository_revision:1}});
+  if(path.endsWith('/materials'))return route.fulfill({json:{ok:true,project_id:'p',page:1,page_size:48,total:0,total_pages:0,has_next:false,repository_revision:1,items:[]}});
+  if(path.endsWith('/status-counts'))return route.fulfill({json:{total:0,annotated:0,boxes:0,unprocessed:0,processed:0,revision:1}});
+  if(path.endsWith('/annotation-counts'))return route.fulfill({json:{total:0,annotated:0,unannotated:0,confirmed_empty:0,unknown:0}});
+  if(path.endsWith('/labels'))return route.fulfill({json:{items:[]}});
+  return route.fulfill({json:{ok:true,items:[],labels:[]}});
+ });
+ await page.goto('/app/#/projects/p/materials');
+ await page.getByRole('button',{name:'上传素材',exact:true}).click();
+ let dialog=page.getByRole('dialog',{name:'上传素材',exact:true});
+ await expect(dialog).toBeVisible();
+ await dialog.getByRole('tab',{name:'ZIP 导入',exact:true}).click();
+ let zipPanel=dialog.getByRole('tabpanel',{name:'ZIP 导入',exact:true});
+ await expect(zipPanel.getByRole('button',{name:'选择文件',exact:true})).toBeEnabled({timeout:30000});
+ await zipPanel.locator('input[aria-label="选择 ZIP 文件"]').setInputFiles({name:'pending-dataset.zip',mimeType:'application/zip',buffer:archive});
+ await expect(zipPanel.locator('.zip-file').filter({hasText:'pending-dataset.zip'})).toHaveAttribute('data-phase','ready');
+ await expect(zipPanel.locator('.zip-file')).toHaveCount(1);
+ await expect(zipPanel.getByRole('row').filter({hasText:'existing-task.zip'})).toBeVisible();
+ await dialog.getByRole('button',{name:'关闭',exact:true}).click();
+ await expect(dialog).toBeHidden();
+ await page.getByRole('button',{name:'上传素材',exact:true}).click();
+ dialog=page.getByRole('dialog',{name:'上传素材',exact:true});
+ await expect(dialog).toBeVisible();
+ await dialog.getByRole('tab',{name:'ZIP 导入',exact:true}).click();
+ zipPanel=dialog.getByRole('tabpanel',{name:'ZIP 导入',exact:true});
+ await expect(zipPanel.locator('.zip-file').filter({hasText:'pending-dataset.zip'})).toBeVisible();
+ await expect(zipPanel.locator('.zip-file')).toHaveCount(1);
+ await expect(zipPanel.getByRole('row').filter({hasText:'existing-task.zip'})).toBeVisible();
+ expect(writes).toEqual([]);
+});
