@@ -1,0 +1,26 @@
+{
+  "schema": "magicmind-container-profile-v1",
+  "id": "mlu370-fixed",
+  "image": "registry.invalid/magicmind:1.14.2",
+  "image_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "container_python": "/opt/magicmind/bin/python",
+  "python_version": "3.10.0",
+  "sdk_version": "1.14.2",
+  "board": "mlu370-s4",
+  "arch": "mtp_372",
+  "precision": "fp16",
+  "runner_socket": "/run/magicmind-runner/runner.sock",
+  "entry_script": "/opt/magicmind-runner/entry/magicmind-entry.py",
+  "work_root": "/var/lib/magicmind-platform/data",
+  "container_user": "65532:65532",
+  "limits": {
+    "timeout_seconds": 600,
+    "cpu": 2,
+    "memory_mb": 4096,
+    "pids": 256,
+    "disk_mb": 4096
+  },
+  "device_policy": {"mode": "none"},
+  "docker_binary": "/usr/bin/docker",
+  "docker_socket": "/run/magicmind-docker/docker.sock"
+}

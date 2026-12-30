@@ -1,0 +1,36 @@
+[Unit]
+Description=MagicMind controlled container runner
+Documentation=file:/opt/magicmind-runner/app/deploy/cambricon/README.md
+After=local-fs.target
+
+[Service]
+Type=simple
+# Install a root-owned copy of the repository under /opt/magicmind-runner/app;
+# never point ExecStart at a vipuser-writable development checkout.
+User=magicmind-runner
+Group=magicmind-runner
+SupplementaryGroups=magicmind-docker
+WorkingDirectory=/opt/magicmind-runner/app
+Environment=PYTHONPATH=/opt/magicmind-runner/app
+ExecStart=/opt/magicmind-runner/venv/bin/python -s -m platform_core.cambricon_runner --profile /etc/magicmind-runner/profile.json --allowed-uid 1001
+Environment=PYTHONDONTWRITEBYTECODE=1
+UMask=0077
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX
+ReadOnlyPaths=/opt/magicmind-runner /etc/magicmind-runner
+ReadWritePaths=/var/lib/magicmind-platform/data /run/magicmind-runner
+RuntimeDirectory=magicmind-runner
+RuntimeDirectoryMode=0750
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

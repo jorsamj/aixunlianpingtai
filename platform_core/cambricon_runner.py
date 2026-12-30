@@ -8,6 +8,7 @@ protocol and never receive Docker privileges, arbitrary mounts or secrets.
 
 from __future__ import annotations
 
+import collections
 import hashlib
 import json
 import os
@@ -36,6 +37,8 @@ _OUTPUT_NAME = "mlu370-s4-fp16.mm_model"
 _TERMINAL_JOB_STATUSES = frozenset({
     "done", "failed", "stopped", "cancelled", "blocked_by_hardware", "blocked_by_environment",
 })
+_TAG_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+_MAX_CAPTURE_CHARS = 1_048_576
 
 
 class RunnerRejected(ValueError):
@@ -273,24 +276,47 @@ def validate_request(request: dict, profile: dict, *, caller_uid: int | None = N
     return result
 
 
-def _image_repo(image: str) -> str:
-    image = image.split("@", 1)[0]
-    head, sep, tail = image.rpartition("/")
-    if ":" in tail:
-        tail = tail.split(":", 1)[0]
-    return f"{head}{sep}{tail}"
+class ResolvedImageReference(str):
+    """Registered digest string carrying the daemon-resolved execution identity."""
+
+    def __new__(cls, registered_digest, *, image_id, execution_reference, repo_digests, repo_tags):
+        value = str.__new__(cls, str(registered_digest))
+        value.image_id = image_id
+        value.execution_reference = execution_reference
+        value.repo_digests = tuple(repo_digests)
+        value.repo_tags = tuple(repo_tags)
+        return value
 
 
-def image_reference(profile: dict) -> str:
-    return f"{_image_repo(profile['image'])}@{profile['image_digest']}"
+def _docker_prefix(profile: dict) -> list[str]:
+    return [profile["docker_binary"], "--host", f"unix://{profile['docker_socket']}"]
 
 
-def verify_image(profile: dict, *, docker_binary: str = "docker", run_command=None) -> str:
-    command = [docker_binary, "image", "inspect", "--format",
-               "{{.Id}}|{{json .RepoDigests}}", profile["image"]]
-    runner = run_command or (lambda cmd: subprocess.run(
-        cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-        timeout=15, check=False))
+def _docker_env() -> dict:
+    # Never inherit DOCKER_HOST, DOCKER_CONTEXT, TLS or configuration settings.
+    return {key: value for key, value in os.environ.items()
+            if not key.upper().startswith("DOCKER_")}
+
+
+def _docker_command_runner(run_command=None):
+    if run_command is not None:
+        return run_command
+    return lambda command: subprocess.run(
+        command, capture_output=True, text=True, encoding="utf-8", errors="replace",
+        timeout=15, check=False, env=_docker_env(),
+    )
+
+
+def image_reference(profile: dict, resolved_image_id: str | None = None) -> str:
+    # Never compose repository@ImageID.  The resolved full local Image ID is the
+    # execution identity; profile["image"] is only a lookup clue.
+    return resolved_image_id or profile["image_digest"]
+
+
+def resolve_image(profile: dict, *, run_command=None) -> ResolvedImageReference:
+    command = [*_docker_prefix(profile), "image", "inspect", "--format",
+               "{{.Id}}|{{json .RepoDigests}}|{{json .RepoTags}}", profile["image"]]
+    runner = _docker_command_runner(run_command)
     try:
         completed = runner(command)
     except Exception as error:  # noqa: BLE001 - fail closed for image inspection
@@ -300,25 +326,83 @@ def verify_image(profile: dict, *, docker_binary: str = "docker", run_command=No
         raise RunnerRejected("受控 runner 无法访问登记镜像；不会自动拉取或替换",
                              reason_code="MAGICMIND_IMAGE_IDENTITY_MISMATCH")
     text = str(getattr(completed, "stdout", "") or "").strip()
-    image_id, _, digests_text = text.partition("|")
+    parts = text.split("|", 2)
+    image_id = parts[0].strip() if parts else ""
     try:
-        digests = json.loads(digests_text) if digests_text else []
-    except json.JSONDecodeError:
-        digests = []
+        digests = json.loads(parts[1]) if len(parts) >= 2 and parts[1] else []
+        tags = json.loads(parts[2]) if len(parts) >= 3 and parts[2] else []
+    except json.JSONDecodeError as error:
+        raise RunnerRejected("固定镜像身份回执格式无效",
+                             reason_code="MAGICMIND_IMAGE_IDENTITY_MISMATCH") from error
+    if (not _TAG_RE.fullmatch(image_id)
+            or not isinstance(digests, list) or any(not isinstance(item, str) for item in digests)
+            or not isinstance(tags, list) or any(not isinstance(item, str) for item in tags)):
+        raise RunnerRejected("固定镜像回执缺少有效本地 Image ID 或 RepoDigest 列表",
+                             reason_code="MAGICMIND_IMAGE_IDENTITY_MISMATCH")
     expected = profile["image_digest"]
-    if expected != image_id and not any(str(item).endswith("@" + expected) for item in digests or []):
+    repo_digest_matches = [item for item in digests
+                           if "@" in item and not item.startswith("@") and item.endswith("@" + expected)]
+    # A local tag/ID lookup resolves to one local Image ID.  A registered
+    # RepoDigest is accepted only after this same daemon proves the inspected
+    # image owns that digest; execution then uses the resolved full Image ID.
+    if expected != image_id and not repo_digest_matches:
         raise RunnerRejected("固定镜像实际身份与管理员登记摘要不一致",
                              reason_code="MAGICMIND_IMAGE_IDENTITY_MISMATCH")
-    return expected
+    return ResolvedImageReference(
+        expected, image_id=image_id, execution_reference=image_id,
+        repo_digests=digests, repo_tags=tags,
+    )
+
+
+def verify_image(profile: dict, *, docker_binary: str | None = None, run_command=None) -> ResolvedImageReference:
+    # docker_binary is retained for call compatibility but administration
+    # profile's docker_binary/docker_socket always own the endpoint.
+    del docker_binary
+    return resolve_image(profile, run_command=run_command)
+
+
+def _prepare_output_dir(output_dir: Path, profile: dict, validated: dict) -> None:
+    work_root = Path(str(validated.get("work_root") or "")).resolve()
+    try:
+        output_dir.resolve().relative_to(work_root)
+    except ValueError as error:
+        raise RunnerRejected("受控 runner 输出目录越界", reason_code="MAGICMIND_PATH_REJECTED") from error
+    if output_dir.is_symlink():
+        raise RunnerRejected("受控 runner 输出目录不能是符号链接", reason_code="MAGICMIND_SYMLINK_REJECTED")
+    output_dir.mkdir(parents=True, exist_ok=True)
+    if output_dir.is_symlink() or not output_dir.is_dir():
+        raise RunnerRejected("受控 runner 输出目录不可用", reason_code="MAGICMIND_PATH_REJECTED")
+    os.chmod(output_dir, 0o700)
+    try:
+        uid_text, gid_text = str(profile["container_user"]).split(":", 1)
+        uid, gid = int(uid_text), int(gid_text)
+    except (KeyError, ValueError) as error:
+        raise RunnerRejected("受控 runner 容器用户配置无效", reason_code="MAGICMIND_PROFILE_INVALID") from error
+    if os.name != "nt":
+        try:
+            os.chown(output_dir, uid, gid)
+        except OSError:
+            # Unprivileged runner: keep the directory isolated per request and
+            # writable by the non-root container user instead of failing the
+            # compile on host ownership changes.
+            os.chmod(output_dir, 0o777)
+        else:
+            os.chmod(output_dir, 0o700)
+    else:
+        os.chmod(output_dir, 0o777)
 
 
 def build_docker_command(profile: dict, request: dict, validated: dict,
-                         *, docker_binary: str = "docker") -> list[str]:
+                         *, docker_binary: str | None = None,
+                         resolved_image_id: str | None = None) -> list[str]:
+    # docker_binary is accepted only for legacy callers; the admin profile is
+    # the sole source of the executable and daemon endpoint.
+    del docker_binary
     limits = profile["limits"]
     action = validated["action"]
     name = "magicmind-" + request["request_id"]
     command = [
-        docker_binary, "run", "--rm", "--name", name,
+        *_docker_prefix(profile), "run", "--pull=never", "--rm", "--name", name,
         "--network", "none", "--read-only",
         "--user", profile["container_user"],
         "--cap-drop=ALL", "--security-opt", "no-new-privileges:true",
@@ -344,13 +428,12 @@ def build_docker_command(profile: dict, request: dict, validated: dict,
     if action == "build":
         output_path = validated["output_path"]
         output_dir = output_path.parent
-        output_dir.mkdir(parents=True, exist_ok=True)
-        os.chmod(output_dir, 0o700)
+        _prepare_output_dir(output_dir, profile, validated)
         command.extend([
             "--mount", f"type=bind,src={output_dir},dst=/work/output",
         ])
     command.extend([
-        image_reference(profile),
+        image_reference(profile, resolved_image_id),
         profile["container_python"], "-I", "/opt/magicmind/entry.py", action,
     ])
     if action == "build":
@@ -386,28 +469,13 @@ def _audit(path: str | os.PathLike | None, event: dict) -> None:
         stream.write(canonical_json(event) + "\n")
 
 
-def _default_executor(command: list[str], timeout: int, cancel_event) -> tuple[int, str, str]:
-    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                               text=True, encoding="utf-8", errors="replace",
-                               start_new_session=(os.name != "nt"))
-    deadline = time.monotonic() + timeout
-    try:
-        while process.poll() is None:
-            if cancel_event is not None and cancel_event.is_set():
-                _terminate(process, command)
-                raise TimeoutError("cancelled")
-            if time.monotonic() >= deadline:
-                _terminate(process, command)
-                raise TimeoutError("timeout")
-            time.sleep(0.1)
-        stdout, stderr = process.communicate(timeout=5)
-        return int(process.returncode or 0), stdout, stderr
-    finally:
-        if process.poll() is None:
-            _terminate(process, command)
+class _ExecutionTimeout(TimeoutError):
+    def __init__(self, message, *, cleanup=None):
+        super().__init__(message)
+        self.cleanup = cleanup
 
 
-def _terminate(process, command: list[str]) -> None:
+def _terminate_process(process) -> None:
     try:
         if os.name != "nt":
             os.killpg(process.pid, signal.SIGKILL)
@@ -415,21 +483,138 @@ def _terminate(process, command: list[str]) -> None:
             process.kill()
     except OSError:
         pass
-    # Best-effort container cleanup by the fixed container name; never an
-    # arbitrary user-provided name because it came from our request ID.
-    if "--name" in command:
-        name = command[command.index("--name") + 1]
-        if name.startswith("magicmind-"):
-            try:
-                subprocess.run([command[0], "rm", "-f", name], capture_output=True, timeout=15)
-            except Exception:  # noqa: BLE001 - cleanup must not hide the timeout/cancel status
-                pass
+    try:
+        process.wait(timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
+def _container_not_found(completed) -> bool:
+    if getattr(completed, "returncode", 0) == 0:
+        return False
+    text = f"{getattr(completed, 'stdout', '')}\n{getattr(completed, 'stderr', '')}".lower()
+    return ("no such container" in text or "no such object" in text
+            or ("container" in text and "not found" in text))
+
+
+def cleanup_container(profile: dict, request_id: str, *, run_command=None) -> dict:
+    """Inspect/remove only the container bound to this request on this daemon.
+
+    Absence of the client process never proves the container stopped.  The
+    result is verified by the same admin Docker endpoint; any unreadable or
+    ambiguous daemon result is reported as UNKNOWN.
+    """
+    if not isinstance(request_id, str) or not _SAFE_TOKEN.fullmatch(request_id):
+        return {"status": "UNKNOWN", "verified": False, "reason_code": "CLEANUP_REQUEST_INVALID"}
+    name = "magicmind-" + request_id
+    runner = _docker_command_runner(run_command)
+    inspect = [*_docker_prefix(profile), "container", "inspect", "--format",
+               "{{json .Config.Labels}}|{{.State.Status}}|{{.State.Running}}", name]
+
+    def run(command):
+        try:
+            return runner(command)
+        except Exception:  # noqa: BLE001 - cleanup failure is reported as unknown
+            return None
+
+    first = run(inspect)
+    if first is None:
+        return {"status": "UNKNOWN", "verified": False, "container": name, "profile_id": profile["id"],
+                "reason_code": "CLEANUP_INSPECT_FAILED"}
+    if getattr(first, "returncode", 1) != 0:
+        if _container_not_found(first):
+            return {"status": "ABSENT", "verified": True, "container": name, "profile_id": profile["id"],
+                    "reason_code": ""}
+        return {"status": "UNKNOWN", "verified": False, "container": name, "profile_id": profile["id"],
+                "reason_code": "CLEANUP_INSPECT_FAILED"}
+    raw = str(getattr(first, "stdout", "") or "").strip()
+    labels_text, _, state_text = raw.partition("|")
+    try:
+        labels = json.loads(labels_text)
+    except json.JSONDecodeError:
+        labels = None
+    if (not isinstance(labels, dict)
+            or labels.get("magicmind.request") != request_id
+            or labels.get("magicmind.profile") != profile["id"]):
+        return {"status": "IDENTITY_MISMATCH", "verified": False, "container": name,
+                "profile_id": profile["id"], "reason_code": "CLEANUP_IDENTITY_MISMATCH"}
+    removed = run([*_docker_prefix(profile), "rm", "-f", name])
+    if removed is None:
+        return {"status": "UNKNOWN", "verified": False, "container": name, "profile_id": profile["id"],
+                "reason_code": "CLEANUP_REMOVE_FAILED"}
+    if getattr(removed, "returncode", 1) != 0 and not _container_not_found(removed):
+        return {"status": "UNKNOWN", "verified": False, "container": name, "profile_id": profile["id"],
+                "reason_code": "CLEANUP_REMOVE_FAILED"}
+    second = run(inspect)
+    if second is None:
+        return {"status": "UNKNOWN", "verified": False, "container": name, "profile_id": profile["id"],
+                "reason_code": "CLEANUP_VERIFY_FAILED"}
+    if getattr(second, "returncode", 1) != 0 and _container_not_found(second):
+        return {"status": "VERIFIED_STOPPED", "verified": True, "container": name,
+                "profile_id": profile["id"], "observed_state": state_text.strip(), "reason_code": ""}
+    return {"status": "UNKNOWN", "verified": False, "container": name, "profile_id": profile["id"],
+            "reason_code": "CLEANUP_STILL_PRESENT"}
+
+
+def _default_executor(command: list[str], timeout: int, cancel_event, *, profile: dict | None = None,
+                      request_id: str | None = None, run_command=None) -> tuple[int, str, str]:
+    process = subprocess.Popen(
+        command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, encoding="utf-8", errors="replace",
+        start_new_session=(os.name != "nt"), env=_docker_env(),
+    )
+    boxes = {"stdout": "", "stderr": ""}
+
+    def drain(name, stream):
+        chunks = collections.deque()
+        size = 0
+        try:
+            while True:
+                chunk = stream.read(4096)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                size += len(chunk)
+                while size > _MAX_CAPTURE_CHARS and len(chunks) > 1:
+                    size -= len(chunks.popleft())
+            boxes[name] = "".join(chunks)[-_MAX_CAPTURE_CHARS:]
+        except (OSError, ValueError):
+            boxes[name] = ""
+
+    readers = [threading.Thread(target=drain, args=(name, stream), daemon=True)
+               for name, stream in (("stdout", process.stdout), ("stderr", process.stderr))]
+    for reader in readers:
+        reader.start()
+    deadline = time.monotonic() + max(0.05, float(timeout))
+    cancelled = False
+    timed_out = False
+    try:
+        while process.poll() is None:
+            if cancel_event is not None and cancel_event.is_set():
+                cancelled = True
+                break
+            if time.monotonic() >= deadline:
+                timed_out = True
+                break
+            time.sleep(0.05)
+    finally:
+        if cancelled or timed_out or process.poll() is None:
+            _terminate_process(process)
+        for reader in readers:
+            reader.join(timeout=5)
+    if cancelled or timed_out:
+        cleanup = (cleanup_container(profile, request_id, run_command=run_command)
+                   if profile is not None and request_id else
+                   {"status": "UNKNOWN", "verified": False, "reason_code": "CLEANUP_CONTEXT_MISSING"})
+        raise _ExecutionTimeout("cancelled" if cancelled else "timeout", cleanup=cleanup)
+    return int(process.returncode or 0), boxes["stdout"], boxes["stderr"]
 
 
 def execute_request(request: dict, profile: dict, *, caller_uid: int | None = None,
-                    allowed_uids: set[int] | None = None, docker_binary: str = "docker",
+                    allowed_uids: set[int] | None = None, docker_binary: str | None = None,
                     run_command=None, executor=None, cancel_event=None,
                     audit_log: str | None = None, skip_image_verify: bool = False) -> dict:
+    del docker_binary  # retained for call compatibility; profile owns the daemon endpoint
     started = time.time()
     response = {
         "schema": RUNNER_RESPONSE_SCHEMA, "protocol": RUNNER_PROTOCOL,
@@ -446,21 +631,35 @@ def execute_request(request: dict, profile: dict, *, caller_uid: int | None = No
     try:
         validated = validate_request(request, profile, caller_uid=caller_uid, allowed_uids=allowed_uids)
         if not skip_image_verify:
-            verified_digest = verify_image(profile, docker_binary=docker_binary, run_command=run_command)
+            verified = verify_image(profile, run_command=run_command)
+            verified_digest = str(verified)
+            runtime_image = getattr(verified, "execution_reference", verified_digest)
         else:
             verified_digest = profile["image_digest"]
-        command = build_docker_command(profile, request, validated, docker_binary=docker_binary)
-        run_fn = executor or _default_executor
+            runtime_image = verified_digest
+        command = build_docker_command(profile, request, validated, resolved_image_id=runtime_image)
+        run_fn = executor or (
+            lambda cmd, budget, cancel: _default_executor(
+                cmd, budget, cancel, profile=profile, request_id=request["request_id"],
+                run_command=run_command,
+            )
+        )
         try:
             returncode, stdout, stderr = run_fn(command, validated["timeout"], cancel_event)
         except TimeoutError as error:
             cancelled = cancel_event is not None and cancel_event.is_set()
             status = "CANCELLED" if cancelled else "TIMED_OUT"
-            audit_event.update(status=status, error=status.lower(), duration_ms=int((time.time() - started) * 1000))
+            cleanup = getattr(error, "cleanup", None) or {
+                "status": "UNKNOWN", "verified": False,
+                "reason_code": "CLEANUP_NOT_VERIFIED",
+            }
+            audit_event.update(status=status, error=status.lower(), cleanup=cleanup,
+                               duration_ms=int((time.time() - started) * 1000))
             _audit(audit_log, audit_event)
             response.update(status=status, error=status.lower(),
                             reason_code="MAGICMIND_RUNNER_CANCELLED" if cancelled else "MAGICMIND_RUNNER_TIMEOUT",
-                            observed={"observed_image_digest": verified_digest})
+                            observed={"observed_image_digest": verified_digest},
+                            cleanup=cleanup, cleanup_verified=bool(cleanup.get("verified")))
             return response
         if cancel_event is not None and cancel_event.is_set():
             audit_event.update(status="CANCELLED", duration_ms=int((time.time() - started) * 1000))

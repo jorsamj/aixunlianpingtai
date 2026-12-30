@@ -12,6 +12,7 @@ import json
 import os
 import re
 import socket
+import time
 import uuid
 from pathlib import Path
 
@@ -37,6 +38,7 @@ _PROFILE_KEYS = {
     "schema", "id", "image", "image_digest", "container_python", "python_version",
     "sdk_version", "board", "arch", "precision", "runner_socket", "entry_script",
     "work_root", "container_user", "limits", "device_policy",
+    "docker_binary", "docker_socket",
 }
 
 
@@ -64,8 +66,20 @@ def _require_abs_host_path(value, name):
     value = _require_string(value, name, max_length=1000)
     path = Path(value)
     if not path.is_absolute() or "\x00" in value or ".." in path.parts:
-        raise CambriconContainerError(f"受控容器配置要求绝对路径：{name}")
+        raise CambriconContainerError(f"受控容器配置要求绝对路径：{name}",
+                                      reason_code="MAGICMIND_PROFILE_INVALID")
     return value
+
+
+def _require_docker_socket(value):
+    value = _require_string(value, "docker_socket", max_length=1000)
+    if value.startswith("unix://"):
+        value = value[len("unix://"):]
+    path = Path(value)
+    if not path.is_absolute() or "\x00" in value or ".." in path.parts:
+        raise CambriconContainerError("受控容器配置要求独立的绝对 Docker Unix Socket 路径：docker_socket",
+                                      reason_code="MAGICMIND_PROFILE_INVALID")
+    return path.as_posix()
 
 
 def validate_profile(raw) -> dict:
@@ -98,6 +112,8 @@ def validate_profile(raw) -> dict:
     runner_socket = _require_abs_host_path(raw.get("runner_socket"), "runner_socket")
     entry_script = _require_abs_host_path(raw.get("entry_script"), "entry_script")
     work_root = _require_abs_host_path(raw.get("work_root"), "work_root")
+    docker_binary = _require_abs_host_path(raw.get("docker_binary"), "docker_binary")
+    docker_socket = _require_docker_socket(raw.get("docker_socket"))
     container_user = _require_string(raw.get("container_user") or "65532:65532", "container_user", max_length=32)
     if not re.fullmatch(r"[1-9][0-9]*:[0-9]+", container_user):
         raise CambriconContainerError("受控容器必须以非 root 用户运行", reason_code="MAGICMIND_PROFILE_INVALID")
@@ -123,6 +139,7 @@ def validate_profile(raw) -> dict:
         "runner_socket": runner_socket, "entry_script": entry_script,
         "work_root": work_root, "container_user": container_user,
         "limits": normalized_limits, "device_policy": dict(device_policy),
+        "docker_binary": docker_binary, "docker_socket": docker_socket,
     }
 
 
@@ -254,24 +271,41 @@ def build_request(*, action: str, profile: dict, request_id: str, project_id: st
 
 
 class UnixSocketRunnerTransport:
-    """Minimal one-request-per-connection transport; no Docker access locally."""
+    """Minimal one-request-per-connection transport; no Docker access locally.
 
-    def __init__(self, socket_path: str, timeout: float = 30.0):
+    Connection/handshake timeout is deliberately separate from the response
+    waiting budget.  A normal compile may legitimately exceed a short connect
+    timeout; the response wait is bounded by the task request's own
+    ``timeout_seconds`` plus a small bounded grace for runner cleanup/JSON I/O.
+    """
+
+    def __init__(self, socket_path: str, timeout: float = 5.0, *, response_grace: float = 30.0):
         self.socket_path = socket_path
         self.timeout = timeout
+        self.response_grace = response_grace
 
     def __call__(self, request: dict) -> dict:
         payload = (canonical_json(request) + "\n").encode("utf-8")
         if len(payload) > 65_536:
             raise CambriconContainerError("受控容器请求过大", reason_code="MAGICMIND_ACTION_REJECTED")
+        budget = request.get("timeout_seconds") if isinstance(request, dict) else None
+        if type(budget) is not int or budget < 1:
+            raise CambriconContainerError("受控容器请求缺少有效执行预算", reason_code="MAGICMIND_ACTION_REJECTED")
         client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        waiting_response = False
         try:
-            client.settimeout(self.timeout)
+            client.settimeout(float(self.timeout))
             client.connect(self.socket_path)
             client.sendall(payload)
+            waiting_response = True
+            deadline = time.monotonic() + float(budget) + float(self.response_grace)
             chunks = []
             total = 0
             while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise socket.timeout("response budget exhausted")
+                client.settimeout(remaining)
                 chunk = client.recv(65_536)
                 if not chunk:
                     break
@@ -288,10 +322,11 @@ class UnixSocketRunnerTransport:
         except CambriconContainerError:
             raise
         except (OSError, socket.timeout, json.JSONDecodeError) as error:
+            timed_out = waiting_response and isinstance(error, (socket.timeout, TimeoutError))
             raise CambriconContainerError(
-                "受控容器执行入口不可用或响应超时",
-                reason_code="MAGICMIND_RUNNER_UNAVAILABLE",
-                solution="请管理员核对受控 runner 服务、Unix Socket 权限和网络隔离状态。",
+                "受控容器执行等待超过任务预算" if timed_out else "受控容器执行入口不可用或握手超时",
+                reason_code="MAGICMIND_RUNNER_TIMEOUT" if timed_out else "MAGICMIND_RUNNER_UNAVAILABLE",
+                solution="请管理员核对受控 runner 服务、Unix Socket 权限、任务执行预算和网络隔离状态。",
             ) from error
         finally:
             client.close()

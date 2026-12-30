@@ -28,6 +28,8 @@ def _profile(tmp_path, **overrides):
     work_root = tmp_path
     entry = tmp_path / "entry.py"
     entry.write_text("# fixed magicmind entry\n", encoding="utf-8")
+    docker_binary = tmp_path / "docker"
+    docker_binary.write_text("#!/bin/sh\n", encoding="utf-8")
     raw = {
         "schema": cc.PROFILE_SCHEMA, "id": "mlu370-fixed", "image": "registry.local/magicmind:1.14.2",
         "image_digest": "sha256:" + "a" * 64,
@@ -37,6 +39,7 @@ def _profile(tmp_path, **overrides):
         "work_root": str(work_root), "container_user": "65532:65532",
         "limits": {"timeout_seconds": 30, "cpu": 1, "memory_mb": 1024, "pids": 64, "disk_mb": 1024},
         "device_policy": {"mode": "none"},
+        "docker_binary": str(docker_binary), "docker_socket": str(tmp_path / "docker.sock"),
     }
     raw.update(overrides)
     return cc.validate_profile(raw)
@@ -143,6 +146,12 @@ def test_container_profile_requires_immutable_digest_fixed_sdk_and_unprivileged(
         _profile(tmp_path, container_user="0:0")
     with pytest.raises(cc.CambriconContainerError):
         _profile(tmp_path, image_digest="sha256:" + "a" * 64, extra_field="reject")
+    with pytest.raises(cc.CambriconContainerError) as docker_missing:
+        _profile(tmp_path, docker_binary="relative/docker")
+    assert docker_missing.value.reason_code == "MAGICMIND_PROFILE_INVALID"
+    with pytest.raises(cc.CambriconContainerError) as socket_missing:
+        _profile(tmp_path, docker_socket="unix://relative/docker.sock")
+    assert socket_missing.value.reason_code == "MAGICMIND_PROFILE_INVALID"
 
 
 def test_runner_validates_caller_actions_paths_symlinks_and_builds_locked_command(tmp_path):
@@ -155,13 +164,18 @@ def test_runner_validates_caller_actions_paths_symlinks_and_builds_locked_comman
     assert validated["attempt"] == 2
     assert validated["caller_uid"] == 1000
     command = cr.build_docker_command(profile, request, validated)
-    assert command[0] == "docker" and "run" in command
+    assert command[:4] == [profile["docker_binary"], "--host", f"unix://{profile['docker_socket']}", "run"]
+    assert "run" in command and "--pull=never" in command
     joined = " ".join(command)
     assert "--network none" in joined and "--read-only" in joined
     assert "--cap-drop=ALL" in joined and "no-new-privileges:true" in joined
-    assert "--privileged" not in joined and "docker.sock" not in joined
+    mounts = [command[index + 1] for index, item in enumerate(command) if item == "--mount"]
+    assert "--privileged" not in command
+    assert all(profile["docker_socket"] not in mount for mount in mounts)
+    assert "dst=/var/run/docker.sock" not in joined and "docker.sock" not in " ".join(mounts)
     assert "--user 65532:65532" in joined
-    assert f"@{profile['image_digest']}" in joined
+    assert profile["image_digest"] in command
+    assert "@" + profile["image_digest"] not in joined
     assert "dst=/work/input/magicmind-input.onnx,readonly" in joined
     assert "dst=/work/output" in joined
     assert "--mount" in joined and "secrets" not in joined.lower()
@@ -746,3 +760,261 @@ def test_cambricon_runtime_keeps_native_and_binds_container_probe_build_inspect_
     assert facts["hardware_verified"] is False
     assert [row[0] for row in compiled_calls] == ["build", "inspect"]
     assert all(row[1]["attempt"] == 2 for row in compiled_calls)
+
+
+def _completed(stdout="", stderr="", returncode=0):
+    return SimpleNamespace(stdout=stdout, stderr=stderr, returncode=returncode)
+
+
+def test_runner_resolves_local_image_id_and_repo_digest_without_repository_at_image_id(tmp_path):
+    profile = _profile(tmp_path)
+    local_id = profile["image_digest"]
+    calls = []
+
+    def local_inspect(command):
+        calls.append(command)
+        return _completed(stdout=f"{local_id}|[]|[\"registry.local/magicmind:1.14.2\"]\n")
+
+    resolved = cr.resolve_image(profile, run_command=local_inspect)
+    assert str(resolved) == local_id
+    assert resolved.image_id == local_id
+    assert resolved.execution_reference == local_id
+    assert resolved.repo_digests == ()
+    assert calls[0] == [
+        profile["docker_binary"], "--host", f"unix://{profile['docker_socket']}",
+        "image", "inspect", "--format",
+        "{{.Id}}|{{json .RepoDigests}}|{{json .RepoTags}}", profile["image"],
+    ]
+    work, _, _ = _authorized_work(tmp_path, profile, attempt=2)
+    request = _build_request(profile, work, tmp_path, attempt=2)
+    validated = cr.validate_request(request, profile, caller_uid=1000, allowed_uids={1000})
+    command = cr.build_docker_command(profile, request, validated, resolved_image_id=resolved.execution_reference)
+    assert command[command.index("run"):command.index("run") + 5] == ["run", "--pull=never", "--rm", "--name", command[command.index("--name") + 1]]
+    assert local_id in command
+    assert f"@{local_id}" not in " ".join(command)
+
+    # A registered RepoDigest must be verified on this same daemon and resolves
+    # to the actual local Image ID used for execution.
+    repo_local_id = "sha256:" + "b" * 64
+    repo_stdout = f"{repo_local_id}|[\"registry.local/magicmind@{local_id}\"]|[\"registry.local/magicmind:1.14.2\"]\n"
+    repo = cr.resolve_image(profile, run_command=lambda cmd: _completed(stdout=repo_stdout))
+    assert str(repo) == local_id
+    assert repo.image_id == repo_local_id and repo.execution_reference == repo_local_id
+    command = cr.build_docker_command(profile, request, validated, resolved_image_id=repo.execution_reference)
+    assert repo_local_id in command
+    assert f"registry.local/magicmind@{local_id}" not in command
+
+    def mismatch(command):
+        return _completed(stdout=f"{repo_local_id}|[]|[]\n")
+
+    with pytest.raises(cr.RunnerRejected) as rejected:
+        cr.resolve_image(profile, run_command=mismatch)
+    assert rejected.value.reason_code == "MAGICMIND_IMAGE_IDENTITY_MISMATCH"
+    with pytest.raises(cr.RunnerRejected) as malformed:
+        cr.resolve_image(profile, run_command=lambda cmd: _completed(stdout="not-an-image-id|[]|[]\n"))
+    assert malformed.value.reason_code == "MAGICMIND_IMAGE_IDENTITY_MISMATCH"
+
+
+def test_runner_ignores_legacy_docker_override_and_uses_profile_endpoint(tmp_path):
+    profile = _profile(tmp_path)
+    probe = cc.build_request(
+        action="probe", profile=profile, request_id="mm_endpoint_probe_0001",
+        project_id="resource-probe", job_id="resource-probe", task_id="resource-probe", attempt=0,
+    )
+    commands = []
+    result = cr.execute_request(
+        probe, profile, caller_uid=1000, allowed_uids={1000}, docker_binary="untrusted-docker",
+        run_command=lambda cmd: _completed(stdout=f"{profile['image_digest']}|[]|[]\n"),
+        executor=lambda command, timeout, cancel: commands.append(command) or (0, _receipt("probe"), ""),
+    )
+    assert result["status"] == "OK"
+    assert len(commands) == 1
+    assert commands[0][:3] == [profile["docker_binary"], "--host", f"unix://{profile['docker_socket']}"]
+
+
+def test_runner_image_identity_failure_rejects_before_executor(tmp_path):
+    profile = _profile(tmp_path)
+    probe = cc.build_request(
+        action="probe", profile=profile, request_id="mm_identity_probe_0001",
+        project_id="resource-probe", job_id="resource-probe", task_id="resource-probe", attempt=0,
+    )
+    calls = []
+    response = cr.execute_request(
+        probe, profile, caller_uid=1000, allowed_uids={1000},
+        run_command=lambda cmd: _completed(stdout="sha256:" + "c" * 64 + "|[]|[]\n"),
+        executor=lambda command, timeout, cancel: calls.append(command) or (0, _receipt("probe"), ""),
+    )
+    assert response["status"] == "REJECTED"
+    assert response["reason_code"] == "MAGICMIND_IMAGE_IDENTITY_MISMATCH"
+    assert calls == []
+
+
+def test_runner_cleanup_uses_admin_endpoint_binds_request_and_verifies_absence(tmp_path):
+    profile = _profile(tmp_path)
+    profile_prefix = [profile["docker_binary"], "--host", f"unix://{profile['docker_socket']}"]
+    request_id = "req12345678"
+    commands = []
+    replies = [
+        _completed(stdout='{"magicmind.request":"req12345678","magicmind.profile":"mlu370-fixed"}|running|true\n'),
+        _completed(stdout=request_id + "\n"),
+        _completed(stderr="Error response from daemon: No such container: magicmind-" + request_id + "\n", returncode=1),
+    ]
+
+    def runner(command):
+        commands.append(command)
+        return replies.pop(0)
+
+    result = cr.cleanup_container(profile, request_id, run_command=runner)
+    assert result["status"] == "VERIFIED_STOPPED" and result["verified"] is True
+    assert all(command[:3] == profile_prefix for command in commands)
+    assert ["rm", "-f", "magicmind-" + request_id] == commands[1][3:]
+    assert commands[0][3:5] == ["container", "inspect"]
+    assert commands[0][-1] == "magicmind-" + request_id
+    assert commands[2][3:5] == ["container", "inspect"]
+
+    # Foreign container with same name but different labels is never removed.
+    calls = []
+    wrong = cr.cleanup_container(
+        profile, request_id,
+        run_command=lambda command: calls.append(command) or _completed(
+            stdout='{"magicmind.request":"other-request","magicmind.profile":"mlu370-fixed"}|running|true\n'),
+    )
+    assert wrong["status"] == "IDENTITY_MISMATCH" and wrong["verified"] is False
+    assert len(calls) == 1 and "container" in calls[0] and "inspect" in calls[0]
+
+    absent = cr.cleanup_container(
+        profile, request_id,
+        run_command=lambda command: _completed(stderr="No such container\n", returncode=1),
+    )
+    assert absent["status"] == "ABSENT" and absent["verified"] is True
+    unknown = cr.cleanup_container(
+        profile, request_id,
+        run_command=lambda command: _completed(stderr="Cannot connect to daemon\n", returncode=1),
+    )
+    assert unknown["status"] == "UNKNOWN" and unknown["verified"] is False
+
+
+def test_runner_executor_streams_bounded_output_and_cancels_with_cleanup(tmp_path, monkeypatch):
+    profile = _profile(tmp_path)
+    monkeypatch.setenv("DOCKER_HOST", "tcp://inherited.invalid:2375")
+    monkeypatch.setenv("DOCKER_CONTEXT", "inherited")
+    assert "DOCKER_HOST" not in cr._docker_env() and "DOCKER_CONTEXT" not in cr._docker_env()
+    # Large stdout/stderr must not block the child on pipe buffers and retention is bounded.
+    code = ("import sys;"
+            "sys.stdout.write('o'*1200000);sys.stdout.flush();"
+            "sys.stderr.write('e'*1200000);sys.stderr.flush();"
+            "sys.stdout.write('\\n__DONE__\\n');sys.stdout.flush()")
+    returncode, stdout, stderr = cr._default_executor(
+        [sys.executable, "-c", code], 10, None,
+    )
+    assert returncode == 0
+    assert "__DONE__" in stdout and len(stdout) <= cr._MAX_CAPTURE_CHARS
+    assert len(stderr) <= cr._MAX_CAPTURE_CHARS and set(stderr) == {"e"}
+
+    cleanup_calls = []
+    monkeypatch.setattr(cr, "cleanup_container",
+                        lambda prof, rid, *, run_command=None: cleanup_calls.append((prof["id"], rid)) or {
+                            "status": "VERIFIED_STOPPED", "verified": True})
+    cancel = threading.Event()
+    threading.Timer(0.2, cancel.set).start()
+    with pytest.raises(cr._ExecutionTimeout) as stopped:
+        cr._default_executor([sys.executable, "-c", "import time; time.sleep(30)"], 5, cancel,
+                             profile=profile, request_id="req12345678")
+    assert stopped.value.cleanup["status"] == "VERIFIED_STOPPED" and stopped.value.cleanup["verified"] is True
+    assert cleanup_calls == [("mlu370-fixed", "req12345678")]
+
+
+def test_runner_prepares_writable_non_root_output_directory(tmp_path, monkeypatch):
+    profile = _profile(tmp_path)
+    work, _, _ = _authorized_work(tmp_path, profile, attempt=2)
+    request = _build_request(profile, work, tmp_path, attempt=2)
+    validated = cr.validate_request(request, profile, caller_uid=1000, allowed_uids={1000})
+    monkeypatch.setattr(cr.os, "chown", lambda *args, **kwargs: (_ for _ in ()).throw(PermissionError("unprivileged")),
+                        raising=False)
+    command = cr.build_docker_command(profile, request, validated, resolved_image_id=profile["image_digest"])
+    output_index = next(index for index, item in enumerate(command)
+                        if item == "--mount" and "dst=/work/output" in command[index + 1])
+    mount_value = command[output_index + 1]
+    output_dir = Path(mount_value.split("src=", 1)[1].split(",", 1)[0])
+    assert output_dir.is_dir() and output_dir != work
+    assert output_dir.is_relative_to(work.resolve())
+    assert output_dir != (work / ".magicmind-runner").resolve()
+    assert output_dir.stat().st_mode & 0o002
+    assert output_dir.stat().st_mode & 0o020
+
+
+def test_runner_transport_separates_connect_timeout_from_task_budget(monkeypatch):
+    import json as _json
+
+    class FakeTimeout(TimeoutError):
+        pass
+
+    class FakeSocket:
+        instances = []
+
+        def __init__(self, *args, **kwargs):
+            self.timeouts = []
+            self.received = False
+            FakeSocket.instances.append(self)
+
+        def settimeout(self, value):
+            self.timeouts.append(value)
+
+        def connect(self, path):
+            self.path = path
+
+        def sendall(self, payload):
+            self.payload = payload
+
+        def recv(self, size):
+            if not self.received:
+                self.received = True
+                return (_json.dumps({
+                    "schema": cc.RUNNER_RESPONSE_SCHEMA, "status": "OK",
+                }) + "\n").encode()
+            return b""
+
+        def close(self):
+            self.closed = True
+
+    fake_socket = SimpleNamespace(AF_UNIX=1, SOCK_STREAM=1, socket=FakeSocket, timeout=FakeTimeout)
+    monkeypatch.setattr(cc, "socket", fake_socket)
+    transport = cc.UnixSocketRunnerTransport("fake.sock", timeout=0.05, response_grace=30.0)
+    response = transport({"timeout_seconds": 600})
+    assert response["status"] == "OK"
+    socket_instance = FakeSocket.instances[-1]
+    assert socket_instance.timeouts[0] == 0.05
+    assert socket_instance.timeouts[1] > 600  # not the old fixed 30s read timeout
+
+    class TimedOutSocket(FakeSocket):
+        def recv(self, size):
+            raise FakeTimeout("budget exhausted")
+
+    fake_socket.socket = TimedOutSocket
+    with pytest.raises(cc.CambriconContainerError) as timeout_error:
+        cc.UnixSocketRunnerTransport("fake.sock", timeout=0.05)({"timeout_seconds": 1})
+    assert timeout_error.value.reason_code == "MAGICMIND_RUNNER_TIMEOUT"
+
+
+def test_runner_execute_timeout_reports_cleanup_unknown_when_not_verified(tmp_path):
+    profile = _profile(tmp_path)
+    probe = cc.build_request(
+        action="probe", profile=profile, request_id="mm_timeout_probe_0001",
+        project_id="resource-probe", job_id="resource-probe", task_id="resource-probe", attempt=0,
+    )
+    response = cr.execute_request(
+        probe, profile, caller_uid=1000, allowed_uids={1000},
+        run_command=lambda cmd: _completed(stdout=f"{profile['image_digest']}|[]|[]\n"),
+        executor=lambda command, timeout, cancel: (_ for _ in ()).throw(TimeoutError("timeout")),
+        skip_image_verify=True,
+    )
+    assert response["status"] == "TIMED_OUT"
+    assert response["cleanup"]["status"] == "UNKNOWN" and response["cleanup_verified"] is False
+    verified = cr.execute_request(
+        probe, profile, caller_uid=1000, allowed_uids={1000},
+        executor=lambda command, timeout, cancel: (_ for _ in ()).throw(
+            cr._ExecutionTimeout("timeout", cleanup={"status": "VERIFIED_STOPPED", "verified": True})),
+        skip_image_verify=True,
+    )
+    assert verified["status"] == "TIMED_OUT"
+    assert verified["cleanup"]["status"] == "VERIFIED_STOPPED" and verified["cleanup_verified"] is True
