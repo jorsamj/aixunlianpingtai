@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2026-12-31 · Chrome 150% 转换记录行内详情溢出修复
+
+- **实现提交** `1cfc4f3ce`；基线 `ec4b0891485fc238b59f2538ee331a331caf6ff8`；VERSION `42.24.615`、保护文件未变。
+- **根因（正式构建 + 真实 Chrome 复现）**：`ec4b08914` 在 150% 真实 Chrome viewport 853.33px 下复现 `inlineGeometry.panel.left=-82`。Element Plus 表格 `.el-scrollbar__wrap` 内容宽 886px/client 755px；点击行内详情前 `rowMore.scrollIntoViewIfNeeded()`/详情按钮将横向 `scrollLeft` 推到约 131px；原行内面板位于 `<el-table>` 展开行内，随表格滚动内容左移到 `dialog.left - 82px`。125% 视口无需该横向滚动因此通过。
+- **最小修复**：仅在 `frontend/src/views/ConversionHistory.vue` 移除隐藏 expand 列/`expand-row-keys` 展开行，将 active 行内 `ConversionDetailPanel` 放到同一「转换记录」弹窗内 `<el-table>` 下方同级 `.conversion-inline-wrap`；表格横向滚动仍可独立滚动行首/操作列，面板宽度受同级容器约束不随 `scrollLeft` 位移；保持单弹窗、行内进度/按钮、任务日志入口、Esc/回焦和旧深链。未改测试断言、容差、缩放方式、后端或 CI workflow。
+- **验证与证据**：`npx --no-install vue-tsc --noEmit` 通过；`npm run build` 同时通过 Catalog（41 文件）与独立 SPA（137 资源）离线校验；根目录真实 Chrome `experience-r2-real-zoom.spec.mjs --grep "R2 algorithm library remains single-column at real Chrome"` **2 passed**（125%/150%）；`native-conversion-history.spec.ts` 中单弹窗/行内展开/回焦/旧深链/150% 行操作 6 项 **6 passed**。修复后 150% 几何：dialog `0..853.33`、table `49.33..804`（scrollWidth 885/clientWidth 755/scrollLeft 130.67）、panel `49.33..804`、bodyOverflow 0、documentOverflow 0；修复前 panel left `-82`。证据 `artifacts/test-runs/20261231-chrome-zoom-prop/{before-fix-zoom-geometry.json,after-fix-zoom-geometry.json,after-fix-150pct.png}`。完整回归交现有 CI；最终 CI 待推送后按准确 SHA 单次查询。
+
 ## 2026-12-31 · Catalog 懒加载、算能首次受理门禁与寒武纪真实 Linux 交接（三项独立提交）
 
 - **实现提交** `5b34f363e5b17b9095ab462b3251b956feec1b20`（Catalog 懒加载）、`3e6c5235fa5d86e00e3aea7c25c3e39450a7f521`（算能受理门禁）、`4a60dabf0113cf6540a2184fcc714d1b78dc113a`（寒武纪 Linux 交接），基线 `ff76ef1c5`；分支 `feature/external-algorithm-publishing`，VERSION `42.24.615` 未改，四份保护文件未变。
