@@ -973,9 +973,9 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
 .material-card-name{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ui-text);font-size:12.5px;font-weight:650;line-height:1.4}
 .material-card-meta{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:4px 6px;min-width:0}
 .material-card-status{display:flex;align-items:center;flex-wrap:wrap;gap:3px 5px;min-height:20px;min-width:0;max-inline-size:100%;white-space:normal;overflow-wrap:anywhere;color:var(--workspace-muted);font-size:11.5px;line-height:1.45}
-.material-card-status :deep(.workspace-status){flex:0 1 auto;max-inline-size:100%;white-space:normal;overflow-wrap:anywhere}
-.material-card-status :deep(.workspace-status>span:last-child){min-inline-size:0;overflow-wrap:anywhere;white-space:normal}
-.material-card-status>span:not(.workspace-status){flex:0 1 auto;min-inline-size:0;overflow-wrap:anywhere;white-space:normal}
+.material-card-status :deep(.workspace-status){flex:0 0 auto;max-inline-size:100%;white-space:nowrap}
+.material-card-status :deep(.workspace-status>span:last-child){min-inline-size:auto;overflow:visible;text-overflow:clip;white-space:nowrap}
+.material-card-status>span:not(.workspace-status){flex:0 0 auto;min-inline-size:auto;overflow:visible;text-overflow:clip;white-space:nowrap}
 .material-card-actions{--workspace-action-height:32px;display:flex;align-items:center;justify-content:flex-end;flex-wrap:nowrap;gap:4px;margin:0 0 0 auto;padding:0;flex:0 0 auto;max-inline-size:100%;transition:opacity var(--ui-motion-fast) var(--ui-ease)}
 .material-card:hover .material-card-actions,.material-card:focus-within .material-card-actions,.material-card.is-selected .material-card-actions{opacity:1;pointer-events:auto}
 @media (hover:hover){

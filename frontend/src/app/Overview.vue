@@ -242,7 +242,7 @@ onMounted(()=>{void loadCore();void loadTraining();void loadAi();void loadFailed
 .overview-metrics>div{min-width:0;padding:8px 12px;border-inline-start:1px solid var(--ui-border-soft);background:transparent;border-radius:0}
 .overview-metrics>div:first-child{border-inline-start:0}
 .overview-metrics>div.is-primary{border-inline-start:0;background:var(--ui-primary-soft);border-radius:var(--ui-radius-control);box-shadow:inset 0 2px 0 var(--ui-primary)}
-.overview-metrics>div.is-primary dd{font-size:26px;line-height:1.25;color:var(--ui-primary-strong)}
+.overview-metrics>div.is-primary dd{font-size:28px;line-height:1.25;color:var(--ui-primary-strong)}
 .overview-metrics>div.is-primary dt{color:var(--ui-primary-strong)}
 .overview-metrics>div.is-secondary dd{font-size:20px}
 .overview-metrics dt{font-size:13px;color:var(--ui-text-secondary)}

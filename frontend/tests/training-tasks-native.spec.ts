@@ -114,7 +114,11 @@ test('native training tasks preserve cursor, detail identity and cancellation tr
   const parentRow=page.getByRole('row').filter({has:page.getByRole('checkbox',{name:'选择当前行',exact:true})});
   await expect(parentRow).toHaveCount(1);
   await expect(parentRow.getByRole('cell',{name:'已请求取消',exact:true})).toBeVisible();
-  await expect(parentRow.getByRole('cell',{name:/^100% · 正在停止/})).toBeVisible();
+  const progressCell=parentRow.locator('.task-progress-cell');
+  await expect(progressCell).toBeVisible();
+  await expect(progressCell.locator('.task-progress-phase')).toHaveText('正在停止');
+  await expect(progressCell.locator('.task-progress-pct')).toHaveText('100%');
+  await expect(progressCell).not.toHaveClass(/is-complete/);
   await expect(parentRow.getByRole('cell',{name:'已完成',exact:true})).toHaveCount(0);
   await page.getByRole('button',{name:'下一页'}).click();
   await expect(page.getByRole('cell',{name:'trainprep_t',exact:true})).toBeVisible();
@@ -567,7 +571,9 @@ test('training task table keeps progress, elapsed, ETA and actions readable at d
   for(const label of ['类型','优先级','运行设备','创建时间'])await expect(headings.filter({hasText:label})).toHaveCount(0);
   for(const label of ['状态','进度 / 阶段','耗时','预计剩余','操作'])await expect(table.getByRole('columnheader',{name:label,exact:true})).toBeInViewport();
   const running=table.locator('.el-table__body-wrapper tr').filter({hasText:'t-running'});
-  await expect(running).toContainText('40% · 模型训练');
+  await expect(running.locator('.task-progress-phase')).toHaveText('模型训练');
+  await expect(running.locator('.task-progress-pct')).toHaveText('40%');
+  await expect(running.locator('.task-progress-cell')).toBeVisible();
   await expect(running).not.toContainText(' · training');
   await expect(running.getByText('约 7 分',{exact:true})).toBeVisible();
   await expect(running.getByText('约 7 分',{exact:true})).toHaveAttribute('title','约 7 分（服务端训练 ETA）');
