@@ -16,6 +16,7 @@
 - **本轮完成（LOCALLY_VERIFIED）**：实现提交 `1b9c69daa9ca1edaa6c0e83278895b99970ed1b4` 在算法库「转换记录」弹窗内整合行内详情与操作、首屏列表优先、训练概况折叠、进度/失败/日志/结果按需读取、状态轮询与迟到响应隔离、旧深链与独立详情路由兼容；测试边界见 handoff 与 `artifacts/test-runs/deepseek-ui-night/1b9c69daa/`。
 - **开放项 / 放行条件**：同最终 SHA 的正式离线制品与前端 CI/P1Z 待核验；真实隔离 FastAPI + SQLite 浏览器读取路径、完整权限矩阵与现场视觉未验；生产静态资源 404 根因缺现场 HAR/响应头/nginx 映射保持未核实；Sophon 数值/检查点继续遵循既有门禁，生产 Worker 真实构建、真实 SDK/板端、真实转换/外发仍 `HARDWARE_PENDING`/未验证；发布链路防断版方案与 Sophon 人工确认方案仍待用户/指挥官确认。
 - **转换治理专项批次 1（`d5a0c887a`，LOCALLY_VERIFIED）**：Sophon 统一输出映射契约（可信编译器映射/精确名/唯一 SDK 别名/单输出独立确认/多输出一对一）、结构化输出归属/结构/证据/数值分类与错误详情已实现；现场 `output0` 错误无 TPU NPZ/ONNX 清单/映射材料，根因保持未核实，未重跑真实转换。定向 228 passed / 2 skipped；任务 B 寒武纪固定镜像受控执行方案与任务 C 质量异常决策最小状态数据合同已写入 `docs/architecture/CONVERSION_GOVERNANCE_PROPOSALS_20261230.md`，**待审定未实施**；涉及 Task 安全核心/数据库迁移/部署空闲门禁须单独确认。
+- **转换治理专项批次 2（`bf42111a5`，LOCALLY_VERIFIED）**：算能实现纯质量容差结构化证据与有界人工确认续转（正式 ONNX 检查点身份绑定、同证据匹配后继续编译候选、后续验证独立阻断、稳定 decision_id 复用创建锁/回执查询、Vue 行内/独立详情与旧前端共用资格回执）；寒武纪实现管理员固定镜像 profile、平台客户端与受控 Unix Socket runner 参考实现、原生 Python 兼容、统一运行身份/重检失效、路径/链接/调用方/超时取消/审计校验及双前端资源状态与解决动作；未改 Task 安全核心/数据库/部署门禁/外发准入/VERSION/CI workflow。后端定向 268 passed/2 skipped，前端契约 4 passed、`vue-tsc` 与 `build:app` 通过；现场算能误差材料仍缺，真实 MagicMind SDK 与板端保持 `SDK_REAL_NOT_VERIFIED`/`HARDWARE_PENDING`，runner 部署待管理员授权。
 
 ---
 
