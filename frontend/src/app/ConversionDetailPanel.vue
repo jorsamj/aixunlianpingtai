@@ -8,7 +8,6 @@ import {browseError} from '../api/model-browse';
 import {digestHex,sha256Bytes} from '../api/file-digest';
 import {canRecoverSophon,classifySophonRefusal,createNumericValidation,findNumericValidation,findSophonQualityContinuation,findSophonRecovery,loadConversionJob,loadConversionLog,loadConversionNumericHistory,loadNumericValidation,newConversionRequestId,resolveNumericVerificationId,stopConversionJob,submitSophonQualityContinuation,submitSophonRecovery,verifySophonQualityContinuationReceipt} from '../api/conversion-jobs';
 import type {ConversionJobDetail,ConversionJobOutput,ConversionNumericHistoryEntry,SophonRecoveryIntent,SophonRecoveryMode,SophonQualityContinuationIntent} from '../types/conversion-job';
-import {consumeConversionQualityOpen} from './conversion-quality-open';
 const props=defineProps<{projectId:string;jobId:string;embedded?:boolean;initialTab?:string;expectedAlgorithmId?:string;expectedVersionId?:string;qualityRequest?:number}>();
 const emit=defineEmits<{changed:[];tabChange:[tab:string]}>();
 const projectId=props.projectId,jobId=props.jobId;
@@ -102,7 +101,6 @@ let handledQualityRequest=0;
 function noteQualityRequest(){
   const token=Number(props.qualityRequest||0);
   if(token>handledQualityRequest){handledQualityRequest=token;qualityTokenPending.value=true;}
-  if(consumeConversionQualityOpen(jobId))qualityTokenPending.value=true;
 }
 watch(()=>props.qualityRequest,noteQualityRequest,{immediate:true});
 watch([qualityTokenPending,()=>job.value,()=>reads.busy.job,()=>reads.errors.job],()=>{
@@ -121,7 +119,6 @@ function applyLoadedJob(value:ConversionJobDetail){
   }
   identityError.value='';
   job.value=value;
-  if(consumeConversionQualityOpen(jobId))qualityTokenPending.value=true;
   return true;
 }
 onBeforeUnmount(()=>{alive=false;stopPolling();controller.abort()});

@@ -13,7 +13,6 @@ import PageHeader from '../components/PageHeader.vue';
 import ReadOnlyFacts from '../components/ReadOnlyFacts.vue';
 import OverflowActionMenu from '../components/OverflowActionMenu.vue';
 import {nativeWorkspaceHref} from './native-workspace';
-import {requestConversionQualityOpen} from '../app/conversion-quality-open';
 const ConversionDetailPanel=createAsyncView(()=>import('../app/ConversionDetailPanel.vue'),'转换任务详情');
 const props=defineProps<{context:BrowseContext;shellHeading?:boolean;inlineDetail?:boolean;selectedJobId?:string;selectedDetailTab?:string}>();
 const api=modelBrowseApi(props.context),reads=useReadScope(props.context);
@@ -53,9 +52,9 @@ const importPage=ref(1);
 function importPageTo(page:number){if(page<1)return;importPage.value=page;void load(true);}
 function log(){const id=record.value?.id;if(!id)return;close();props.context.openConversionLog?.(id)}
 function openNativeDetail(){const id=record.value?.id;if(!id)return;close();props.context.openConversionDetail?.(id)}
-function openDetail(row:ConversionRecord){
- if(inline.value){props.context.openConversionDetail?.(row.id);return}
- if(props.context.openConversionDetail){props.context.openConversionDetail(row.id);return}
+function openDetail(row:ConversionRecord,options?:{qualityOpen?:boolean}){
+ if(inline.value){props.context.openConversionDetail?.(row.id,options);return}
+ if(props.context.openConversionDetail){props.context.openConversionDetail(row.id,options);return}
  record.value=row;
 }
 const qualityOpen=reactive({jobId:'',token:0});
@@ -64,8 +63,7 @@ function openQualityFromRow(row:ConversionRecord){
  const quality=row.sophon_quality_continuation;
  if(!quality?.available||quality.existing_job_id)return;
  if(!inline.value){
-  requestConversionQualityOpen(row.id);
-  openDetail(row);
+  openDetail(row,{qualityOpen:true});
   return;
  }
  if(!isExpanded(row.id))openDetail(row);

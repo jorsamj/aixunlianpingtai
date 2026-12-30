@@ -34,13 +34,14 @@ const context:BrowseContext={
         ...(selection.algorithmName?{algorithm_name:selection.algorithmName}:{}),
         ...(selection.versionName?{version_name:selection.versionName}:{})}});
   },
-  openConversionDetail:(jobId)=>{
+  openConversionDetail:(jobId,options)=>{
     if(props.embeddedInLibrary){
       void router.replace({query:{...route.query,conversion_job:jobId,conversion_detail_tab:undefined}});
       return;
     }
     void router.push({name:'conversion-detail-native',params:{projectId:props.projectId,jobId},
       query:{algorithm:props.algorithmId,version:props.versionId,
+        ...(options?.qualityOpen?{conversion_quality_open:'1'}:{}),
         ...(query('algorithm_name')?{algorithm_name:String(query('algorithm_name'))}:{}),
       ...(query('version_name')?{version_name:String(query('version_name'))}:{})}});
   },

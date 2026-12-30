@@ -29,7 +29,8 @@ test('Vue and legacy frontends share bounded Sophon quality continuation and con
   assert.match(vueHistory, /data-quality-trigger/);
   assert.match(vueHistory, /openQualityFromRow/);
   assert.match(vueHistory, /quality-request/);
-  assert.match(vueDetail, /consumeConversionQualityOpen/);
+  assert.match(vueDetail, /qualityRequest/);
+  assert.match(read('frontend/src/app/ConversionDetail.vue'), /conversion_quality_open/);
   assert.match(legacy, /job\?\.sophon_quality_continuation\?\.available/);
   assert.match(legacy, /j\.sophon_quality_continuation\?\.available/);
   assert.match(legacy, /确认风险并继续/);
