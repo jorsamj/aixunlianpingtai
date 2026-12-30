@@ -237,6 +237,51 @@ def _finalize_conversion_job(
     return status, result_ref
 
 
+def write_magicmind_execution_authorization(context, job_dir: Path, job_file: Path) -> str:
+    """Publish the immutable Worker-owned authorization for this exact attempt.
+
+    Called only by the trusted TaskRuntime conversion handler before spawning
+    the conversion worker.  The runner reads this record and job.json; request
+    fields in the socket payload never establish authority by themselves.
+    """
+    from platform_core.cambricon_container import EXECUTION_AUTHORIZATION_SCHEMA
+
+    context.assert_current_execution()
+    job = _read(job_file)
+    task = context.task
+    project_id = str(getattr(task, "project_id", "") or "")
+    task_id = str(getattr(task, "task_id", "") or "")
+    attempt = getattr(task, "attempt", 0)
+    kind = getattr(task, "kind", None)
+    job_id = str(job.get("id") or "")
+    target = str(job.get("target") or "").strip().lower()
+    if (kind != TaskKind.MODEL_CONVERSION or type(attempt) is not int or attempt < 1
+            or not project_id or not task_id or not job_id or target != "cambricon"
+            or str(job.get("project_id") or "") != project_id):
+        raise PermissionError("MagicMind execution authorization requires the current conversion task, job and attempt")
+    if job.get("task_id") and str(job.get("task_id")) != task_id:
+        raise PermissionError("MagicMind job task identity does not match the current task")
+    if job.get("attempt") is not None and (type(job.get("attempt")) is not int or int(job.get("attempt")) != attempt):
+        raise PermissionError("MagicMind job attempt does not match the current attempt")
+    work_dir = (Path(job_dir) / "work").resolve()
+    job_dir = Path(job_dir).resolve()
+    work_dir.mkdir(parents=True, exist_ok=True)
+    anchor = {
+        "schema": EXECUTION_AUTHORIZATION_SCHEMA,
+        "task_id": task_id,
+        "project_id": project_id,
+        "job_id": job_id,
+        "attempt": attempt,
+        "target": "cambricon",
+        "task_kind": "MODEL_CONVERSION",
+        "job_dir": job_dir.as_posix(),
+        "work_dir": work_dir.as_posix(),
+    }
+    ref = context.artifacts.write_execution_anchor(task_id, attempt, anchor)
+    context.assert_current_execution()
+    return ref
+
+
 def run_conversion(context, *, data_dir: Path | None = None) -> tuple[TaskStatus, str]:
     request = context.artifacts.read_json(context.task.task_id, context.task.payload_ref, default={})
     if request.get("execution_mode") == "numeric_verification":
@@ -248,14 +293,17 @@ def run_conversion(context, *, data_dir: Path | None = None) -> tuple[TaskStatus
     worker = Path(str(request.get("worker_path") or "")).resolve()
     if not job_file.is_file() or not worker.is_file():
         raise FileNotFoundError("转换任务或转换执行器不存在")
+    target = str(request.get("target") or "").strip().lower()
+    if target == "cambricon":
+        write_magicmind_execution_authorization(context, job_dir, job_file)
     stdout_path = job_dir / "worker.stdout.log"
     command = [str(request.get("python_path") or sys.executable), str(worker), "--job-dir", str(job_dir)]
-    if request.get("target") == "sophon":
+    if target in {"sophon", "cambricon"}:
         attempt = getattr(context.task, "attempt", 0)
         if attempt:
             command.extend(["--conversion-attempt", str(attempt)])
-        if request.get("sophon_onnx_resume"):
-            command.extend(["--sophon-onnx-resume", json.dumps(request["sophon_onnx_resume"], separators=(",", ":"))])
+    if target == "sophon" and request.get("sophon_onnx_resume"):
+        command.extend(["--sophon-onnx-resume", json.dumps(request["sophon_onnx_resume"], separators=(",", ":"))])
     started = time.perf_counter()
     controller = ProcessController()
     with stdout_path.open("ab") as stdout:

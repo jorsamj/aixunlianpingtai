@@ -2,13 +2,26 @@ import hashlib
 import json
 import os
 import shutil
+import socket
+import sys
+import threading
+import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from platform_core import cambricon_runtime as mm
 from platform_core import cambricon_container as cc
 from platform_core import cambricon_runner as cr
+from platform_core.deployment import conversion_tasks as ct
+from platform_core.task_runtime import (
+    ArtifactStore,
+    FencedTaskRepository,
+    TaskKind,
+    TaskRecord,
+    WorkerContext,
+)
 
 
 def _profile(tmp_path, **overrides):
@@ -27,6 +40,64 @@ def _profile(tmp_path, **overrides):
     }
     raw.update(overrides)
     return cc.validate_profile(raw)
+
+
+def _authorized_work(root, profile, *, project="p1", job="job12345", task="job12345",
+                     attempt=2, job_extra=None, anchor_extra=None, write_job=True,
+                     write_anchor=True, anchor_attempts=None):
+    work = root / "projects" / project / "deployment" / "jobs" / job / "work"
+    work.mkdir(parents=True, exist_ok=True)
+    job_dir = work.parent
+    job_data = {"id": job, "project_id": project, "target": "cambricon",
+                "task_id": task, "status": "running"}
+    if job_extra:
+        for key, value in job_extra.items():
+            if value is _MISSING:
+                job_data.pop(key, None)
+            else:
+                job_data[key] = value
+    if write_job:
+        (job_dir / "job.json").write_text(json.dumps(job_data), encoding="utf-8")
+    version_dir = root / "task_runtime" / "artifacts" / task / "execution-inputs" / "v1"
+    version_dir.mkdir(parents=True, exist_ok=True)
+    if write_anchor:
+        attempts = anchor_attempts or [attempt]
+        for anchor_attempt in attempts:
+            anchor = {
+                "schema": cc.EXECUTION_AUTHORIZATION_SCHEMA,
+                "task_id": task, "project_id": project, "job_id": job,
+                "attempt": anchor_attempt, "target": "cambricon",
+                "task_kind": "MODEL_CONVERSION",
+                "job_dir": job_dir.resolve().as_posix(),
+                "work_dir": work.resolve().as_posix(),
+            }
+            if anchor_extra:
+                for key, value in anchor_extra.items():
+                    if value is _MISSING:
+                        anchor.pop(key, None)
+                    else:
+                        anchor[key] = value
+            (version_dir / f"attempt-{anchor_attempt}.json").write_text(
+                json.dumps(anchor), encoding="utf-8")
+    return work, job_dir, version_dir
+
+
+_MISSING = object()
+
+
+def _build_request(profile, work, root, *, project="p1", job="job12345", task="job12345",
+                   attempt=2, action="build", input_name=None, request_id=None):
+    request_id = request_id or ("mm_" + "a" * 32)
+    input_name = input_name or ("magicmind-input.onnx" if action == "build" else "mlu370-s4-fp16.mm_model")
+    input_file = work / input_name
+    input_file.write_bytes(b"onnx-input" if action == "build" else b"mm-model")
+    output_rel = (work / ".magicmind-runner" / request_id / "mlu370-s4-fp16.mm_model"
+                  ).relative_to(root).as_posix()
+    return cc.build_request(
+        action=action, profile=profile, request_id=request_id,
+        project_id=project, job_id=job, task_id=task, attempt=attempt,
+        input_rel=input_file.relative_to(root).as_posix(), output_rel=output_rel,
+    )
 
 
 def _receipt(action="probe", *, profile_id=cc.PROFILE, version=mm.VERSION,
@@ -76,24 +147,13 @@ def test_container_profile_requires_immutable_digest_fixed_sdk_and_unprivileged(
 
 def test_runner_validates_caller_actions_paths_symlinks_and_builds_locked_command(tmp_path):
     profile = _profile(tmp_path)
-    work = tmp_path / "projects" / "p1" / "deployment" / "jobs" / "job12345" / "work"
-    work.mkdir(parents=True)
-    (work.parent / "job.json").write_text(json.dumps({
-        "id": "job12345", "project_id": "p1", "task_id": "job12345", "attempt": 2,
-    }), encoding="utf-8")
+    work, job_dir, _ = _authorized_work(tmp_path, profile, attempt=2)
+    request = _build_request(profile, work, tmp_path, attempt=2)
     input_file = work / "magicmind-input.onnx"
-    input_file.write_bytes(b"onnx-input")
-    request_id = "mm_" + "a" * 32
-    output_rel = (work / ".magicmind-runner" / request_id / "mlu370-s4-fp16.mm_model"
-                  ).relative_to(tmp_path).as_posix()
-    request = cc.build_request(
-        action="build", profile=profile, request_id=request_id,
-        project_id="p1", job_id="job12345", task_id="job12345", attempt=2,
-        input_rel=input_file.relative_to(tmp_path).as_posix(), output_rel=output_rel,
-    )
     validated = cr.validate_request(request, profile, caller_uid=1000, allowed_uids={1000})
     assert validated["action"] == "build"
     assert validated["attempt"] == 2
+    assert validated["caller_uid"] == 1000
     command = cr.build_docker_command(profile, request, validated)
     assert command[0] == "docker" and "run" in command
     joined = " ".join(command)
@@ -106,23 +166,24 @@ def test_runner_validates_caller_actions_paths_symlinks_and_builds_locked_comman
     assert "dst=/work/output" in joined
     assert "--mount" in joined and "secrets" not in joined.lower()
 
+    auth = {"caller_uid": 1000, "allowed_uids": {1000}}
     with pytest.raises(cr.RunnerRejected) as caller:
         cr.validate_request(request, profile, caller_uid=1001, allowed_uids={1000})
     assert caller.value.reason_code == "MAGICMIND_CALLER_REJECTED"
     with pytest.raises(cr.RunnerRejected) as action:
-        cr.validate_request({**request, "action": "shell"}, profile)
+        cr.validate_request({**request, "action": "shell"}, profile, **auth)
     assert action.value.reason_code == "MAGICMIND_ACTION_REJECTED"
     with pytest.raises(cr.RunnerRejected) as traversal:
-        cr.validate_request({**request, "input_rel": "projects/p1/../../escape/onnx"}, profile)
+        cr.validate_request({**request, "input_rel": "projects/p1/../../escape/onnx"}, profile, **auth)
     assert traversal.value.reason_code == "MAGICMIND_PATH_REJECTED"
     with pytest.raises(cr.RunnerRejected) as outside:
-        cr.validate_request({**request, "output_rel": "projects/p1/deployment/jobs/job12345/work/../evil"}, profile)
+        cr.validate_request({**request, "output_rel": "projects/p1/deployment/jobs/job12345/work/../evil"}, profile, **auth)
     assert outside.value.reason_code == "MAGICMIND_PATH_REJECTED"
     with pytest.raises(cr.RunnerRejected) as wrong_job:
-        cr.validate_request({**request, "project_id": "p2"}, profile)
+        cr.validate_request({**request, "project_id": "p2"}, profile, **auth)
     assert wrong_job.value.reason_code == "MAGICMIND_PATH_REJECTED"
     with pytest.raises(cr.RunnerRejected) as probe_paths:
-        cr.validate_request({**request, "action": "probe", "attempt": 0}, profile)
+        cr.validate_request({**request, "action": "probe", "attempt": 0}, profile, **auth)
     assert probe_paths.value.reason_code == "MAGICMIND_PATH_REJECTED"
 
     link = work / "linked.onnx"
@@ -132,25 +193,16 @@ def test_runner_validates_caller_actions_paths_symlinks_and_builds_locked_comman
         link = None
     if link is not None:
         with pytest.raises(cr.RunnerRejected) as symlink:
-            cr.validate_request({**request, "input_rel": link.relative_to(tmp_path).as_posix()}, profile)
+            cr.validate_request({**request, "input_rel": link.relative_to(tmp_path).as_posix()}, profile, **auth)
         assert symlink.value.reason_code in {"MAGICMIND_PATH_REJECTED", "MAGICMIND_SYMLINK_REJECTED"}
 
 
 def test_runner_image_identity_and_execute_timeout_cancel_audit(tmp_path):
     profile = _profile(tmp_path)
-    work = tmp_path / "projects" / "p1" / "deployment" / "jobs" / "job12345" / "work"
-    work.mkdir(parents=True)
-    input_file = work / "magicmind-input.onnx"
-    input_file.write_bytes(b"onnx-input")
-    request_id = "mm_" + "b" * 32
-    output_rel = (work / ".magicmind-runner" / request_id / "mlu370-s4-fp16.mm_model"
-                  ).relative_to(tmp_path).as_posix()
-    request = cc.build_request(
-        action="build", profile=profile, request_id=request_id, project_id="p1",
-        job_id="job12345", task_id="job12345", attempt=1,
-        input_rel=input_file.relative_to(tmp_path).as_posix(), output_rel=output_rel,
-    )
+    work, _, _ = _authorized_work(tmp_path, profile, attempt=1)
+    request = _build_request(profile, work, tmp_path, attempt=1, request_id="mm_" + "b" * 32)
     audit = tmp_path / "audit.jsonl"
+    auth = {"caller_uid": 1000, "allowed_uids": {1000}}
 
     class ImageOk:
         returncode = 0
@@ -168,7 +220,7 @@ def test_runner_image_identity_and_execute_timeout_cancel_audit(tmp_path):
         (output_dir / "mlu370-s4-fp16.mm_model").write_bytes(b"built-model")
         return 0, _receipt("build"), ""
 
-    ok = cr.execute_request(request, profile, caller_uid=1000, allowed_uids={1000},
+    ok = cr.execute_request(request, profile, **auth,
                             run_command=lambda cmd: ImageOk(), executor=executor,
                             audit_log=str(audit), skip_image_verify=False)
     assert ok["status"] == "OK"
@@ -182,14 +234,14 @@ def test_runner_image_identity_and_execute_timeout_cancel_audit(tmp_path):
         returncode = 0
         stdout = "sha256:" + "c" * 64 + "|[]\n"
 
-    rejected = cr.execute_request(request, profile, run_command=lambda cmd: ImageBad(),
+    rejected = cr.execute_request(request, profile, **auth, run_command=lambda cmd: ImageBad(),
                                   executor=executor, skip_image_verify=False)
     assert rejected["status"] == "REJECTED"
     assert rejected["reason_code"] == "MAGICMIND_IMAGE_IDENTITY_MISMATCH"
     shutil.rmtree(work / ".magicmind-runner", ignore_errors=True)
 
     timed_out = cr.execute_request(
-        request, profile, run_command=lambda cmd: ImageOk(),
+        request, profile, **auth, run_command=lambda cmd: ImageOk(),
         executor=lambda command, timeout, cancel: (_ for _ in ()).throw(TimeoutError("timeout")),
         audit_log=str(audit),
     )
@@ -201,7 +253,7 @@ def test_runner_image_identity_and_execute_timeout_cancel_audit(tmp_path):
     cancel = threading.Event()
     cancel.set()
     cancelled = cr.execute_request(
-        request, profile, run_command=lambda cmd: ImageOk(),
+        request, profile, **auth, run_command=lambda cmd: ImageOk(),
         executor=lambda command, timeout, event: (_ for _ in ()).throw(TimeoutError("cancel")),
         cancel_event=cancel, audit_log=str(audit),
     )
@@ -260,6 +312,358 @@ def test_runner_client_validates_receipt_identity_and_atomically_adopts_output(t
         )
     assert mismatch.value.reason_code == "MAGICMIND_IMAGE_IDENTITY_MISMATCH"
     assert not output_file.exists()
+
+
+def test_runner_requires_explicit_nonempty_uid_allowlist_and_trusted_peer_uid(tmp_path):
+    profile = _profile(tmp_path)
+    probe = cc.build_request(
+        action="probe", profile=profile, request_id="mm_caller_probe_0001",
+        project_id="resource-probe", job_id="resource-probe", task_id="resource-probe", attempt=0,
+    )
+    for kwargs in (
+        {"caller_uid": None, "allowed_uids": {1000}},
+        {"caller_uid": 1000, "allowed_uids": None},
+        {"caller_uid": 1000, "allowed_uids": set()},
+        {"caller_uid": 1000, "allowed_uids": {"1000"}},
+        {"caller_uid": True, "allowed_uids": {1000}},
+        {"caller_uid": 1001, "allowed_uids": {1000}},
+    ):
+        with pytest.raises(cr.RunnerRejected) as rejected:
+            cr.validate_request(probe, profile, **kwargs)
+        assert rejected.value.reason_code == "MAGICMIND_CALLER_REJECTED"
+    assert cr.validate_request(probe, profile, caller_uid=1000, allowed_uids={1000})["action"] == "probe"
+
+    class ImageOk:
+        returncode = 0
+        stdout = "sha256:" + "a" * 64 + "|[]\n"
+
+    calls = []
+    ok = cr.execute_request(
+        probe, profile, caller_uid=1000, allowed_uids={1000},
+        run_command=lambda cmd: ImageOk(),
+        executor=lambda command, timeout, cancel: calls.append(command) or (0, _receipt("probe"), ""),
+        skip_image_verify=False,
+    )
+    assert ok["status"] == "OK" and ok["action"] == "probe"
+    assert len(calls) == 1
+    denied_calls = []
+    denied = cr.execute_request(
+        probe, profile, caller_uid=1001, allowed_uids={1000},
+        run_command=lambda cmd: ImageOk(),
+        executor=lambda command, timeout, cancel: denied_calls.append(command) or (0, _receipt("probe"), ""),
+    )
+    assert denied["status"] == "REJECTED"
+    assert denied["reason_code"] == "MAGICMIND_CALLER_REJECTED"
+    assert denied_calls == []
+
+
+@pytest.mark.parametrize("action", ["probe", "build", "inspect"])
+@pytest.mark.parametrize("caller_uid", [None, "1000", True, -1, 1001])
+def test_runner_all_actions_reject_missing_or_unauthorized_caller_before_executor(
+        tmp_path, action, caller_uid):
+    profile = _profile(tmp_path)
+    if action == "probe":
+        request = cc.build_request(
+            action="probe", profile=profile, request_id="mm_caller_action_0001",
+            project_id="", job_id="", task_id="", attempt=0,
+        )
+    else:
+        work, _, _ = _authorized_work(tmp_path, profile, attempt=2)
+        request = _build_request(profile, work, tmp_path, action=action, attempt=2)
+    calls = []
+    response = cr.execute_request(
+        request, profile, caller_uid=caller_uid, allowed_uids={1000},
+        run_command=lambda cmd: (_ for _ in ()).throw(AssertionError("image verification must not run")),
+        executor=lambda command, timeout, cancel: calls.append(command) or (
+            0, _receipt(action), ""),
+    )
+    assert response["status"] == "REJECTED", response
+    assert response["reason_code"] == "MAGICMIND_CALLER_REJECTED", response
+    assert calls == []
+    if action == "probe":
+        assert not (tmp_path / "projects").exists()
+
+
+def test_runner_cli_and_server_refuse_missing_or_invalid_uid_allowlist(tmp_path, monkeypatch, capsys):
+    profile = _profile(tmp_path)
+    with pytest.raises(SystemExit):
+        cr.main(["--profile", str(tmp_path / "missing-profile.json")])
+    assert "allowed-uid" in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        cr.main(["--profile", str(tmp_path / "missing-profile.json"), "--allowed-uid", "-1"])
+    capsys.readouterr()
+    called = {}
+    with monkeypatch.context() as cli_patch:
+        cli_patch.setattr(cr, "load_profile", lambda path: profile)
+        cli_patch.setattr(cr, "serve_unix_socket",
+                          lambda path, prof, *, allowed_uids=None, **kwargs: called.update(
+                              {"path": path, "allowed_uids": allowed_uids}))
+        assert cr.main(["--profile", "ignored", "--allowed-uid", "1000", "--allowed-uid", "1001"]) == 0
+    assert called["path"] == profile["runner_socket"]
+    assert called["allowed_uids"] == {1000, 1001}
+
+    socket_path = tmp_path / "refused.sock"
+    for invalid in (None, set(), {"1000"}, {-1}):
+        with pytest.raises(cr.RunnerRejected) as rejected:
+            cr.serve_unix_socket(str(socket_path), profile, allowed_uids=invalid)
+        assert rejected.value.reason_code == "MAGICMIND_CALLER_REJECTED"
+        assert not socket_path.exists()
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux") or not hasattr(socket, "SO_PEERCRED")
+                    or not hasattr(socket, "AF_UNIX"), reason="Linux Unix Socket peer credentials required")
+def test_linux_unix_socket_handshake_authorizes_trusted_peer_uid(tmp_path, monkeypatch):
+    profile = _profile(tmp_path)
+    socket_path = tmp_path / "real-runner.sock"
+    monkeypatch.setattr(cr, "verify_image", lambda *args, **kwargs: profile["image_digest"])
+    ready, stop, errors = threading.Event(), threading.Event(), []
+    def serve():
+        try:
+            cr.serve_unix_socket(
+                str(socket_path), profile, allowed_uids={os.getuid()},
+                executor=lambda command, timeout, cancel: (0, _receipt("probe"), ""),
+                ready_event=ready, stop_event=stop,
+            )
+        except Exception as error:  # noqa: BLE001 - surfaced by the assertion below
+            errors.append(error)
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    try:
+        assert ready.wait(5)
+        request = cc.build_request(
+            action="probe", profile=profile, request_id="mm_socket_probe_0001",
+            project_id="resource-probe", job_id="resource-probe",
+            task_id="resource-probe", attempt=0,
+        )
+        response = cc.UnixSocketRunnerTransport(str(socket_path), timeout=5)(request)
+        assert response["status"] == "OK" and response["action"] == "probe"
+    finally:
+        stop.set()
+        thread.join(timeout=5)
+    assert not errors
+
+
+def _assert_rejected_before_executor(profile, request, expected_reason="MAGICMIND_TASK_AUTHORIZATION_REJECTED"):
+    class ImageOk:
+        returncode = 0
+        stdout = "sha256:" + "a" * 64 + "|[]\n"
+
+    calls = []
+    response = cr.execute_request(
+        request, profile, caller_uid=1000, allowed_uids={1000},
+        run_command=lambda cmd: ImageOk(),
+        executor=lambda command, timeout, cancel: calls.append(command) or (
+            0, _receipt(request["action"]), ""),
+    )
+    assert response["status"] == "REJECTED", response
+    assert response["reason_code"] == expected_reason, response
+    assert calls == []
+    return response
+
+
+@pytest.mark.parametrize("action", ["build", "inspect"])
+@pytest.mark.parametrize("case", [
+    "missing_job", "unreadable_job", "missing_project", "missing_job_id",
+    "wrong_project", "wrong_job", "wrong_target", "wrong_job_task", "wrong_job_attempt",
+    "terminal_job", "missing_anchor", "unreadable_anchor", "missing_anchor_field",
+    "wrong_anchor_schema", "wrong_anchor_project", "wrong_anchor_job", "wrong_anchor_task",
+    "wrong_anchor_attempt", "wrong_anchor_work_dir", "missing_anchor_work_dir",
+    "missing_anchor_job_dir", "stale_attempt",
+])
+def test_runner_build_inspect_require_current_authoritative_task_record(tmp_path, action, case):
+    profile = _profile(tmp_path)
+    kwargs = {}
+    anchor_extra = None
+    job_extra = None
+    request_attempt = 2
+    if case == "missing_job":
+        kwargs["write_job"] = False
+    elif case == "missing_project":
+        job_extra = {"project_id": _MISSING}
+    elif case == "missing_job_id":
+        job_extra = {"id": _MISSING}
+    elif case == "wrong_project":
+        job_extra = {"project_id": "p2"}
+    elif case == "wrong_job":
+        job_extra = {"id": "job-other"}
+    elif case == "wrong_target":
+        job_extra = {"target": "sophon"}
+    elif case == "wrong_job_task":
+        job_extra = {"task_id": "task-other"}
+    elif case == "wrong_job_attempt":
+        job_extra = {"attempt": 1}
+    elif case == "terminal_job":
+        job_extra = {"status": "failed"}
+    elif case == "missing_anchor":
+        kwargs["write_anchor"] = False
+    elif case == "missing_anchor_field":
+        anchor_extra = {"project_id": _MISSING}
+    elif case == "wrong_anchor_schema":
+        anchor_extra = {"schema": "wrong"}
+    elif case == "wrong_anchor_project":
+        anchor_extra = {"project_id": "p2"}
+    elif case == "wrong_anchor_job":
+        anchor_extra = {"job_id": "job-other"}
+    elif case == "wrong_anchor_task":
+        anchor_extra = {"task_id": "task-other"}
+    elif case == "wrong_anchor_attempt":
+        anchor_extra = {"attempt": 1}
+    elif case == "wrong_anchor_work_dir":
+        anchor_extra = {"work_dir": (tmp_path / "projects" / "p1" / "deployment" / "jobs" / "job12345" / "other").as_posix()}
+    elif case == "missing_anchor_work_dir":
+        anchor_extra = {"work_dir": _MISSING}
+    elif case == "missing_anchor_job_dir":
+        anchor_extra = {"job_dir": _MISSING}
+    elif case == "stale_attempt":
+        kwargs["anchor_attempts"] = [1, 2]
+        request_attempt = 1
+    work, job_dir, version_dir = _authorized_work(
+        tmp_path, profile, attempt=2, job_extra=job_extra,
+        anchor_extra=anchor_extra, **kwargs,
+    )
+    if case == "unreadable_job":
+        (job_dir / "job.json").write_text("{not-json", encoding="utf-8")
+    if case == "unreadable_anchor":
+        (version_dir / "attempt-2.json").write_text("{not-json", encoding="utf-8")
+    request = _build_request(profile, work, tmp_path, attempt=request_attempt, action=action)
+    _assert_rejected_before_executor(profile, request)
+
+
+@pytest.mark.parametrize("action", ["build", "inspect"])
+def test_runner_build_and_inspect_accept_current_task_and_jar_missing_task_attempt_filled_by_anchor(tmp_path, action):
+    profile = _profile(tmp_path)
+    work, _, _ = _authorized_work(
+        tmp_path, profile, attempt=2,
+        job_extra={"task_id": _MISSING, "attempt": _MISSING},
+    )
+    request = _build_request(profile, work, tmp_path, attempt=2, action=action)
+    validated = cr.validate_request(request, profile, caller_uid=1000, allowed_uids={1000})
+    assert validated["action"] == action
+    assert validated["attempt"] == 2
+    assert validated["task_id"] == "job12345"
+
+    class ImageOk:
+        returncode = 0
+        stdout = "sha256:" + "a" * 64 + "|[]\n"
+
+    def executor(command, timeout, cancel):
+        if action == "build":
+            output_dir = None
+            for index, item in enumerate(command):
+                if item == "--mount" and "dst=/work/output" in command[index + 1]:
+                    output_dir = Path(command[index + 1].split("src=", 1)[1].split(",", 1)[0])
+            assert output_dir is not None
+            (output_dir / "mlu370-s4-fp16.mm_model").write_bytes(b"built-model")
+        return 0, _receipt(action), ""
+
+    result = cr.execute_request(
+        request, profile, caller_uid=1000, allowed_uids={1000},
+        run_command=lambda cmd: ImageOk(), executor=executor,
+    )
+    assert result["status"] == "OK", result
+
+
+@pytest.mark.parametrize("action", ["build", "inspect"])
+def test_runner_build_and_inspect_accept_complete_job_identity_without_attempt_proof_dir(tmp_path, action):
+    profile = _profile(tmp_path)
+    work, _, version_dir = _authorized_work(
+        tmp_path, profile, attempt=2, write_anchor=False,
+        job_extra={"target": _MISSING, "attempt": 2},
+    )
+    shutil.rmtree(version_dir)
+    request = _build_request(profile, work, tmp_path, attempt=2, action=action)
+    validated = cr.validate_request(request, profile, caller_uid=1000, allowed_uids={1000})
+    assert validated["task_id"] == "job12345" and validated["attempt"] == 2
+
+    class ImageOk:
+        returncode = 0
+        stdout = "sha256:" + "a" * 64 + "|[]\n"
+
+    def executor(command, timeout, cancel):
+        if action == "build":
+            output_dir = None
+            for index, item in enumerate(command):
+                if item == "--mount" and "dst=/work/output" in command[index + 1]:
+                    output_dir = Path(command[index + 1].split("src=", 1)[1].split(",", 1)[0])
+            assert output_dir is not None
+            (output_dir / "mlu370-s4-fp16.mm_model").write_bytes(b"built-model")
+        return 0, _receipt(action), ""
+
+    result = cr.execute_request(
+        request, profile, caller_uid=1000, allowed_uids={1000},
+        run_command=lambda cmd: ImageOk(), executor=executor,
+    )
+    assert result["status"] == "OK", result
+
+
+def test_trusted_worker_entry_publishes_attempt_authorization_accepted_by_runner(tmp_path, monkeypatch):
+    profile = _profile(tmp_path)
+    task_id = job_id = "job12345"
+    job_dir = tmp_path / "projects" / "p1" / "deployment" / "jobs" / job_id
+    work = job_dir / "work"
+    work.mkdir(parents=True)
+    (job_dir / "job.json").write_text(json.dumps({
+        "id": job_id, "project_id": "p1", "target": "cambricon", "status": "running",
+    }), encoding="utf-8")
+    artifacts = ArtifactStore(tmp_path / "task_runtime" / "artifacts")
+    repository = FencedTaskRepository(tmp_path / "task_runtime" / "tasks.sqlite3")
+    repository.create(TaskRecord.new(
+        task_id, "p1", TaskKind.MODEL_CONVERSION, "request.json", "conversion:magicmind-local",
+    ))
+    lease = repository.claim_next("worker-a", [TaskKind.MODEL_CONVERSION], set())
+    assert lease is not None and lease.task.attempt >= 1
+    attempt = lease.task.attempt
+    context = WorkerContext(lease.task, lease, repository, artifacts)
+    worker = job_dir / "worker.py"
+    worker.write_text("print('fixture')", encoding="utf-8")
+    artifacts.atomic_write_json(task_id, "request.json", {
+        "job_dir": str(job_dir), "worker_path": str(worker), "python_path": sys.executable,
+        "target": "cambricon",
+    })
+    commands = []
+    def stop_launch(command, **kwargs):
+        commands.append(command)
+        raise RuntimeError("fixture stop before process spawn")
+    monkeypatch.setattr(ct, "launch_process", stop_launch)
+    with pytest.raises(RuntimeError, match="fixture stop"):
+        ct.run_conversion(context)
+    assert "--conversion-attempt" in commands[0]
+    assert commands[0][commands[0].index("--conversion-attempt") + 1] == str(attempt)
+    anchor_path = tmp_path / "task_runtime" / "artifacts" / task_id / "execution-inputs" / "v1" / f"attempt-{attempt}.json"
+    assert anchor_path.is_file()
+    anchor = json.loads(anchor_path.read_text(encoding="utf-8"))
+    assert anchor["task_id"] == task_id and anchor["project_id"] == "p1"
+    assert anchor["job_id"] == job_id and anchor["attempt"] == attempt
+    request = _build_request(profile, work, tmp_path, attempt=attempt)
+    validated = cr.validate_request(request, profile, caller_uid=1000, allowed_uids={1000})
+    assert validated["task_id"] == task_id and validated["attempt"] == attempt
+
+
+def test_runner_peer_uid_reader_rejects_missing_or_invalid_credentials(monkeypatch):
+    import struct
+
+    fake_socket = SimpleNamespace(SO_PEERCRED=17, SOL_SOCKET=1)
+    monkeypatch.setattr(cr, "socket", fake_socket)
+
+    class Conn:
+        def __init__(self, value=None, error=None):
+            self.value = value
+            self.error = error
+        def getsockopt(self, level, option, size):
+            if self.error is not None:
+                raise self.error
+            return self.value
+
+    valid = struct.pack("3i", 4321, 1000, 1000)
+    assert cr._peer_uid(Conn(valid)) == 1000
+    for conn in (
+        Conn(struct.pack("3i", 4321, -1, 1000)),
+        Conn(struct.pack("3i", 0, 1000, 1000)),
+        Conn(struct.pack("3i", 4321, 1000, -1)),
+        Conn(b"short"),
+        Conn(error=OSError("unsupported")),
+    ):
+        assert cr._peer_uid(conn) is None
 
 
 def test_cambricon_runtime_keeps_native_and_binds_container_probe_build_inspect_identity(tmp_path, monkeypatch):
