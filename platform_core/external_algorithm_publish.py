@@ -4735,6 +4735,61 @@ class ExternalAlgorithmPublishService:
                         summary["failed"] += 1
         return summary
 
+    @staticmethod
+    def _verify_download_object_identity(artifact: Mapping[str, Any], provider, object_key: str) -> None:
+        expected_sha = str(artifact.get("sha256") or artifact.get("source_sha256") or "").strip().lower()
+        try:
+            expected_size = int(artifact.get("size_bytes"))
+        except (TypeError, ValueError):
+            expected_size = 0
+        if not re.fullmatch(r"[0-9a-f]{64}", expected_sha) or expected_size <= 0 or not object_key:
+            raise PlatformError(
+                "MODEL_ARTIFACT_IDENTITY_INCOMPLETE",
+                "模型对象下载身份不完整",
+                str(artifact.get("artifact_id") or artifact.get("file_name") or ""),
+                "请重新登记并上传模型资产。",
+                409,
+            )
+        try:
+            meta = provider.stat(object_key)
+        except Exception as error:
+            raise PlatformError(
+                "MODEL_ARTIFACT_OBJECT_UNAVAILABLE",
+                "模型对象不存在或不可读取",
+                str(error)[:500],
+                "请检查存储连接或重新上传模型资产。",
+                409,
+            ) from error
+        size = int(getattr(meta, "size_bytes", 0) or 0)
+        if size != expected_size:
+            raise PlatformError(
+                "MODEL_ARTIFACT_OBJECT_IDENTITY_CHANGED",
+                "模型对象字节大小与登记身份不一致",
+                f"expected={expected_size}, actual={size}, object={object_key}",
+                "禁止下载已变化的对象；请核对原模型来源并重新上传。",
+                409,
+            )
+        actual_sha = str(getattr(meta, "sha256", "") or "").strip().lower()
+        metadata = artifact.get("metadata") if isinstance(artifact.get("metadata"), Mapping) else {}
+        trusted_remote = metadata.get("object_identity_verified") is True
+        if actual_sha:
+            if actual_sha != expected_sha:
+                raise PlatformError(
+                    "MODEL_ARTIFACT_OBJECT_IDENTITY_CHANGED",
+                    "模型对象 SHA256 与登记身份不一致",
+                    f"expected={expected_sha}, actual={actual_sha}, object={object_key}",
+                    "禁止下载已变化的对象；请核对原模型来源并重新上传。",
+                    409,
+                )
+        elif not trusted_remote:
+            raise PlatformError(
+                "MODEL_ARTIFACT_OBJECT_IDENTITY_UNVERIFIED",
+                "模型对象缺少可核验的字节身份证据",
+                f"object={object_key}",
+                "请使用带 SHA256 证据的存储源或重新登记模型资产。",
+                409,
+            )
+
     def download(self, artifact_id: str):
         artifact = self.model_assets.repository.get(artifact_id)
         if artifact is not None and str(artifact.get("storage_status") or "").upper() == "UPLOADED":
@@ -4748,6 +4803,7 @@ class ExternalAlgorithmPublishService:
             provider = self._provider(str(artifact["project_id"]), str(artifact["storage_source_id"]))
             object_key = str(artifact["object_key"])
             filename = str(artifact.get("file_name") or "model.bin").replace('"', "")
+        self._verify_download_object_identity(artifact, provider, object_key)
         url = provider.generate_preview_url(object_key, expires_seconds=600)
         if url:
             return RedirectResponse(url=url, status_code=302)

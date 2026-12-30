@@ -298,6 +298,342 @@ def _dry_run_operation_guard(
     return guard
 
 
+_QUALITY_HASH = re.compile(r"[0-9a-f]{64}")
+
+
+def _quality_text(value: Any) -> str:
+    return str(value or "").strip()
+
+
+def _quality_hex(value: Any) -> str:
+    text = _quality_text(value).lower()
+    return text if _QUALITY_HASH.fullmatch(text) else ""
+
+
+def _quality_safe_id(value: Any) -> str:
+    text = _quality_text(value)
+    return text if re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", text) and text not in {".", ".."} else ""
+
+
+def _quality_deployment_roots(data_dir: str | Path, project_id: str) -> list[Path]:
+    base = Path(data_dir)
+    roots: list[Path] = []
+    project = _quality_safe_id(project_id)
+    if project:
+        roots.extend([
+            base / "projects" / project / "deployment",
+            base / "projects" / project / "deploy",
+        ])
+        if base.name == project:
+            roots.extend([base / "deployment", base / "deploy"])
+    roots.extend([base / "deployment", base / "deploy"])
+    roots.append(base)
+    unique: list[Path] = []
+    seen: set[str] = set()
+    for root in roots:
+        key = str(root)
+        if key not in seen:
+            seen.add(key)
+            unique.append(root)
+    return unique
+
+
+def _quality_job_version_identity(job: Mapping[str, Any]) -> tuple[set[str], set[str]]:
+    algorithms: set[str] = set()
+    versions: set[str] = set()
+    for node in (job.get("source_trace"), job.get("source_meta"), job):
+        if not isinstance(node, Mapping):
+            continue
+        algorithm = _quality_text(node.get("algorithm_id"))
+        version = _quality_text(node.get("version_id"))
+        if algorithm:
+            algorithms.add(algorithm)
+        if version:
+            versions.add(version)
+    source_id = _quality_text(job.get("source_id"))
+    trace = job.get("source_trace")
+    if isinstance(trace, Mapping) and _quality_text(trace.get("source_id")):
+        source_id = _quality_text(trace.get("source_id"))
+    if source_id.startswith("version::"):
+        parts = source_id.split("::")
+        if len(parts) == 3 and parts[1] and parts[2]:
+            algorithms.add(parts[1])
+            versions.add(parts[2])
+    return algorithms, versions
+
+
+def _quality_output_shas(records: Any, predicate) -> set[str]:
+    found: set[str] = set()
+    for row in records or []:
+        if not isinstance(row, Mapping):
+            continue
+        name = _quality_text(row.get("name")) or Path(_quality_text(row.get("path"))).name
+        path = _quality_text(row.get("path"))
+        if predicate(name, path):
+            digest = _quality_hex(row.get("sha256"))
+            if digest:
+                found.add(digest)
+    return found
+
+
+def _quality_authority(
+    data_dir: str | Path,
+    artifact: Mapping[str, Any],
+    metadata: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Resolve the authoritative conversion identity behind one artifact row."""
+    project = _quality_text(artifact.get("project_id"))
+    algorithm = _quality_text(artifact.get("algorithm_id"))
+    version = _quality_text(artifact.get("version_id"))
+    job_id = _quality_text(artifact.get("conversion_job_id"))
+    target = _quality_text(artifact.get("target")).lower()
+    artifact_sha = _quality_hex(artifact.get("sha256"))
+    missing: list[str] = []
+    conflicts: list[str] = []
+    job: Mapping[str, Any] | None = None
+    job_dir: Path | None = None
+    deployment_root: Path | None = None
+    job_reason = ""
+    roots = _quality_deployment_roots(data_dir, project)
+    if not all((project, algorithm, version, job_id)):
+        missing.append("IDENTITY_FIELDS_MISSING")
+    if job_id and not _quality_safe_id(job_id):
+        conflicts.append("CONVERSION_RECORD_IDENTITY_MISMATCH")
+    elif job_id:
+        for root in roots:
+            try:
+                candidate_dir = (root / "jobs" / job_id).resolve()
+                candidate_dir.relative_to(root.resolve())
+            except (OSError, RuntimeError, ValueError):
+                continue
+            candidate = candidate_dir / "job.json"
+            if not candidate.is_file():
+                continue
+            loaded = _json_load(candidate, None)
+            if not isinstance(loaded, dict):
+                job_reason = "CONVERSION_RECORD_UNREADABLE"
+                break
+            if _quality_text(loaded.get("id")) and _quality_text(loaded.get("id")) != job_id:
+                conflicts.append("CONVERSION_RECORD_IDENTITY_MISMATCH")
+                break
+            if _quality_text(loaded.get("project_id")) and project and _quality_text(loaded.get("project_id")) != project:
+                conflicts.append("CONVERSION_RECORD_IDENTITY_MISMATCH")
+                break
+            job = loaded
+            job_dir = candidate_dir
+            deployment_root = root
+            break
+        if job is None and not job_reason and "CONVERSION_RECORD_IDENTITY_MISMATCH" not in conflicts:
+            job_reason = "CONVERSION_RECORD_UNAVAILABLE"
+        if job_reason:
+            missing.append(job_reason)
+        if job is not None:
+            algorithms, versions = _quality_job_version_identity(job)
+            if len(algorithms) > 1 or len(versions) > 1:
+                conflicts.append("CONVERSION_RECORD_IDENTITY_MISMATCH")
+            if algorithm and algorithms and algorithms != {algorithm}:
+                conflicts.append("CONVERSION_RECORD_IDENTITY_MISMATCH")
+            if version and versions and versions != {version}:
+                conflicts.append("CONVERSION_RECORD_IDENTITY_MISMATCH")
+            job_target = _quality_text(job.get("target")).lower()
+            if target and job_target and target != job_target:
+                conflicts.append("CONVERSION_RECORD_IDENTITY_MISMATCH")
+    manifest: Mapping[str, Any] | None = None
+    manifest_digest = ""
+    source_sha = ""
+    onnx_sha = ""
+    target_sha = ""
+    job_dir = job_dir
+    if job is not None and job_dir is not None:
+        trace = job.get("source_trace")
+        trace = trace if isinstance(trace, Mapping) else {}
+        source_sha = _quality_hex(trace.get("sha256"))
+        if trace.get("sha256") and not source_sha:
+            conflicts.append("SOURCE_PT_SHA_INVALID")
+        manifest_path = _quality_text(job.get("manifest_path"))
+        resolved_manifest: Path | None = None
+        if manifest_path:
+            candidate_manifest = Path(manifest_path)
+            if not candidate_manifest.is_absolute():
+                candidate_manifest = job_dir / candidate_manifest
+            try:
+                resolved_manifest = candidate_manifest.resolve()
+                resolved_manifest.relative_to(job_dir.resolve())
+            except (OSError, RuntimeError, ValueError):
+                conflicts.append("MANIFEST_PATH_INVALID")
+                resolved_manifest = None
+        else:
+            fallback = (job_dir / "artifacts" / "manifest.json").resolve()
+            try:
+                fallback.relative_to(job_dir.resolve())
+                if fallback.is_file():
+                    resolved_manifest = fallback
+            except (OSError, RuntimeError, ValueError):
+                resolved_manifest = None
+        if resolved_manifest is not None and resolved_manifest.is_file():
+            loaded_manifest = _json_load(resolved_manifest, None)
+            if not isinstance(loaded_manifest, dict):
+                conflicts.append("MANIFEST_UNREADABLE")
+            else:
+                manifest = loaded_manifest
+        elif manifest_path and resolved_manifest is not None:
+            missing.append("MANIFEST_UNAVAILABLE")
+        job_manifest_digest = _quality_hex(job.get("manifest_digest"))
+        manifest_recorded = ""
+        if manifest is not None:
+            integrity = verify_source_manifest_digest(manifest)
+            recorded = _quality_hex(manifest.get("manifest_digest"))
+            if integrity.get("present") and not integrity.get("valid"):
+                conflicts.append("MANIFEST_DIGEST_MISMATCH")
+            elif integrity.get("valid"):
+                manifest_recorded = recorded
+            if job_manifest_digest and manifest_recorded and job_manifest_digest != manifest_recorded:
+                conflicts.append("MANIFEST_DIGEST_CONFLICT")
+            manifest_digest = manifest_recorded or job_manifest_digest
+            manifest_job = _quality_text(manifest.get("job_id"))
+            if manifest_job and manifest_job != job_id:
+                conflicts.append("MANIFEST_JOB_IDENTITY_MISMATCH")
+            source_block = manifest.get("source")
+            if isinstance(source_block, Mapping):
+                manifest_source = _quality_hex(source_block.get("sha256"))
+                if manifest_source and source_sha and manifest_source != source_sha:
+                    conflicts.append("MANIFEST_SOURCE_SHA_MISMATCH")
+        else:
+            manifest_digest = job_manifest_digest
+        artifact_manifest_digest = _quality_hex(metadata.get("manifest_digest"))
+        if manifest_digest and artifact_manifest_digest and manifest_digest != artifact_manifest_digest:
+            conflicts.append("MANIFEST_DIGEST_CONFLICT")
+        artifact_source = _quality_hex(metadata.get("source_sha256"))
+        if source_sha and artifact_source and source_sha != artifact_source:
+            conflicts.append("SOURCE_ARTIFACT_IDENTITY_MISMATCH")
+        file_name = Path(_quality_text(artifact.get("file_name"))).name
+        source_path = _quality_text(artifact.get("source_path"))
+        resolved_source: Path | None = None
+        if source_path:
+            try:
+                resolved_source = Path(source_path).resolve()
+            except (OSError, RuntimeError):
+                resolved_source = None
+
+        def matches_artifact(name: str, path: str) -> bool:
+            if file_name and name == file_name:
+                return True
+            if path and resolved_source is not None:
+                try:
+                    if Path(path).resolve() == resolved_source:
+                        return True
+                except (OSError, RuntimeError):
+                    pass
+            return False
+
+        manifest_outputs = manifest.get("outputs") if isinstance(manifest, Mapping) else []
+        job_outputs = job.get("outputs") if isinstance(job, Mapping) else []
+        target_shas = _quality_output_shas(manifest_outputs, matches_artifact) | _quality_output_shas(job_outputs, matches_artifact)
+        if not target_shas:
+            if target == "onnx":
+                target_shas = _quality_output_shas(manifest_outputs, lambda name, path: name.lower().endswith(".onnx")) | _quality_output_shas(job_outputs, lambda name, path: name.lower().endswith(".onnx"))
+            else:
+                target_shas = _quality_output_shas(manifest_outputs, lambda name, path: bool(name) and not name.lower().endswith((".onnx", ".json", ".yml", ".yaml"))) | _quality_output_shas(job_outputs, lambda name, path: bool(name) and not name.lower().endswith((".onnx", ".json", ".yml", ".yaml")))
+        if len(target_shas) > 1:
+            conflicts.append("TARGET_ARTIFACT_SHA_CONFLICT")
+        elif len(target_shas) == 1:
+            target_sha = next(iter(target_shas))
+        onnx_shas = _quality_output_shas(manifest_outputs, lambda name, path: name.lower().endswith(".onnx")) | _quality_output_shas(job_outputs, lambda name, path: name.lower().endswith(".onnx"))
+        onnx_block = manifest.get("onnx") if isinstance(manifest, Mapping) else None
+        if isinstance(onnx_block, Mapping):
+            manifest_onnx = _quality_hex(onnx_block.get("sha256"))
+            if manifest_onnx:
+                onnx_shas.add(manifest_onnx)
+        if len(onnx_shas) > 1:
+            conflicts.append("ONNX_SHA_CONFLICT")
+        elif len(onnx_shas) == 1:
+            onnx_sha = next(iter(onnx_shas))
+        if target == "onnx" and target_sha and onnx_sha and target_sha != onnx_sha:
+            conflicts.append("TARGET_ARTIFACT_SHA_CONFLICT")
+        if target == "onnx" and not target_sha and onnx_sha:
+            target_sha = onnx_sha
+        if not source_sha:
+            missing.append("IDENTITY_FIELDS_MISSING")
+        if not onnx_sha:
+            missing.append("IDENTITY_FIELDS_MISSING")
+        if not target_sha:
+            missing.append("IDENTITY_FIELDS_MISSING")
+        if not manifest_digest:
+            missing.append("IDENTITY_FIELDS_MISSING")
+        if artifact_sha and target_sha and artifact_sha != target_sha:
+            conflicts.append("MODEL_SHA_MISMATCH")
+    else:
+        if job is None and not job_reason and "CONVERSION_RECORD_IDENTITY_MISMATCH" not in conflicts and job_id:
+            missing.append("CONVERSION_RECORD_UNAVAILABLE")
+        if not artifact_sha:
+            missing.append("MODEL_SHA_INVALID")
+    expected_identity = {
+        "project_id": project,
+        "algorithm_id": algorithm,
+        "version_id": version,
+        "conversion_job_id": job_id,
+        "source_pt_sha256": source_sha,
+        "onnx_sha256": onnx_sha,
+        "target_artifact_sha256": target_sha,
+        "manifest_digest": manifest_digest,
+    }
+    entrance_root = deployment_root
+    if entrance_root is None:
+        entrance_root = roots[-1]
+    return {
+        "job": job,
+        "job_dir": job_dir,
+        "deployment_root": entrance_root,
+        "manifest": manifest,
+        "expected_identity": expected_identity,
+        "identity_missing": list(dict.fromkeys(missing)),
+        "identity_conflicts": list(dict.fromkeys(conflicts)),
+    }
+
+
+def _quality_hardware_verified(job: Mapping[str, Any] | None, manifest: Mapping[str, Any] | None, artifact: Mapping[str, Any]) -> bool:
+    if not isinstance(job, Mapping) or not isinstance(manifest, Mapping):
+        return False
+    target = _quality_text(artifact.get("target")).lower()
+    if target not in {"rockchip", "rknn"}:
+        return False
+    if job.get("hardware_verified") is not True or manifest.get("hardware_verified") is not True:
+        return False
+    job_verification = job.get("hardware_verification")
+    manifest_verification = manifest.get("hardware_verification")
+    if not isinstance(manifest_verification, Mapping):
+        return False
+    if job_verification is not None and not isinstance(job_verification, Mapping):
+        return False
+    if isinstance(job_verification, Mapping):
+        for field in ("task_id", "node_id", "model_sha256"):
+            if not _quality_text(manifest_verification.get(field)) or _quality_text(job_verification.get(field)) != _quality_text(manifest_verification.get(field)):
+                return False
+    else:
+        for field in ("task_id", "node_id", "model_sha256"):
+            if not _quality_text(manifest_verification.get(field)):
+                return False
+    artifact_sha = _quality_hex(artifact.get("sha256"))
+    if not artifact_sha or _quality_hex(manifest_verification.get("model_sha256")) != artifact_sha:
+        return False
+    size = artifact.get("size_bytes")
+    verified_size = manifest_verification.get("model_size_bytes")
+    if verified_size is not None:
+        try:
+            if type(size) is not int or int(size) != int(verified_size):
+                return False
+        except (TypeError, ValueError):
+            return False
+    chip = _quality_text(manifest_verification.get("chip")).lower()
+    params = job.get("params") if isinstance(job.get("params"), Mapping) else {}
+    job_chip = _quality_text(params.get("chip") or params.get("soc_version")).lower()
+    if not chip or (job_chip and chip != job_chip):
+        return False
+    if not _quality_text(manifest_verification.get("verified_at")):
+        return False
+    return True
+
+
 def delivery_artifact_quality_preflight(
     data_dir: str | Path, artifact: Mapping[str, Any],
 ) -> dict[str, Any]:
@@ -319,7 +655,7 @@ def delivery_artifact_quality_preflight(
     integrity_status = str(metadata.get("manifest_integrity_status") or "unverified")
     conversion_identity_verified = metadata.get("conversion_identity_verified") is True
     runtime_verified = metadata.get("runtime_verified") is True
-    hardware_verified = metadata.get("hardware_verified") is True
+    hardware_verified = False
     numeric = metadata.get("numeric_validation") if isinstance(metadata.get("numeric_validation"), Mapping) else {}
     numeric_status = str(metadata.get("numeric_status") or "unavailable")
     reasons: list[str] = []
@@ -339,13 +675,24 @@ def delivery_artifact_quality_preflight(
         reasons.append("MODEL_SHA_MISMATCH")
     numeric_evidence: dict[str, Any] = {}
     numeric_eligible = False
+    identity_conflict = False
     if not original:
+        authority = _quality_authority(data_dir, artifact, metadata)
+        expected_identity = authority["expected_identity"]
+        if authority["job"] is not None:
+            hardware_verified = _quality_hardware_verified(authority["job"], authority["manifest"], artifact)
         if target == "cambricon":
             reasons.append("CAMBRICON_FORMAL_DELIVERY_UNAVAILABLE")
         if not conversion_identity_verified:
             reasons.append("CONVERSION_IDENTITY_UNVERIFIED")
         if integrity_status != "digest_verified" or not manifest_digest:
             reasons.append("MANIFEST_DIGEST_UNVERIFIED")
+        reasons.extend(authority["identity_missing"])
+        reasons.extend(authority["identity_conflicts"])
+        identity_conflict = bool(authority["identity_conflicts"]) or any(
+            reason in {"MODEL_SHA_MISMATCH", "MANIFEST_DIGEST_MISMATCH", "MANIFEST_DIGEST_CONFLICT"}
+            for reason in authority["identity_conflicts"]
+        )
         evidence_ref = str(numeric.get("evidence_ref") or "").strip()
         if not evidence_ref:
             reasons.append("NUMERIC_EVIDENCE_MISSING")
@@ -356,9 +703,27 @@ def delivery_artifact_quality_preflight(
                 from .deployment.numeric_consistency import (
                     assert_delivery_quality_eligibility, evidence_path_from_ref,
                 )
-                path = evidence_path_from_ref(data_dir, evidence_ref)
+                evidence_roots: list[Path] = []
+                root = authority.get("deployment_root")
+                if isinstance(root, Path):
+                    evidence_roots.append(root)
+                for candidate_root in _quality_deployment_roots(
+                    data_dir, str(artifact.get("project_id") or ""),
+                ):
+                    if candidate_root not in evidence_roots:
+                        evidence_roots.append(candidate_root)
+                path = None
+                for evidence_root in evidence_roots:
+                    candidate_path = evidence_path_from_ref(evidence_root, evidence_ref)
+                    if candidate_path is None:
+                        continue
+                    if path is None or candidate_path.is_file():
+                        path = candidate_path
+                    if candidate_path.is_file():
+                        break
                 directory = path.parent.parent if path is not None else None
-                verdict = (assert_delivery_quality_eligibility(directory)
+                verdict = (assert_delivery_quality_eligibility(
+                               directory, expected_identity=expected_identity)
                            if directory is not None else {
                                "eligible": False, "code": "EVIDENCE_REF_UNSAFE",
                                "reasons": ["证据引用路径越界"], "verification_id": "",
@@ -388,8 +753,10 @@ def delivery_artifact_quality_preflight(
                         bound_digest != numeric_evidence["content_digest"]:
                     numeric_eligible = False
                     reasons.append("PROJECTION_DIGEST_MISMATCH")
-                if not numeric_eligible and not numeric_evidence["reasons"]:
-                    reasons.append(str(numeric_evidence["code"] or "NUMERIC_EVIDENCE_NOT_ELIGIBLE"))
+                if not numeric_eligible:
+                    verdict_code = str(numeric_evidence["code"] or "NUMERIC_EVIDENCE_NOT_ELIGIBLE")
+                    if verdict_code not in reasons:
+                        reasons.append(verdict_code)
             except Exception as error:  # noqa: BLE001 - preflight never breaks delivery
                 numeric_evidence = {"eligible": False, "code": "ELIGIBILITY_CHECK_FAILED",
                                     "reasons": [f"{type(error).__name__}: {error}"[:300]]}
@@ -399,6 +766,17 @@ def delivery_artifact_quality_preflight(
     formal_activation_eligible = not original and not reasons and numeric_eligible
     if original:
         formal_activation_eligible = not reasons
+    trusted_remote = (
+        metadata.get("object_identity_verified") is True
+        and bool(artifact.get("object_key"))
+        and str(artifact.get("storage_status") or "").upper() == "UPLOADED"
+    )
+    deliverable_identity = (model_present and model_sha_matches) or (trusted_remote and not model_present)
+    attachment_allowed = bool(
+        target != "cambricon"
+        and not identity_conflict
+        and deliverable_identity
+    )
     detail.update({
         "schema": DELIVERY_QUALITY_SCHEMA,
         "target": target,
@@ -413,12 +791,12 @@ def delivery_artifact_quality_preflight(
         "numeric_status_alone_is_sufficient": False,
         "numeric_evidence": numeric_evidence,
         "runtime_verified": runtime_verified,
-        "hardware_verified": hardware_verified,
+        "hardware_verified": bool(hardware_verified),
         "hardware_acceptance": "VERIFIED" if hardware_verified else "NOT_VERIFIED",
         "present_as_hardware_accepted": bool(hardware_verified),
         "formal_activation_eligible": bool(formal_activation_eligible),
         "present_as_formal_activation": bool(formal_activation_eligible),
-        "attachment_delivery_allowed": bool(model_present and target != "cambricon"),
+        "attachment_delivery_allowed": attachment_allowed,
         "delivery_presentation": (
             "FORMAL_ACTIVATION" if formal_activation_eligible else "UNVERIFIED_ATTACHMENT"
         ),

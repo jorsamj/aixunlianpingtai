@@ -614,9 +614,12 @@ def test_real_fp16_artifact_preflight_is_formal_activation_not_hardware_acceptan
     }
     artifact = {
         "artifact_id": "real-fp16-artifact", "target": "onnx",
+        "project_id": "p1", "algorithm_id": "a1", "version_id": "v1",
+        "conversion_job_id": conversion["job_id"],
         "file_name": conversion["onnx"].name,
         "source_path": str(conversion["onnx"]),
-        "sha256": conversion["onnx_sha"], "metadata": base_metadata,
+        "sha256": conversion["onnx_sha"],
+        "size_bytes": conversion["onnx"].stat().st_size, "metadata": base_metadata,
     }
     preflight = delivery_artifact_quality_preflight(conversion["deploy"], artifact)
     assert preflight["formal_activation_eligible"] is True, preflight
