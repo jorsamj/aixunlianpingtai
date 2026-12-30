@@ -433,6 +433,10 @@ export function useMaterialDelete(options: {
       state.error = '全选删除必须使用服务端筛选范围';
       return;
     }
+    if (!Number.isSafeInteger(selection.repository_revision) || Number(selection.repository_revision) < 0) {
+      state.error = '筛选范围缺少素材修订，请刷新并重新全选筛选结果';
+      return;
+    }
     if ((selection.excluded_image_ids?.length || 0) > 500) {
       state.error = '本次排除超过 500 张，请缩小排除范围后重新预检';
       return;

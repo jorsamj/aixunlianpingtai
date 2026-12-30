@@ -445,7 +445,10 @@ function choose(id:string,value:boolean){
 function startDelete(){
   if(!props.deleteEnabled)return;
   if(filteredAll.value){
-    void deletion.prepareFiltered({scope:'FILTERED',filters:batchFilters(),excluded_image_ids:[...excluded.value]});
+    void deletion.prepareFiltered({
+      scope:'FILTERED',filters:batchFilters(),excluded_image_ids:[...excluded.value],
+      ...(Number.isSafeInteger(selectionRevision.value)?{repository_revision:selectionRevision.value}:{}),
+    });
   }else void deletion.prepareMany(selected.value);
 }
 function open(id:string){
@@ -722,6 +725,7 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
  <p v-if="reads.errors.materials&&page" role="status">当前显示上次读取结果，请重试刷新。</p>
  <p v-else-if="reads.busy.materials&&page" role="status">正在更新素材 · 显示上次读取结果</p>
  <el-alert v-if="reads.errors.selection" :title="reads.errors.selection" type="error" :closable="false"/>
+ <el-alert v-if="!deletion.state.dialog&&deletion.state.error" :title="deletion.state.error" type="error" :closable="false" class="material-delete-error"/>
  <p v-if="selectionNote" class="selection-feedback" role="status">{{selectionNote}}</p>
  <div class="result-tools">
   <div class="result-summary"><strong>素材浏览</strong><span v-if="page">共 {{ page.total }} 张素材</span><span v-else-if="reads.busy.materials">正在读取素材</span><span v-else>素材列表未加载</span>
@@ -814,10 +818,10 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
   <div class="bulk-summary"><button type="button" class="bulk-count selection-count" @click="selectionOpen=true">已选 {{ selectedCount }} 张<template v-if="filteredAll&&excluded.length"> · 已排除 {{ excluded.length }} 张</template></button><span>{{ filteredAll?'筛选全选':'跨页选择' }}</span><el-button link @click="clearSelection">清除选择</el-button></div>
   <div class="bulk-actions" role="group" aria-label="批量操作">
    <el-button type="primary" :icon="Edit" :disabled="filteredAll||!selected.length" :title="filteredAll?'筛选全选不能直接逐张标注，请保留筛选并明确勾选素材':''" @click="emit('bulk','annotate')">批量标注</el-button>
-   <el-button class="workspace-action-secondary" @click="emit('bulk','ai')">AI 预标注</el-button>
-   <el-button class="workspace-action-secondary" @click="emit('bulk','quality')">质量检查</el-button>
-   <el-dropdown trigger="click" placement="top-end">
-    <el-button class="workspace-action-tertiary">更多操作<el-icon class="el-icon--right"><ArrowDown/></el-icon></el-button>
+   <el-button class="workspace-action-secondary" :disabled="selectedCount<=0" :title="selectedCount<=0?'当前已选 0 张，请取消排除或重新选择素材':''" @click="emit('bulk','ai')">AI 预标注</el-button>
+   <el-button class="workspace-action-secondary" :disabled="selectedCount<=0" :title="selectedCount<=0?'当前已选 0 张，请取消排除或重新选择素材':''" @click="emit('bulk','quality')">质量检查</el-button>
+   <el-dropdown trigger="click" placement="top-end" :disabled="selectedCount<=0">
+    <el-button class="workspace-action-tertiary" :disabled="selectedCount<=0" :title="selectedCount<=0?'当前已选 0 张，请取消排除或重新选择素材':''">更多操作<el-icon class="el-icon--right"><ArrowDown/></el-icon></el-button>
     <template #dropdown><el-dropdown-menu>
      <el-dropdown-item :disabled="!negativeAvailable" @click="bulkMore('negative')">加入负样本池</el-dropdown-item>
      <el-dropdown-item @click="bulkMore('export')">导出选择清单</el-dropdown-item>
@@ -826,9 +830,10 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
      <el-dropdown-item @click="bulkMore('ready')">确认无需清洗</el-dropdown-item>
     </el-dropdown-menu></template>
    </el-dropdown>
-   <el-button type="danger" plain :disabled="deletion.state.busy" :aria-label="`删除所选 ${selectedCount} 张`" @click="startDelete">删除</el-button>
+   <el-button type="danger" plain :disabled="deletion.state.busy||selectedCount<=0" :title="selectedCount<=0?'当前已选 0 张，请取消排除或重新选择素材':''" :aria-label="`删除所选 ${selectedCount} 张`" @click="startDelete">删除</el-button>
   </div>
-  <p v-if="filteredAll" class="bulk-hint">筛选全选可执行批量任务；逐张人工标注请在保留筛选的情况下明确勾选素材。</p>
+  <p v-if="selectedCount<=0" class="bulk-hint" role="status">当前已选 0 张，请取消排除或重新选择素材后再执行批量操作。</p>
+  <p v-else-if="filteredAll" class="bulk-hint">筛选全选可执行批量任务；逐张人工标注请在保留筛选的情况下明确勾选素材。</p>
   </div>
  </div>
  <MaterialRename v-if="renameTarget&&context.renameMaterial" :image="renameTarget" :context="context" @saved="renamed" @close="renameTarget=null"/>

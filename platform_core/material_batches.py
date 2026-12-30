@@ -444,6 +444,8 @@ def estimate_batch(project_id, materials, payload, *, repository=None, artifacts
                 count = _explicit_selection_count(
                     database, selection.image_ids, materials, selection.filters,
                 )
+    if selection.repository_revision is not None and selection.repository_revision != revision:
+        raise BatchRequestError('BATCH_SELECTION_STALE', '素材范围已变化，请重新选择后再预览', 409)
     confirmed_selection = replace(selection, repository_revision=revision)
     result = {"operation": operation.value, "count": count, "total": count,
               "repository_revision": revision, "revision": revision,

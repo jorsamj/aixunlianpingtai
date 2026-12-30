@@ -1775,7 +1775,7 @@ async function installTrainingPickerScopeFixture(page:any,options:any={}){
  const allIds=[...new Set(Object.values(rowsByPage).flat())];
  const total=options.total??allIds.length;
  const extraRowsByQuery:Record<string,string[]>=options.extraRowsByQuery||{};
- const state:any={freezeBodies:[],deriveBodies:[],summaryBodies:[],membershipBodies:[],startBodies:[],
+ const state:any={freezeBodies:[],deriveBodies:[],summaryBodies:[],membershipBodies:[],startBodies:[],unionBodies:[],
   freezeRefs:new Map<string,string>(),deriveRequests:new Map<string,any>(),
   selectionMembers:new Map<string,string[]>(),failNextFreeze:false};
  await page.route('**/app/**',(route:any)=>{const name=new URL(route.request().url()).pathname.slice(5)||'index.html';return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'})});
@@ -1829,6 +1829,7 @@ async function installTrainingPickerScopeFixture(page:any,options:any={}){
    return route.fulfill({json:{...revision,requested_count:count,matched_count:count,eligible_count:count,pending_annotation_count:0,positive_label_codes:['smoke'],label_counts:{smoke:count},selection_reference:frozen,...(frozen?{}:{selection_validation:{...revision,requested_count:count,eligible_count:count,excluded_count:0,unknown_count:0}})}});
   }
   if(path.endsWith('/selection-union')){
+   state.unionBodies.push(data);
    const source=data.source_refs||[];
    const ids=[...new Set(source.flatMap((row:any)=>row.image_ids||state.selectionMembers.get(row.selection_ref)||[]))];
    return route.fulfill({json:{selection_ref:`union-${data.request_id}`,count:ids.length,sources:source,requested_count:ids.length,deduplicated_count:0}});
@@ -2083,6 +2084,90 @@ test('native training materials: picker dialog is viewport-centered with reachab
  await page.keyboard.press('Escape');
  await expect(dialog).toBeHidden();
  await expect(trigger).toBeFocused();
+});
+
+test('native training: robustness manual picker stays explicit inside the frozen main range',async({page})=>{
+ const rows=Array.from({length:100},(_,index)=>`m${index+1}`);
+ const state=await installTrainingPickerScopeFixture(page,{rowsByPage:{1:rows.slice(0,40),2:rows.slice(40,80),3:rows.slice(80,100)},total:100});
+ await page.setViewportSize({width:1440,height:900});
+ await page.goto('/app/#/projects/p/training/create?algorithm=a');
+ await expect(page.getByRole('button',{name:'核验并创建训练',exact:true})).toBeVisible();
+ await page.getByRole('button',{name:/选择训练素材/}).click();
+ const mainPicker=page.locator('.training-materials');
+ await expect(mainPicker).toBeVisible();
+ await expect(mainPicker.locator('.el-table__row').first()).toBeVisible();
+ await mainPicker.getByRole('button',{name:'冻结全部筛选结果',exact:true}).click();
+ await expect(mainPicker.getByText(/已冻结/).first()).toBeVisible();
+ await mainPicker.getByRole('button',{name:'确认选择',exact:true}).click();
+ await expect(mainPicker).toBeHidden();
+ await expect(page.getByRole('complementary',{name:'训练摘要'})).toContainText(/已选训练素材\s*100 张/);
+ expect(state.unionBodies).toHaveLength(0);
+
+ const robustness=page.locator('details.training-advanced').filter({hasText:'跨设备颜色鲁棒性'});
+ await robustness.locator('summary').click();
+ await robustness.locator('.el-select').first().locator('.el-select__wrapper').click();
+ await page.getByRole('option',{name:'本任务启用',exact:true}).click();
+ await robustness.locator('.el-select').nth(1).locator('.el-select__wrapper').click();
+ await page.getByRole('option',{name:'手动选图',exact:true}).click();
+ const choose=robustness.getByRole('button',{name:'选择训练范围内增强原图',exact:true});
+ await expect(choose).toBeEnabled();
+ await choose.click();
+ const picker=page.locator('.training-materials');
+ await expect(picker).toBeVisible();
+ await expect(picker.getByRole('combobox',{name:'素材来源'})).toHaveCount(0);
+ const pick=async(id:string)=>{
+  await picker.locator('.el-table__row').filter({hasText:`${id}.jpg`}).locator('label.el-checkbox').click();
+ };
+ await expect(picker.locator('.el-table__row').first()).toBeVisible();
+ await pick('m1'); await pick('m2');
+ await expect(picker.locator('.picker-summary')).toContainText('已选 2 张');
+ // Reopen keeps the explicit choices.
+ await picker.getByRole('button',{name:'确认选择',exact:true}).click();
+ await expect(picker).toBeHidden();
+ await expect(robustness).toContainText('已选 2 张');
+ expect(state.unionBodies).toHaveLength(0);
+ await choose.click();
+ await expect(picker).toBeVisible();
+ await expect(picker.getByRole('checkbox',{name:'选择 m1.jpg',exact:true})).toBeChecked();
+ await expect(picker.getByRole('checkbox',{name:'选择 m2.jpg',exact:true})).toBeChecked();
+ // Clearing and confirming submits an explicit empty set, never the main range.
+ await picker.getByRole('button',{name:'清除选择',exact:true}).click();
+ await expect(picker.locator('.picker-summary')).toContainText('已选 0 张');
+ await expect(picker.getByRole('button',{name:'确认选择',exact:true})).toBeEnabled();
+ await picker.getByRole('button',{name:'确认选择',exact:true}).click();
+ await expect(picker).toBeHidden();
+ await expect(robustness).toContainText('已选 0 张');
+ expect(state.startBodies).toHaveLength(0);
+ // A member removed from the frozen main range cannot be confirmed as robustness input.
+ await choose.click();
+ await expect(picker).toBeVisible();
+ await pick('m1'); await pick('m2');
+ const mainRef=[...state.selectionMembers.keys()].at(-1)!;
+ const members=state.selectionMembers.get(mainRef)!;
+ state.selectionMembers.set(mainRef,members.filter((id:string)=>id!=='m2'));
+ await picker.getByRole('button',{name:'确认选择',exact:true}).click();
+ await expect(picker.getByRole('alert').first()).toContainText('增强原图已不在训练选择范围');
+ await expect(picker).toBeVisible();
+ state.selectionMembers.set(mainRef,members);
+ await picker.getByRole('button',{name:'确认选择',exact:true}).click();
+ await expect(picker).toBeHidden();
+ await expect(robustness).toContainText('已选 2 张');
+ expect(state.unionBodies).toHaveLength(0);
+
+ const smoke=page.getByRole('checkbox',{name:'smoke',exact:true});
+ const smokeLabel=page.locator('label.el-checkbox').filter({has:smoke});
+ if(!(await smoke.isChecked()))await smokeLabel.click();
+ const background=page.locator('label.el-checkbox').filter({hasText:'允许后台正式资格核验'});
+ if(!(await background.locator('input').isChecked()))await background.click();
+ await page.getByRole('button',{name:'核验并创建训练',exact:true}).click();
+ const confirmation=page.getByRole('dialog',{name:'确认本次训练',exact:true});
+ await confirmation.getByRole('button',{name:'确认核验并创建',exact:true}).click();
+ await expect.poll(()=>state.startBodies.length).toBe(1);
+ const body=state.startBodies[0];
+ expect(body.train_selection_ref).toBe(mainRef);
+ expect(body.train_image_ids).toEqual([]);
+ expect(body.robustness_policy).toMatchObject({mode:'enabled',
+  selection:{mode:'manual',image_ids:['m1','m2']}});
 });
 
 test('native training: external algorithm without versions offers only eligible public and own scoped weights',async({page})=>{

@@ -295,3 +295,57 @@ test('dataset deep links bind restored filtered selections and hand off the comp
   await expect(page).toHaveURL(/\/materials$/);
   await expect(page.getByText('fire-1.png',{exact:true})).toBeVisible();
 });
+
+test('filtered delete sends selection revision, shows stale errors in the operation area and disables zero selection',async({page})=>{
+ const estimates:any[]=[];
+ let failEstimate=true, creates=0;
+ const row=(id:string)=>({id,filename:id+'.png',width:32,height:32,annotation_state:'annotated',box_count:1,content_sha256:'a'.repeat(64),quality_status:'processed',storage_source_id:'local',content_url:'/api/v61/projects/p/materials/'+id+'/content',thumbnail_url:'/api/v61/projects/p/materials/'+id+'/content/thumbnail',annotation_preview:[]});
+ await page.route('**/app/**',route=>{const path=new URL(route.request().url()).pathname.slice(5)||'index.html';return route.fulfill({path:resolve('../static/vue-app',path),contentType:path.endsWith('.js')?'text/javascript':path.endsWith('.css')?'text/css':'text/html'})});
+ await page.route('**/api/**',route=>{
+  const request=route.request(),path=new URL(request.url()).pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'tester'}}});
+  if(path==='/api/system/version')return route.fulfill({json:{version:'fixture'}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+  if(path.endsWith('/materials/ids'))return route.fulfill({json:{items:['m1'],total:2,repository_revision:7}});
+  if(path.endsWith('/materials'))return route.fulfill({json:{ok:true,project_id:'p',page:1,page_size:48,total:2,total_pages:1,has_next:false,repository_revision:7,items:[row('m1'),row('m2')]}});
+  if(path.endsWith('/material-batches/estimate')){
+   const body=request.postDataJSON();estimates.push(body);
+   if(failEstimate)return route.fulfill({status:409,json:{detail:{code:'BATCH_SELECTION_STALE',message:'素材范围已变化，请重新选择后再预览'}}});
+   return route.fulfill({json:{supported:true,count:2,repository_revision:7,selection_spec:{...body.selection_spec,repository_revision:7},deletion_preview:{plan_id:'plan-1',confirmation_credential:'cred',selected_count:2,delete_count:2,selection_digest:'sha256:'+'a'.repeat(64)+':2',gt_count:0,current_test_count:0,historical_reference_count:0,active_reference_count:0,reference_diagnostics_state:'COMPLETED',physical_retained_count:2,reclaimed_bytes:0,reclamation_state:'DEFERRED'}}});
+  }
+  if(path.endsWith('/material-batches')&&request.method()==='POST'){creates++;return route.fulfill({status:202,json:{task_id:'t1',project_id:'p',operation:'DELETE_INDEX',status:'QUEUED'}})}
+  if(path.endsWith('/status-counts'))return route.fulfill({json:{total:2,annotated:2,boxes:2,unprocessed:0,processed:2,revision:1}});
+  if(path.endsWith('/annotation-counts'))return route.fulfill({json:{total:2,annotated:2,unannotated:0,confirmed_empty:0,unknown:0}});
+  if(path.endsWith('/labels'))return route.fulfill({json:{items:[{code:'fire',class_id:0}]}});
+  if(path.includes('/content'))return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"/>'});
+  return route.fulfill({json:{ok:true,items:[]}});
+ });
+ await page.goto('/app/#/projects/p/materials');
+ await expect(page.getByText('m1.png')).toBeVisible();
+ await page.getByRole('button',{name:'更多选择',exact:true}).click();
+ await page.getByRole('menuitem',{name:'全选筛选结果',exact:true}).click();
+ await expect(page.locator('.selection-count')).toContainText('已选 2 张');
+ await page.getByRole('button',{name:'反选本页'}).click();
+ await expect(page.locator('.selection-count')).toContainText('已选 0 张');
+ await expect(page.locator('.selection-count')).toContainText('已排除 2 张');
+ const deleteButton=page.getByRole('button',{name:/^删除所选 0 张$/});
+ await expect(deleteButton).toBeDisabled();
+ await expect(page.locator('.bulk-hint')).toContainText('当前已选 0 张');
+ await expect(page.getByRole('button',{name:'AI 预标注',exact:true})).toBeDisabled();
+ await page.getByRole('button',{name:'反选本页'}).click();
+ await expect(page.locator('.selection-count')).toContainText('已选 2 张');
+ await expect(page.getByRole('button',{name:'删除所选 2 张',exact:true})).toBeEnabled();
+ await page.getByRole('button',{name:'删除所选 2 张',exact:true}).click();
+ await expect.poll(()=>estimates.length).toBe(1);
+ expect(estimates[0].selection_spec).toMatchObject({scope:'FILTERED',repository_revision:7,excluded_image_ids:[]});
+ await expect(page.locator('.material-delete-error')).toContainText('素材范围已变化，请重新选择后再预览');
+ await expect(page.locator('.selection-count')).toContainText('已选 2 张');
+ expect(creates).toBe(0);
+ failEstimate=false;
+ await page.getByRole('button',{name:'删除所选 2 张',exact:true}).click();
+ await expect.poll(()=>estimates.length).toBe(2);
+ expect(estimates[1].selection_spec).toMatchObject({scope:'FILTERED',repository_revision:7,excluded_image_ids:[]});
+ const dialog=page.getByRole('dialog',{name:'删除素材',exact:true});
+ await expect(dialog).toContainText('本次删除 2 张素材');
+ expect(creates).toBe(0);
+});
