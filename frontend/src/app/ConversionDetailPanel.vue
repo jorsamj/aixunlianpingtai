@@ -968,7 +968,7 @@ function downloadUrl(output:ConversionJobOutput){
      <el-alert :title="qualityContinuation.risk_notice||'人工确认仅授权继续编译候选；不代表验证通过。'" type="warning" :closable="false"/>
      <p v-if="qualityExistingJobId" class="evidence-note">已存在人工确认续转任务：<RouterLink :to="conversionRoute(qualityExistingJobId)">查看新任务 {{ qualityExistingJobId }}</RouterLink>。同一确认不会重复创建编译任务。</p>
      <div v-else class="sophon-actions">
-      <el-button type="warning" plain :disabled="qualityBusy||reads.busy.job" @click="openQualityContinuation">确认质量异常并继续编译</el-button>
+      <el-button type="warning" plain :disabled="qualityBusy||reads.busy.job" @click="openQualityContinuation">确认风险并继续</el-button>
      </div>
     </template>
     <template v-else>
@@ -1048,7 +1048,7 @@ function downloadUrl(output:ConversionJobOutput){
   <el-alert v-if="qualityError" :title="qualityError" type="error" :closable="false"/>
   <template #footer>
    <el-button :disabled="qualityBusy" @click="qualityConfirmOpen=false">取消</el-button>
-   <el-button type="warning" :loading="qualityBusy" :disabled="!qualityAcknowledged" @click="confirmQualityContinuation">确认风险并继续编译</el-button>
+   <el-button type="warning" :loading="qualityBusy" :disabled="!qualityAcknowledged" @click="confirmQualityContinuation">确认风险并继续</el-button>
   </template>
  </el-dialog>
 </section>

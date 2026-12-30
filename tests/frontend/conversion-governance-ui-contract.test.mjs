@@ -14,14 +14,14 @@ test('Vue and legacy frontends share bounded Sophon quality continuation and con
   }
   assert.match(vueDetail, /confirmQualityContinuation/);
   assert.match(legacy, /continue_compile/);
-  assert.match(vueDetail, /确认质量异常并继续编译/);
+  assert.match(vueDetail, /确认风险并继续/);
   assert.match(vueDetail, /qualityAcknowledged/);
   assert.match(vueDetail, /sophon_quality_continuation/);
   assert.match(vueDetail, /verifySophonQualityContinuationReceipt|findSophonQualityContinuation/);
   assert.match(vueApi, /submitSophonQualityContinuation/);
   assert.match(vueApi, /findSophonQualityContinuation/);
   assert.match(legacy, /openSophonQualityContinuation/);
-  assert.match(legacy, /确认风险并继续编译/);
+  assert.match(legacy, /确认风险并继续/);
   assert.match(legacy, /sophonQualityAck/);
   assert.match(legacy, /人工确认续转任务已创建/);
 

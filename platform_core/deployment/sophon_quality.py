@@ -32,6 +32,17 @@ _CORE_FIELDS = (
     "official_tolerance", "sdk_version", "contract_sha256",
     "checkpoint_identity_sha256", "identity", "input", "output",
 )
+# These records name generated archives/artifacts.  Their ZIP/MLIR container
+# bytes can differ between identical reruns (for example numpy/zip timestamps)
+# while the semantic inputs, outputs, contract and source bytes are unchanged.
+# The original failure_digest still binds all of them immutably.  Continuation
+# matching compares the stable failure semantics plus file names, never the
+# volatile container hashes; numeric details remain exact (no approximate match).
+_GENERATED_FILE_IDENTITY_KEYS = frozenset({
+    "original_input", "sdk_input", "sdk_onnx_reference", "top_output",
+    "mlir", "weights", "report", "sample_input", "sample_output",
+})
+_MATCH_FIELDS = tuple(key for key in _CORE_FIELDS if key not in {"identity", "input", "output"})
 
 
 def canonical_json(value) -> str:
@@ -157,8 +168,37 @@ def validate_continuation(value) -> dict:
     return value
 
 
+def matching_identity(record) -> dict:
+    """Normalize only generated-file container records to their stable names."""
+    identity = record.get("identity") if isinstance(record.get("identity"), dict) else {}
+    normalized = {}
+    for key, value in identity.items():
+        if key in _GENERATED_FILE_IDENTITY_KEYS:
+            normalized[key] = {"name": value.get("name") if isinstance(value, dict) else None}
+        else:
+            normalized[key] = value
+    for key in ("input", "output"):
+        value = record.get(key)
+        if isinstance(value, dict):
+            normalized[f"{key}_name"] = value.get("name")
+    return normalized
+
+
+def match_digest(record) -> str:
+    """Digest the exact stable failure contract used for continuation matching.
+
+    Unlike ``failure_digest`` (which remains immutable evidence identity), this
+    excludes only generated archive byte hashes.  Source ONNX/tools, stage,
+    sample, output, metric, numeric details, SDK, contract and checkpoint
+    identity remain exact; any changed value fails closed.
+    """
+    value = {key: record.get(key) for key in _MATCH_FIELDS}
+    value["identity"] = matching_identity(record)
+    return digest(value)
+
+
 def continuation_matches(continuation, exception, checkpoint_identity) -> bool:
-    """True only for the exact acknowledged failure on the same checkpoint contract."""
+    """True only for the same acknowledged failure on the same checkpoint contract."""
     try:
         continuation = validate_continuation(continuation)
         exception = validate_exception(exception)
@@ -167,7 +207,7 @@ def continuation_matches(continuation, exception, checkpoint_identity) -> bool:
     if not isinstance(checkpoint_identity, dict) or not checkpoint_identity:
         return False
     return (
-        continuation["failure_digest"] == exception["failure_digest"]
+        match_digest(continuation["exception"]) == match_digest(exception)
         and continuation["checkpoint_identity_sha256"] == exception["checkpoint_identity_sha256"]
         == digest(checkpoint_identity)
     )

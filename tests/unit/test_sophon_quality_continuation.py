@@ -20,7 +20,7 @@ def _detector_onnx(path: Path):
     ]
     graph = helper.make_graph(
         nodes, "detect",
-        [helper.make_tensor_value_info("images", TensorProto.FLOAT, [1, 3, 32, 32])],
+        [helper.make_tensor_value_info("images", TensorProto.FLOAT, [1, 3, 640, 640])],
         [helper.make_tensor_value_info("output", TensorProto.FLOAT, [1, 5, 2])],
         [
             helper.make_tensor("boxes", TensorProto.FLOAT, [1, 4, 2],
@@ -93,6 +93,92 @@ def test_quality_exception_digest_and_continuation_bind_exact_evidence():
         )
 
 
+def test_quality_continuation_matches_semantic_failure_not_generated_archive_bytes():
+    checkpoint_identity = {
+        "project_id": "p1", "source_id": "version::algo::v1", "resource_id": "sophon-local",
+        "source_sha256": "a" * 64, "parameters": {"chip": "bm1688", "precision": "fp16"},
+        "sdk_version": "1.30.2", "tools": {"model_transform": {"name": "model_transform.py", "sha256": "1" * 64}},
+        "python": {"name": "python", "sha256": "2" * 64},
+    }
+    contract = {"input_shape": [1, 3, 640, 640], "output_name": "output_Concat", "labels": ["car"]}
+    generated = ("original_input", "sdk_input", "sdk_onnx_reference", "top_output",
+                 "mlir", "weights", "report", "sample_input", "sample_output")
+    base_identity = {
+        "onnx": {"name": "source.onnx", "sha256": "b" * 64, "size_bytes": 100},
+        "model_transform": {"name": "model_transform.py", "sha256": "1" * 64, "size_bytes": 10},
+        "model_deploy": {"name": "model_deploy.py", "sha256": "3" * 64, "size_bytes": 11},
+        "npz_tool": {"name": "npz_tool.py", "sha256": "4" * 64, "size_bytes": 12},
+        "model_runner": {"name": "model_runner.py", "sha256": "5" * 64, "size_bytes": 13},
+        **{key: {"name": f"{key}.npz", "sha256": "6" * 64, "size_bytes": 20} for key in generated},
+    }
+    details = {"max_abs_error": 0.00381469726562, "budget": 0.00244140625,
+               "input_extent": 640, "p99_abs_error": 0.001,
+               "thresholds_checked": False, "nms_checked": False}
+    input_record = {"name": "sophon_top_bright_input.npz", "sha256": "7" * 64, "size_bytes": 20}
+    output_record = {"name": "sophon_top_bright_output.npz", "sha256": "8" * 64, "size_bytes": 21}
+
+    def make(**overrides):
+        args = {
+            "category": "numeric_tolerance", "stage": "TOP_MLIR_SUPPLEMENTAL_SAMPLE",
+            "sample_id": "bright", "output_name": "output_Concat",
+            "metric": "coordinate_max_abs_error", "details": dict(details),
+            "original_error_code": "SOPHON_TRANSFORM_NUMERIC_FAILED",
+            "original_message": "TOP 坐标绝对误差超过输入像素尺度预算",
+            "original_job_id": "a" * 12, "attempt": 2,
+            "checkpoint_identity": checkpoint_identity, "identity": base_identity,
+            "input_record": input_record, "output_record": output_record,
+            "sdk_version": "1.30.2", "contract": contract, "failed_tensor": "score_Sigmoid",
+        }
+        args.update(overrides)
+        return quality.build_exception(**args)
+
+    original = make()
+    continuation = quality.build_continuation(
+        project_id="p1", original_job_id="a" * 12, attempt=2,
+        failure_digest=original["failure_digest"], checkpoint_sha256="c" * 64,
+        exception=original,
+    )
+    # Same semantic failure after a rerun whose generated archive bytes changed
+    # (e.g. zip timestamps): failure_digest identity changes, match contract does not.
+    rerun_identity = json.loads(json.dumps(base_identity))
+    for key in generated:
+        rerun_identity[key]["sha256"] = "d" * 64
+        rerun_identity[key]["size_bytes"] += 1
+    rerun = make(identity=rerun_identity, original_job_id="d" * 12, attempt=3,
+                 input_record={**input_record, "sha256": "e" * 64, "size_bytes": 22},
+                 output_record={**output_record, "sha256": "f" * 64, "size_bytes": 23})
+    assert rerun["failure_digest"] != original["failure_digest"]
+    assert quality.match_digest(rerun) == quality.match_digest(original)
+    assert quality.continuation_matches(continuation, rerun, checkpoint_identity)
+    assert quality.validate_exception(original)["failure_digest"] == original["failure_digest"]
+
+    # Every semantic/binding change must fail closed; no approximate matching.
+    different_details = dict(details, max_abs_error=0.0039)
+    changed_source = json.loads(json.dumps(base_identity))
+    changed_source["onnx"]["sha256"] = "0" * 64
+    changed_tool = json.loads(json.dumps(base_identity))
+    changed_tool["model_runner"]["sha256"] = "0" * 64
+    changed_checkpoint = {**checkpoint_identity, "source_sha256": "0" * 64}
+    changed_contract = {**contract, "input_shape": [1, 3, 641, 641]}
+    variants = [
+        make(details=different_details),
+        make(stage="TOP_MLIR_REFERENCE"),
+        make(sample_id="dark"),
+        make(output_name="output"),
+        make(metric="score_max_abs_error"),
+        make(failed_tensor="other_Sigmoid"),
+        make(sdk_version="1.30.3"),
+        make(identity=changed_source),
+        make(identity=changed_tool),
+        make(contract=changed_contract),
+        make(checkpoint_identity=changed_checkpoint),
+    ]
+    for variant in variants:
+        assert not quality.continuation_matches(continuation, variant, checkpoint_identity)
+    assert not quality.continuation_matches(
+        continuation, rerun, {**checkpoint_identity, "source_sha256": "0" * 64})
+
+
 def _build_fixture(tmp_path):
     source = tmp_path / "source.onnx"
     _detector_onnx(source)
@@ -103,7 +189,7 @@ def _build_fixture(tmp_path):
     checkpoint_identity = {
         "project_id": "p1", "source_id": "source", "resource_id": "sdk",
         "source_trace": {"sha256": "a" * 64}, "source_sha256": "a" * 64,
-        "parameters": {"chip": "bm1688", "precision": "fp16", "input_height": 32, "input_width": 32},
+        "parameters": {"chip": "bm1688", "precision": "fp16", "input_height": 640, "input_width": 640},
         "sdk_version": "1.30.2", "tools": {role: file_record(Path(path)) for role, path in tools.items()},
         "python": {"name": "python", "sha256": "d" * 64, "size_bytes": 1},
     }
@@ -112,7 +198,7 @@ def _build_fixture(tmp_path):
         "reference_supported": True, "offline_reference_available": True,
         "numeric_compare_verified": True, "separate_bmodel_simulation": False,
     }
-    params = {"chip": "bm1688", "precision": "fp16", "input_height": 32, "input_width": 32}
+    params = {"chip": "bm1688", "precision": "fp16", "input_height": 640, "input_width": 640}
     return source, tools, checkpoint_identity, environment, params
 
 
@@ -166,11 +252,11 @@ def test_build_sophon_requires_matching_confirmation_and_keeps_candidate_only(tm
         records = {key: file_record(path) for key, path in bound.items()}
         error = numeric.NumericToleranceError(
             "TOP 坐标绝对误差超过输入像素尺度预算：max_abs_error=0.00381469726562, "
-            "budget=0.00244140625, input_extent=32",
+            "budget=0.00244140625, input_extent=640",
             stage="TOP_MLIR_SUPPLEMENTAL_SAMPLE", sample_id="bright",
             output_name="output_Concat", metric="coordinate_max_abs_error",
             details={"max_abs_error": 0.00381469726562, "budget": 0.00244140625,
-                     "input_extent": 32, "p99_abs_error": 0.001,
+                     "input_extent": 640, "p99_abs_error": 0.001,
                      "thresholds_checked": False, "nms_checked": False},
         )
         error.input_record = file_record(sample_in)
