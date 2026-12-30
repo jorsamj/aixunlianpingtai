@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-30 · 版本操作历史弹窗首次 Esc 用例竞态
+- **修复提交** `ae8bf3ce6d4a2e2c27770fefc8d7912821f6496a`；基线 `bd44de441`；唯一分支 `feature/external-algorithm-publishing`，VERSION `42.24.615` 未改；四份保护文档哈希未变。
+- **根因**：`AlgorithmCatalogOperations.vue` 弹窗空表文案在 `busy=true` 加载中即可渲染，而 `:close-on-press-escape="!busy"` 在请求未完成时按既有忙碌保护禁用 Esc。`native-algorithm-operations.spec.ts` 空历史用例仅等待「暂无版本操作记录」就发送 Esc，CI 慢请求时按键落在忙碌态，子窗按设计不关闭；本地临时延迟响应探针确认当时 loading 遮罩存在、焦点在子弹窗内、Esc 后子窗保持可见，响应完成后再单次 Esc 正常关闭且父窗可见、焦点返回触发按钮。
+- **修改（仅测试）**：`frontend/tests/native-algorithm-operations.spec.ts` 新增 `expectHistoryReady`，等待 `.el-loading-mask` 消失且 `.el-dialog__headerbtn` 可见（`busy=false`/Esc 可用）后再发送一次 Esc；空历史与 403 场景补充焦点返回触发按钮断言；未改生产组件、忙碌保护、权限/错误展示或版本记录。
+- **验证**：`npx --no-install vue-tsc --noEmit` 0；`npm run build:app` 0（存量 chunk 警告）；`npx --no-install playwright test tests/native-algorithm-operations.spec.ts` **3 passed**（记录/空历史/403 与外部退役）。CI 失败 trace/日志未认证不可得，仅用 job 元数据与临时延迟响应观测定位；未外推 CI 通过，最终 SHA CI 状态见后续交付记录。
+
 ## 2026-12-30 · ZIP 关闭上传弹窗保留待传文件与任务回显
 - **实现提交** `a9f850a9ca151de3fb0278aa951a9e9d02814b2a`；基线 `5883d9f55`；唯一分支 `feature/external-algorithm-publishing`，VERSION `42.24.615` 未改；四份受保护文档哈希未变。
 - **根因**：上轮 `e70296bdd` 的 `Materials.vue` 关闭清理同时卸载了图片与 ZIP 宿主；`ZipImport.vue` 卸载会销毁 Uppy ZIP 适配器与 `ZipImportRuntime`，`uppy-zip-adapter.js` 清空本地待传队列，导致选文件后关闭重开丢失待传文件。

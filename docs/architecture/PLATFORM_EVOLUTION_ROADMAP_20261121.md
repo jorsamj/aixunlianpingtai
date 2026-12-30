@@ -694,6 +694,11 @@ VERSION 42.24.592；未启用正式 PG Picker，未操作生产或 4070/A800。
 - 本地验证 Node v22.23.4：类型检查与正式 SPA 离线构建通过；训练 9 项、图片 3 项、ZIP 2 项定向 passed。证据 `artifacts/test-runs/deepseek-ui-night/22c087cc1/index.html`。
 - 仍开放：固定 ZIP 正式用途样例、受信训练资源二次确认、现场上传线索、完整逐页异常/权限矩阵；其余 25 步沿用 `1b402b53c` 真隔离前后图，本轮未改其代码；当前候选 CI/制品与真实硬件（`HARDWARE_PENDING`）仍待独立核验。
 
+## 2026-12-30 · 版本操作历史弹窗首次 Esc 用例竞态
+
+- 修复提交 `ae8bf3ce6`（基线 `bd44de441`）。根因是空历史测试在加载中（空表文案已显示、`busy=true` 禁用 Esc）发送按键，撞上既有忙碌保护；生产 `AlgorithmCatalogOperations.vue` 行为无需修改。
+- 测试新增可观察就绪同步：等待 loading 遮罩消失且弹窗关闭控件可见后再发送一次 Esc；空历史、403 拒绝和有记录场景均保留单次 Esc、父窗可见及焦点返回触发按钮断言。`native-algorithm-operations.spec.ts` **3 passed**；`vue-tsc`/`build:app` 通过。未改生产 Owner、权限与错误语义；真实硬件/生产未验证。
+
 ## 2026-12-30 · ZIP 关闭上传弹窗保留待传文件与任务回显
 
 - 实现提交 `a9f850a9c`（基线 `5883d9f55`）。`Materials.vue` 关闭上传弹窗只释放图片初始化宿主，ZIP 宿主保持原有生命周期，修复关闭重开丢失本地待传 ZIP 队列；图片迟到挂载清理与活动上传保留语义不变。
