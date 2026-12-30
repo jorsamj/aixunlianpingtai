@@ -17,7 +17,7 @@ function keyValue(value:any):any{
 }
 function stableKey(value:any){return JSON.stringify(keyValue(value));}
 function cloneFilters(value:any){return {...value,categories:[...(value?.categories||[])]};}
-const selected=ref(new Set(props.initial?.ids||[])),reference=ref(props.initial?.reference||''),count=ref(props.initial?.count||0),rows=ref<any[]>([]),page=ref(1),hasNext=ref(false),total=ref<number|null>(null),localBusy=ref(false),error=ref(''),summary=ref<any>(null),revision=ref<any>({}),members=ref<string[]>([]);
+const selected=ref(new Set(props.initial?.ids||[])),reference=ref(props.initial?.reference||''),count=ref(props.initial?.count||0),rows=ref<any[]>([]),page=ref(1),loadedPage=ref(1),hasNext=ref(false),total=ref<number|null>(null),localBusy=ref(false),error=ref(''),summary=ref<any>(null),revision=ref<any>({}),members=ref<string[]>([]);
 const busy=computed(()=>localBusy.value||!!props.applying);
 const source=ref<SourceKind>(props.poolOnly?'project':'ordinary');
 const listReady=ref(false);
@@ -136,6 +136,9 @@ function filterScope(value:ReturnType<typeof defaultFilters>){
 }
 const filtersPending=computed(()=>stableKey(filterScope(filters.value))!==stableKey(filterScope(loadedFilters[source.value])));
 const rowsCurrent=computed(()=>listReady.value&&listState.value==='ready'&&loadedReady.value[source.value]&&!filtersPending.value);
+const displayPage=computed(()=>listState.value==='ready'?page.value:loadedPage.value);
+const canPageLoadedScope=computed(()=>loadedReady.value[source.value]&&
+  stableKey(filterScope(appliedFilters[source.value]))===stableKey(filterScope(loadedFilters[source.value])));
 const effectiveAnnotationLabel=computed(()=>loadedReady.value[source.value]
   ?(annotationLabels[loadedFilters[source.value].annotationState]||'全部标注状态')
   :'尚未成功加载');
@@ -387,12 +390,13 @@ async function load(){
   const targetSource=source.value;
   const targetOwner=ownerKey;
   const targetFilters=cloneFilters(appliedFilters[targetSource]);
+  const targetPage=page.value;
   const epoch=++listEpoch;
   listReady.value=false;
   listState.value='loading';
   await run(async()=>{
     const trainSelection=props.role==='train'&&!props.explicitOnly&&!props.selectionPurpose;
-    const result=await listTrainingMaterials(props.projectId,{...identity(),...filterScope(targetFilters),...(trainSelection?{browse_only:false}:{}),role_view:!!poolScope.value&&hasTargetLabels.value,defer_role_counts:true,page:page.value,page_size:40,count_mode:'deferred'},controller.signal);
+    const result=await listTrainingMaterials(props.projectId,{...identity(),...filterScope(targetFilters),...(trainSelection?{browse_only:false}:{}),role_view:!!poolScope.value&&hasTargetLabels.value,defer_role_counts:true,page:targetPage,page_size:40,count_mode:'deferred'},controller.signal);
     if(controller.signal.aborted||epoch!==listEpoch||targetSource!==source.value||targetOwner!==ownerKey)return;
     const pageRevision=await trainingMaterialRevision(props.projectId,props.identity.algorithm_asset_id,controller.signal);
     if(controller.signal.aborted||epoch!==listEpoch||targetSource!==source.value||targetOwner!==ownerKey)return;
@@ -421,11 +425,16 @@ async function load(){
     loadedFilters[targetSource]=cloneFilters(targetFilters);
     loadedReady.value={...loadedReady.value,[targetSource]:true};
     rowsLoadedSource.value=targetSource;
+    const resultPage=Number((result as any).page);
+    loadedPage.value=Number.isSafeInteger(resultPage)&&resultPage>0?resultPage:targetPage;
     listReady.value=true;
     listState.value='ready';
   });
   if(epoch===listEpoch&&!controller.signal.aborted&&targetSource===source.value&&targetOwner===ownerKey&&!listReady.value){
     listState.value='failed';
+    if(targetPage!==loadedPage.value&&stableKey(filterScope(targetFilters))===stableKey(filterScope(loadedFilters[targetSource]))){
+      page.value=loadedPage.value;
+    }
   }
 }
 function changeExclusions(ids:string[]){
@@ -799,7 +808,7 @@ void load();
  </article>
  <el-empty v-if="!rows.length&&!busy" :description="error?'素材加载失败，请重试':'当前筛选条件下没有素材'"/>
 </div>
-<el-table v-else :data="rows" v-loading="busy" size="small" max-height="480" :empty-text="busy ? '正在加载素材' : error ? '素材加载失败，请重试' : '当前筛选条件下没有素材'"><el-table-column label="选择" width="70"><template #default="{row}"><el-checkbox :aria-label="`选择 ${row.filename||row.id}`" :model-value="isSelected(row.id)" :disabled="busy||!rowsCurrent||(reference?(!edit||!membershipReady||!members.includes(row.id)):row.selectable===false)" @change="toggle(row.id)"/></template></el-table-column><el-table-column label="预览" width="110"><template #default="{row}"><img v-if="row.thumbnail_url" :src="row.thumbnail_url" loading="lazy" :alt="row.filename||row.name" style="width:80px;height:60px;object-fit:contain"/></template></el-table-column><el-table-column label="素材" prop="filename" min-width="160" show-overflow-tooltip/><el-table-column label="正式标注"><template #default="{row}">{{annotationLabels[row.annotation_state]||row.annotation_state||'待核验'}}</template></el-table-column><el-table-column label="标注框" prop="box_count"/><el-table-column label="正式角色"><template #default="{row}">{{roleLabels[row.sample_role]||row.sample_role||'待核验'}}</template></el-table-column><el-table-column label="训练历史" min-width="140"><template #default="{row}"><template v-if="row.training_usage && row.training_usage.state!=='unknown' && row.training_usage.training_task_count != null">本算法已使用 {{row.training_usage.training_task_count}} 次<span v-if="row.training_usage.possible_training_task_count != null && row.training_usage.possible_training_task_count > 0"> · 可能使用 {{row.training_usage.possible_training_task_count}} 次</span></template><span v-else>历史证据待核验</span><small v-if="row.testReason||row.training_usage?.excluded" class="history-block">{{row.testReason||'当前范围受训练历史限制'}}</small></template></el-table-column></el-table><footer><nav class="picker-pagination" aria-label="素材分页"><el-button :disabled="busy||page<=1" @click="page--;load()">上一页</el-button><span>第 {{page}} 页</span><el-button :disabled="busy||!hasNext" @click="page++;load()">下一页</el-button></nav><el-button :disabled="localBusy" @click="emit('cancel')">取消</el-button><el-button type="primary" :loading="applying" :disabled="busy||!staleSelectionReady||(!count&&!frozenEntries.length&&!poolOnly&&!positiveOnly&&!explicitOnly)" @click="confirm">{{confirmLabel}}</el-button></footer> <el-dialog v-model="selectedPanel"  :title="reference?'本页冻结成员':'已选素材'" width="min(680px,95vw)" append-to-body>
+<el-table v-else :data="rows" v-loading="busy" size="small" max-height="480" :empty-text="busy ? '正在加载素材' : error ? '素材加载失败，请重试' : '当前筛选条件下没有素材'"><el-table-column label="选择" width="70"><template #default="{row}"><el-checkbox :aria-label="`选择 ${row.filename||row.id}`" :model-value="isSelected(row.id)" :disabled="busy||!rowsCurrent||(reference?(!edit||!membershipReady||!members.includes(row.id)):row.selectable===false)" @change="toggle(row.id)"/></template></el-table-column><el-table-column label="预览" width="110"><template #default="{row}"><img v-if="row.thumbnail_url" :src="row.thumbnail_url" loading="lazy" :alt="row.filename||row.name" style="width:80px;height:60px;object-fit:contain"/></template></el-table-column><el-table-column label="素材" prop="filename" min-width="160" show-overflow-tooltip/><el-table-column label="正式标注"><template #default="{row}">{{annotationLabels[row.annotation_state]||row.annotation_state||'待核验'}}</template></el-table-column><el-table-column label="标注框" prop="box_count"/><el-table-column label="正式角色"><template #default="{row}">{{roleLabels[row.sample_role]||row.sample_role||'待核验'}}</template></el-table-column><el-table-column label="训练历史" min-width="140"><template #default="{row}"><template v-if="row.training_usage && row.training_usage.state!=='unknown' && row.training_usage.training_task_count != null">本算法已使用 {{row.training_usage.training_task_count}} 次<span v-if="row.training_usage.possible_training_task_count != null && row.training_usage.possible_training_task_count > 0"> · 可能使用 {{row.training_usage.possible_training_task_count}} 次</span></template><span v-else>历史证据待核验</span><small v-if="row.testReason||row.training_usage?.excluded" class="history-block">{{row.testReason||'当前范围受训练历史限制'}}</small></template></el-table-column></el-table><footer><nav class="picker-pagination" aria-label="素材分页"><el-button :disabled="busy||!canPageLoadedScope||displayPage<=1" @click="page=displayPage-1;load()">上一页</el-button><span>第 {{displayPage}} 页<template v-if="listState==='failed'">（上次成功页）</template></span><el-button :disabled="busy||!canPageLoadedScope||!hasNext" @click="page=displayPage+1;load()">下一页</el-button></nav><el-button :disabled="localBusy" @click="emit('cancel')">取消</el-button><el-button type="primary" :loading="applying" :disabled="busy||!staleSelectionReady||(!count&&!frozenEntries.length&&!poolOnly&&!positiveOnly&&!explicitOnly)" @click="confirm">{{confirmLabel}}</el-button></footer> <el-dialog v-model="selectedPanel"  :title="reference?'本页冻结成员':'已选素材'" width="min(680px,95vw)" append-to-body>
   <el-table v-if="reference" :data="rows.filter(row=>members.includes(row.id))" row-key="id" size="small" max-height="360" empty-text="当前页没有冻结成员">
    <el-table-column prop="filename" label="素材" min-width="220" show-overflow-tooltip/>
    <el-table-column label="状态" width="120"><template #default="{row}">{{edit?.excluded.includes(row.id)?'已排除':'在冻结范围'}}</template></el-table-column>

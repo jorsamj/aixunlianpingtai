@@ -268,13 +268,27 @@ async function runUpload(rows:File[],options:ImageUppyUploadOptions){
       }
       return aggregate;
     }catch(cause){
-      const details=(cause as {details?:{confirmedFiles?:number}}).details;
+      const failure=cause as Error&{status?:number;details?:{confirmedFiles?:number;cause?:{status?:number;httpStatus?:number}}};
+      const details=failure.details;
+      const status=Number(details?.cause?.status??details?.cause?.httpStatus??failure.status??0);
+      const confirmed=details?.confirmedFiles??summary.confirmed;
+      const reason=failure instanceof Error?failure.message:'网络或服务器响应丢失';
       saveSession({status:'INTERRUPTED',batchIds:batchIds.value,failed:summary.failed},
         {silent:true,protectCurrent:true});
-      error.value=`上传中断：${cause instanceof Error?cause.message:'网络或服务器响应丢失'}。`
-        +`服务器已确认处理 ${details?.confirmedFiles??summary.confirmed}/${rows.length}。`
-        +'为避免重复入库，系统不会自动重传未确认批次；请核验原 request_id。';
-      stage.value='上传中断，等待按原请求核验';
+      if(status>=400&&status<500&&![408,409].includes(status)){
+        error.value=`上传失败：${reason}。服务器已明确拒绝当前批次（HTTP ${status}）；此前已确认处理 ${confirmed}/${rows.length}。`
+          +'为避免重复入库，系统不会自动重传未确认批次；请核验原 request_id。';
+        stage.value='上传失败，等待按原请求核验';
+      }else if(confirmed>0&&confirmed<rows.length){
+        error.value=`上传部分完成：${reason}。服务器已确认处理 ${confirmed}/${rows.length}，后续文件结果尚未确认。`
+          +'为避免重复入库，系统不会自动重传未确认批次；请核验原 request_id。';
+        stage.value='上传部分完成，等待按原请求核验';
+      }else{
+        error.value=`上传中断：${reason}。`
+          +`服务器已确认处理 ${confirmed}/${rows.length}。`
+          +'为避免重复入库，系统不会自动重传未确认批次；请核验原 request_id。';
+        stage.value='上传中断，等待按原请求核验';
+      }
       throw cause;
     }finally{
       if(ticket===generation)uploading.value=false;

@@ -149,12 +149,39 @@ function dropVideo(event:DragEvent){
   const selected=event.dataTransfer?.files?.[0];
   if(selected)setVideo(selected);
 }
+const configuredMaxFrames=computed(()=>Math.max(0,Math.floor(Number(form.maxFrames)||0)));
+const previewFrameLimit=computed(()=>form.ingestionMode==='preview'?5000:0);
+const effectiveFrameLimit=computed(()=>{
+  const limits=[configuredMaxFrames.value,previewFrameLimit.value].filter(value=>value>0);
+  return limits.length?Math.min(...limits):0;
+});
+function limitReason(limit:number){
+  if(previewFrameLimit.value&&limit===previewFrameLimit.value)return '暂存预览单次上限 5000 张';
+  if(configuredMaxFrames.value&&limit===configuredMaxFrames.value)return '已设置的最大切帧数量';
+  return '';
+}
 const estimateText=computed(()=>{
   if(!file.value)return '选择视频后查看文件信息和帧数估算';
-  if(form.mode==='fixed_count')return `设置目标数量 ${Math.max(0,Math.floor(Number(form.fixedCount)||0))} 张；实际有效帧数以任务结果为准`;
-  if(!duration.value)return '视频时长尚未读取，无法可靠估算帧数';
-  return `按视频时长粗略估算约 ${estimate.value} 张；实际有效帧数以任务结果为准`;
+  const limit=effectiveFrameLimit.value;
+  const limitNote=limit>0?`；服务端有效上限 ${limit} 张（${limitReason(limit)}）`:'；未设置额外最大切帧数量';
+  if(form.mode==='fixed_count'){
+    const target=Math.max(0,Math.floor(Number(form.fixedCount)||0));
+    const exceeds=form.ingestionMode==='preview'&&target>5000;
+    return `设置目标数量 ${target} 张${limitNote}；${exceeds?'当前目标超过暂存预览上限，无法提交':'预计最多 '+(limit>0?Math.min(target,limit):target)+' 张'}；实际有效帧数以任务结果为准`;
+  }
+  if(!duration.value)return `视频时长尚未读取，无法可靠估算帧数${limitNote}`;
+  return `按视频时长粗略估算约 ${estimate.value} 张${limitNote}；实际有效帧数以任务结果为准`;
 });
+function taskLimitText(task:VideoTask){
+  const configured=Math.max(0,Math.floor(Number(task.max_frames)||0));
+  if(task.ingestion_mode==='preview'){
+    const effective=Math.min(configured||5000,5000);
+    return configured&&configured<5000
+      ?`暂存预览本次最多 ${effective} 张（已设置上限 ${configured} 张，预览上限 5000 张）`
+      :`暂存预览本次最多 ${effective} 张（预览上限 5000 张）`;
+  }
+  return configured?`设置最大切帧数量 ${configured} 张`:'未设置最大切帧数量，以源视频有效帧为限';
+}
 function recordUploadProgress(value:VideoUploadProgress){
   const now=performance.now(),loaded=Math.max(0,value.loadedBytes),total=value.totalBytes||file.value?.size||0;
   const elapsed=transferSampleAt?Math.max(1,now-transferSampleAt):1000;
@@ -171,7 +198,7 @@ const estimate = computed(() => {
   const count = form.mode === 'fixed_count' ? form.fixedCount
     : form.mode === 'fps' ? duration.value * form.extractFps
     : duration.value / Math.max(0.05, form.intervalSeconds);
-  const cap = form.ingestionMode==='preview' ? Math.min(form.maxFrames||5000,5000) : form.maxFrames;
+  const cap = effectiveFrameLimit.value;
   return Math.ceil(cap > 0 ? Math.min(cap, count) : count);
 });
 
@@ -416,7 +443,7 @@ async function stop(task: VideoTask) {
     </el-alert>
     <el-table :data="rows" row-key="id" :empty-text="loading ? '正在读取切帧任务…' : '暂无切帧任务'">
       <el-table-column label="视频" min-width="160"><template #default="{row}">{{ row.video_name || '—' }}<small>{{ row.id }}</small></template></el-table-column>
-      <el-table-column label="切帧方式" min-width="130"><template #default="{row}">{{ row.samplingText }}<small>最多 {{ row.max_frames || '不限' }} 张</small></template></el-table-column>
+      <el-table-column label="切帧方式" min-width="130"><template #default="{row}">{{ row.samplingText }}<small>{{ taskLimitText(row) }}</small></template></el-table-column>
       <el-table-column label="素材归属" min-width="92"><template #default="{row}">{{ splitLabel(row.split) }}</template></el-table-column>
       <el-table-column label="状态" min-width="143"><template #default="{row}"><el-tag :type="statusTone(row.status)" effect="plain" size="small">{{ statusLabel(row) }}</el-tag><small>{{ row.runtimeText }}</small></template></el-table-column>
       <el-table-column label="进度" min-width="135"><template #default="{row}">

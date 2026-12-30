@@ -1777,7 +1777,7 @@ async function installTrainingPickerScopeFixture(page:any,options:any={}){
  const extraRowsByQuery:Record<string,string[]>=options.extraRowsByQuery||{};
  const state:any={freezeBodies:[],deriveBodies:[],summaryBodies:[],membershipBodies:[],startBodies:[],unionBodies:[],
   freezeRefs:new Map<string,string>(),deriveRequests:new Map<string,any>(),
-  selectionMembers:new Map<string,string[]>(),failNextFreeze:false};
+  selectionMembers:new Map<string,string[]>(),failNextFreeze:false,failNextPage:false};
  await page.route('**/app/**',(route:any)=>{const name=new URL(route.request().url()).pathname.slice(5)||'index.html';return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'})});
  await page.route('**/api/**',async(route:any)=>{
   const request=route.request(),path=new URL(request.url()).pathname,data=request.postDataJSON?.();
@@ -1836,6 +1836,7 @@ async function installTrainingPickerScopeFixture(page:any,options:any={}){
   }
   if(path.endsWith('/page')||path.endsWith('/role-page')){
    if(data?.query&&String(data.query).includes('failed'))return route.fulfill({status:503,json:{detail:'隔离素材读取失败'}});
+   if(state.failNextPage){state.failNextPage=false;return route.fulfill({status:503,json:{detail:'隔离目标页读取失败'}});}
    const extra=data?.query?extraRowsByQuery[String(data.query)]:undefined;
    const pageNumber=Number(data?.page)||1;
    const ids=extra||rowsByPage[pageNumber]||[];
@@ -1905,6 +1906,29 @@ test('native training materials: filter edits keep old rows read-only and failed
  await expect(page.getByText(/最终确认 2 张 · 合并后 2 张/)).toBeVisible();
  await expect(page.getByRole('button',{name:/选择训练素材.*正样本组 2 张/})).toBeVisible();
  await expect(page.getByRole('complementary',{name:'训练摘要'})).toContainText(/已选训练素材\s*2 张/);
+});
+
+test('native training materials: failed target page keeps last successful page and retries without skipping',async({page})=>{
+ const state=await installTrainingPickerScopeFixture(page,{rowsByPage:{1:['p1'],2:['p2']},total:2});
+ await page.goto('/app/#/projects/p/training/create?algorithm=a');
+ await expect(page.getByRole('button',{name:'核验并创建训练',exact:true})).toBeVisible();
+ await page.getByRole('button',{name:/选择训练素材/}).click();
+ const picker=page.locator('.training-materials');
+ const next=picker.getByRole('button',{name:'下一页',exact:true});
+ await expect(picker.getByText('p1.jpg',{exact:true})).toBeVisible();
+ await expect(picker.locator('.picker-pagination')).toContainText('第 1 页');
+ state.failNextPage=true;
+ await next.click();
+ await expect(picker.getByRole('alert').first()).toContainText('隔离目标页读取失败');
+ await expect(picker.getByText('p1.jpg',{exact:true})).toBeVisible();
+ await expect(picker.locator('.picker-pagination')).toContainText('第 1 页（上次成功页）');
+ await expect(next).toBeEnabled();
+ await expect(picker.getByRole('button',{name:'上一页',exact:true})).toBeDisabled();
+ await next.click();
+ await expect(picker.getByText('p2.jpg',{exact:true})).toBeVisible();
+ await expect(picker.locator('.picker-pagination')).toContainText('第 2 页');
+ await expect(picker.getByRole('alert')).toHaveCount(0);
+ await expect(picker.getByText('p1.jpg',{exact:true})).toHaveCount(0);
 });
 
 test('native training materials: duplicate freeze preserves one excluded member and replacement only swaps after a verified receipt',async({page})=>{

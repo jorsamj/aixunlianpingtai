@@ -70,7 +70,7 @@ const jumpPage=ref(''),jumpError=ref('');
 const bulkReserve=ref(0);
 let bulkObserver:ResizeObserver|undefined;
 const bottomDock=ref<HTMLElement|null>(null);
-const page=ref<MaterialPage|null>(null),loadedContext=ref(''),detail=ref<MaterialDetail|null>(null),drawer=ref(false),showBoxes=ref(true),history=ref<MaterialHistory|null>(null),selectionNote=ref('');
+const page=ref<MaterialPage|null>(null),loadedContext=ref(''),loadedScope=ref(''),detail=ref<MaterialDetail|null>(null),drawer=ref(false),showBoxes=ref(true),history=ref<MaterialHistory|null>(null),selectionNote=ref('');
 const annotationCounts=ref<AnnotationCounts|null>(null);
 let countsKey='';
 const filteredAll=ref(saved?.filteredAll===true),excluded=ref<string[]>(Array.isArray(saved?.excludedItems)?saved.excludedItems.filter((id:unknown)=>typeof id==='string'):[]);
@@ -229,7 +229,8 @@ function load(clamp=false,refreshCounts=false,verifyDeleteSurvivors=false){
   }
   remember();
   const key=contextKey();
-  if(loadedContext.value!==key)page.value=null;
+  const scope=JSON.stringify(applied);
+  if(loadedScope.value!==scope)page.value=null;
   const read=clamp?api.listAtOrBefore:api.list;
   const previousSelection=restoredExplicit??selected.value;
   const filter={...applied,labels:[...(applied.labels||[])]},requestedPage=number.value;
@@ -273,7 +274,7 @@ function load(clamp=false,refreshCounts=false,verifyDeleteSurvivors=false){
         explicitRevision.value=revision;
       }
     }
-    page.value=value;loadedContext.value=key;
+    page.value=value;loadedContext.value=key;loadedScope.value=scope;
     if(number.value!==value.page){number.value=value.page;loadedContext.value=contextKey()}
     if(pendingDetail.value){
       const wanted=pendingDetail.value==='first'?value.items[0]:value.items[value.items.length-1];
@@ -359,13 +360,19 @@ async function removeFilter(key:keyof MaterialFilters,value?:string){
   await nextTick();
   filterSearch.value?.focus();
 }
-function turn(delta:number){number.value+=delta;resetDetail();void load(true);}
-function goToPage(target:number){
+async function turn(delta:number){
+  number.value+=delta;resetDetail();
+  await load(true);
+  if(reads.errors.materials&&page.value){number.value=page.value.page;remember();}
+}
+async function goToPage(target:number){
   const total=page.value?.total_pages||0;
   if(!Number.isSafeInteger(target)||target<1||target>total){jumpError.value=`请输入 1 至 ${total} 之间的页码`;return}
   jumpError.value='';jumpPage.value='';
   if(target===number.value)return;
-  number.value=target;resetDetail();void load();
+  number.value=target;resetDetail();
+  await load();
+  if(reads.errors.materials&&page.value){number.value=page.value.page;remember();}
 }
 function skipJump(){const target=Number(jumpPage.value);goToPage(target)}
 function clearSelectionScope(){reads.cancel('selection');filteredAll.value=false;excluded.value=[];selectionRevision.value=undefined;}
@@ -455,14 +462,18 @@ function open(id:string){
   resetDetail();detailId.value=id;drawer.value=true;remember();
   void reads.run('detail',signal=>api.detail(id,signal),value=>{detail.value=value});
 }
-function browseDetail(offset:-1|1){
+async function browseDetail(offset:-1|1){
   const items=page.value?.items||[],position=detailPosition.value;
   if(position<0)return;
   const within=position+offset;
   if(within>=0&&within<items.length){open(items[within].id);return}
   const target=number.value+offset;
   if(target<1||target>(page.value?.total_pages||1))return;
-  resetDetail();pendingDetail.value=offset>0?'first':'last';number.value=target;void load();
+  pendingDetail.value=offset>0?'first':'last';number.value=target;
+  await load();
+  if(reads.errors.materials&&page.value){
+    pendingDetail.value=null;number.value=page.value.page;remember();
+  }
 }
 function detailOwnsTopLayer(){
   const ownLayer=document.querySelector<HTMLElement>('.detail-overview')?.closest<HTMLElement>('.el-overlay');
