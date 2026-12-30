@@ -702,3 +702,12 @@ VERSION 42.24.592；未启用正式 PG Picker，未操作生产或 4070/A800。
 - 上传/训练向导：不可用存储目标明确阻断并保留重新选择；MaterialUpload 生命周期 `alive` 保护；备用入口失败名限制；任务中心有界回执读取与尾批续查、查看已上传/已入库移除 200/100 截断；训练比例字段级校验统一阻断步骤前进/回车、独立 Test 选择记忆重验、忙碌关闭保护、秒级耗时；分页失败保留上一成功页与详情、上传异常区分明确拒绝/部分完成/未知、视频限额区分配置目标/预览上限/服务端有效上限、诊断成功提示与错误告警分离。定向：任务中心 1、图片 3、选材 4/6、训练 11/3/3、视频 7 passed。
 - 转换只读审查：X01 预检未传 `expected_identity` 导致 artifact 行 manifest/身份不绑定证据（隔离复现 FORMAL_ACTIVATION）；X02 附件许可忽略 SHA 不匹配且硬件展示仅取可变 metadata，下载/外发另需独立门禁核对；X11 显式 INT8 守卫早于最终精度选择，省略精度+仅 int8 RKNN 能力可进入 live 校准准备。仅只读与临时隔离复现，未改转换/发布/Worker/安全核心；X03–X18 待专项，X15/X16/X19 未授权。
 - 本地验证 `LOCALLY_VERIFIED`（Node v22.23.4）：`vue-tsc --noEmit` 0、`npm run build:app` 0（存量 chunk 警告，非最终 SHA 制品）。现场上传灰按钮 `FIELD_PENDING`；真实网络延迟确认文案未单独取证；真实硬件/生产/真实转换发布 `HARDWARE_PENDING`/未验证。证据 `artifacts/test-runs/deepseek-ui-night/241583462/`；推送后按最终准确 SHA 单次查询 CI。
+
+## 2026-12-30 · 数值验证引用、素材修订、X01/X02 与 X11
+
+- 实现提交 `52f9cbf76`、`b810c63c5`、`3fbda1856`、`063982de0`；唯一分支 `feature/external-algorithm-publishing`，VERSION `42.24.615` 未改；四份受保护文档哈希未改。
+- P0-02：数值验证辅助任务按 `execution_mode` 与权威 `project_id`/`conversion_job_id` 解析 `deployment`/`deploy` 父转换记录，核对项目/算法/版本/芯片/不可变请求证据并关联稳定芯片；历史 payload 缺字段补足、已有字段一致；缺失/冲突/越界/跨项目继续 fail-closed，不按 `nv_` 名/终态跳过。`test_conversion_catalog_crud.py` 55 passed。
+- R1 #01：`/materials/ids` 携带列表 `expected_revision`，前端拒绝缺失修订与响应修订不一致，保留全选/排除/删除预检确认合同；正式素材入口 409、客户端不匹配、刷新后修订 8 重选确认浏览器用例 2 项，文件全量 8 passed；`vue-tsc`/`build:app` 通过。
+- X11：最终精度/资源合同解析后再次阻断 `algorithm_version` INT8，覆盖省略 precision+仅 int8 RKNN 能力，409 前不生成校准/任务；`test_conversion_portable_contract.py` 54 passed。
+- X01/X02：预检构建并传递 `expected_identity`，关闭错版本/错 manifest/跨 A/B 证据/同大小 SHA 篡改及缺失身份；SHA/身份冲突去除附件许可，保留合法原始权重与未验证附件；硬件仅展示当前制品绑定且可复验的 job/manifest 证据；下载校验上传对象字节。定向测试 numeric+quality 53、model 6、external 3、API 5 passed。
+- 核对：Sophon 低概率 72 passed；V19 终态 15 passed；`test_local_material_reclamation` 本机 16 passed/1 skipped，8a3e36d93 CI `UNKNOWN_INPROCESS_CONSUMER` 与本轮改动无关，保留 fail-closed。部署构建只读假进程取证与待确认方案见 `artifacts/test-runs/deepseek-ui-night/063982de0/upgrade_build_review.md`；P0-03/04/05/统一权限方案另列 `pending_design_proposals.md`，均未实施。真实硬件/生产/真实转换发布仍 `HARDWARE_PENDING`/未验证。

@@ -1,5 +1,16 @@
 # AI 开发接续入口
 
+## 2026-12-30 · 数值验证引用、素材全选修订、X01/X02 与 X11 收口
+- **实现提交** `52f9cbf76`（数值验证辅助任务历史引用）、`b810c63c5`（素材全选绑定列表修订）、`3fbda1856`（最终精度后 INT8 门禁）、`063982de0`（X01/X02 制品身份/附件/硬件/下载）。基线 `8a3e36d93`；唯一分支 `feature/external-algorithm-publishing`，VERSION `42.24.615` 未改；四份受保护文档哈希未变。
+- **P0-02**：`conversion_catalog_references.py` 按 `execution_mode` 识别 `numeric_verification`，由权威项目+`conversion_job_id` 解析 `deployment`/`deploy` 父转换记录，核对项目、算法、版本、芯片及不可变请求证据/路径/摘要，历史子 payload 缺字段时由父记录补足，冲突/越界 fail-closed；不按 `nv_` 名称/终态跳过，不改旧 payload/摘要/结果。`test_conversion_catalog_crud.py` 55 passed。
+- **R1 #01**：`materials.ts` 的 `/materials/ids` 传 `expected_revision` 并核对响应修订；`MaterialLibrary.vue` 列表缺修订或修订不一致阻止全选并提示刷新重选，保留页面/筛选/选择/排除核对与迟到防护。正式素材入口浏览器测试覆盖服务端 409、客户端不匹配及刷新后修订 8 重选确认；`native-material-selection.spec.ts` 8 passed，`vue-tsc` 0、`build:app` 0（存量 chunk 警告）。
+- **X11**：`conversion_management_service.py` 在资源合同与版本默认精度解析后、校准/任务前按最终 precision 重新阻断算法版本 INT8，保留显式 409 与原合法 Agent/F16 路径；新测试证明省略精度+仅 int8 RKNN 能力不生成校准/任务。`test_conversion_portable_contract.py` 54 passed。
+- **X01/X02**：`model_artifacts.py` 从当前 artifact+权威 job/manifest/outputs 构建 `expected_identity` 传入 `assert_delivery_quality_eligibility`；缺失/冲突/跨 A/B 证据/错版本/错 manifest/同大小篡改均关闭正式启用，SHA/身份冲突去除附件许可；合法未验证附件与原始权重保留；硬件仅采信当前制品 SHA/大小/芯片匹配的 job/manifest 可复验证据，忽略陈旧 metadata；`external_algorithm_publish.py` 下载前校验上传对象大小/SHA。普通下载/打包沿用 BusinessFileService 摘要校验，外发沿用 `_assert_upload_source_identity`。定向测试：numeric 53、model 6、external 3、API 5 passed。
+- **已有项核对**：Sophon 低概率 `71738104d` 保持只读核对，重跑 72 passed/2 skipped；ZIP v19 `2e886ebf4` 重跑 15 passed，现场灰按钮仍 `FIELD_PENDING`。8a3e36d93 CI 旧快照的 `test_local_material_reclamation` 失败为同进程非主线程 `UNKNOWN_INPROCESS_CONSUMER`，本机定向 16 passed/1 skipped，与本轮改动无关，保留 fail-closed 未改该模块。
+- **部署构建只读方案**：`tools/production_upgrade.py:3182` 使用 `subprocess.run(capture_output=True, timeout=1800)` 且位于停服/切换后；假进程探针确认超时丢失已发生 stdout。优先方案为停机前准备并验证同 SHA 离线制品（现有 `package_vue_offline.py`/`resolve_frontend_build_identity`），其次才是流式分阶段有界构建；改变停机/authority/安装/回滚顺序需另行确认，未改部署脚本。详见 `artifacts/test-runs/deepseek-ui-night/063982de0/upgrade_build_review.md`。
+- **待独立确认方案（未实施）**：P0-03 寒武纪独立 Docker 受控执行身份、P0-04 字典/资源显式退役、P0-05 验证失败后手动发送/X19、统一最高权限边界，详见同目录 `pending_design_proposals.md`。
+- **边界与证据**：未操作生产/A800/板端/真实 SDK/真实转换发布/数据库迁移/删除。`LOCALLY_VERIFIED`；最终推送后按准确 SHA 单次查询 CI，结果记证据目录 `delivery.md`；真实硬件保持 `HARDWARE_PENDING`/未验证。
+
 ## 2026-12-30 · 前端 CI/P0/上传训练向导收口与转换只读审查
 - **实现提交** `c4e278575`（CI 三条失败）、`9073d6efb`（素材筛选删除修订绑定/显式选材隔离）、`efdff290d`（上传会话范围/来源选择/训练向导校验）、`241583462`（分页失败状态/上传异常分类/视频限额）；分支 `feature/external-algorithm-publishing`，VERSION `42.24.615` 与四份受保护文档哈希未改。批次改动涉及 `overview-tabs`/素材 CI 契约、`platform_core/material_batches.py` 修订过期拒绝、`TrainingMaterials.vue`、`MaterialUpload.vue`、`UploadTasks.vue`、`TrainingCreate.vue`、`TrainingCreateDialog.vue`、`TrainingTasks.vue`、`VideoTasks.vue`、`MaterialLibrary.vue` 及对应定向测试。
 - **验证（LOCALLY_VERIFIED，Node v22.23.4）**：`vue-tsc --noEmit` 0；`npm run build:app` 0（仅存量 chunk 警告；构建身份不是最终 SHA 制品）。批次 1：任务进度/总览/素材 CI 定向 7 passed。批次 2：后端删除/鲁棒性 isolation 2、单元 20、API 6 passed；`native-material-selection` 3、`native-training` 定向 8 passed。批次 3：任务中心回执 1、图片上传 3、素材选材 4、训练定向 11、训练任务 3 passed。批次 4：视频切帧 7、训练选材/向导 3、素材选材 6 passed。完整回归交最终 SHA CI。
