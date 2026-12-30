@@ -269,6 +269,7 @@ test('native conversion history reuses the pilot read-only view against the v42 
 
 test('algorithm library keeps conversion creation and opens the matching version history',async({page},info)=>{
  await assets(page);
+ let logReads=0;
  const algorithm={id:'a',name:'算法 A',algorithm_type:'yolo_ultralytics',source_type:'local',trainable:true,version_count:1,current_version_id:'v',current_version:{id:'v',version_name:'版本 V1'},editable:true};
  const version={id:'v',algorithm_id:'a',version_name:'版本 V1',training_status:'SUCCEEDED',framework:'ultralytics',has_model:true};
  await page.route('**/api/**',route=>{
@@ -280,7 +281,7 @@ test('algorithm library keeps conversion creation and opens the matching version
   if(path==='/api/v42/projects/p/algorithms/a/versions/v/deployments')return route.fulfill({json:historyPage});
   const job='/api/v39/projects/p/deploy/jobs/job-1';
   if(path===job)return route.fulfill({json:{...deployment,project_id:'p',source_trace:deployment.source_identity}});
-  if(path===job+'/log')return route.fulfill({contentType:'text/plain',body:'转换完成'});
+  if(path===job+'/log'){logReads++;return route.fulfill({contentType:'text/plain',body:'转换完成'})}
   return route.fulfill({status:404,json:{detail:'unexpected '+path}});
  });
  await page.goto('/app/#/projects/p/algorithms');
@@ -296,14 +297,27 @@ test('algorithm library keeps conversion creation and opens the matching version
   await expect(historyDialog.getByRole('button',{name:'新建转换',exact:true})).toBeVisible();
   const nativeJobRow=historyDialog.getByRole('row').filter({has:page.getByRole('button',{name:'查看转换job-1详情',exact:true})});
   await expect(nativeJobRow).toBeVisible();
+  await expect(historyDialog.locator('.conversion-training-overview')).not.toHaveAttribute('open','');
   await page.setViewportSize({width:1440,height:900});
   await page.screenshot({path:info.outputPath('algorithm-library-conversion-history-1440x900.png'),animations:'disabled'});
   await historyDialog.getByRole('button',{name:'查看转换job-1详情',exact:true}).click();
-  const conversionDetail=page.getByRole('dialog',{name:'转换任务详情',exact:true});
-  await expect(conversionDetail.getByRole('tab',{name:'转换结果',exact:true})).toBeVisible();
+  await expect(page).toHaveURL(/conversion_job=job-1/);
+  await expect(page.getByRole('dialog',{name:'转换任务详情',exact:true})).toHaveCount(0);
+  const inlineProgress=historyDialog.getByRole('region',{name:'转换任务进度'});
+  await expect(inlineProgress).toBeVisible();
+  await expect(inlineProgress.getByText('100%',{exact:true})).toHaveCount(1);
+  await expect(historyDialog.getByRole('tab',{name:'转换结果',exact:true})).toBeVisible();
+  expect(logReads).toBe(0);
   await page.screenshot({path:info.outputPath('algorithm-library-conversion-detail-1440x900.png'),animations:'disabled'});
-  await conversionDetail.getByRole('tab',{name:'执行日志',exact:true}).click();
-  await expect(conversionDetail.getByRole('heading',{name:'源模型身份',exact:true})).toBeVisible();
+  await historyDialog.getByRole('tab',{name:'执行日志',exact:true}).click();
+  await expect(historyDialog.getByRole('heading',{name:'源模型身份',exact:true})).toBeVisible();
+  await expect.poll(()=>logReads).toBe(1);
+  await historyDialog.locator('details.technical-disclosure').filter({hasText:'查看转换日志'}).locator('summary').click();
+  await expect(historyDialog.locator('pre.log')).toContainText('转换完成');
+  await historyDialog.getByRole('button',{name:'查看转换job-1详情',exact:true}).click();
+  await expect(page).not.toHaveURL(/conversion_job=job-1/);
+  await expect(historyDialog.getByRole('button',{name:'查看转换job-1详情',exact:true})).toBeFocused();
+  await expect(nativeJobRow).toBeVisible();
  });
 
 
@@ -340,6 +354,8 @@ test('imported external conversion pages reset to page one when the filter is su
  await page.goto('/app/#/projects/p/algorithms/a/versions/v/conversions?algorithm_name='+encodeURIComponent('算法 A')+'&version_name='+encodeURIComponent('版本 V1'));
  const section=page.locator('.conversion-imports');
  await expect(section).toBeVisible();
+ await expect(section).not.toHaveAttribute('open','');
+ await section.locator('summary').click();
  await expect(section.getByRole('row').filter({hasText:'m1.onnx'})).toContainText('9001 / w1');
  await expect(section.getByRole('row').filter({hasText:'m1.onnx'})).toContainText('2026-11-30T02:00:00Z');
  await expect(page.getByText(/unavailable\.rknn.*下载失败/)).toContainText('下载服务未返回文件');
@@ -373,7 +389,11 @@ test('conversion history shows recorded version facts and hides an empty importe
   return route.fulfill({status:404,json:{detail:'unexpected '+path}});
  });
  await page.goto('/app/#/projects/p/algorithms/a/versions/v/conversions?algorithm_name='+encodeURIComponent('算法 A')+'&version_name='+encodeURIComponent('版本 V1'));
+ const trainingOverview=page.locator('.conversion-training-overview');
+ await expect(trainingOverview).not.toHaveAttribute('open','');
+ await trainingOverview.locator('summary').click();
  const overview=page.getByRole('region',{name:'版本训练概况'});
+ await expect(overview).toBeVisible();
  await expect(overview).toContainText('算法 A');
  await expect(overview).toContainText('版本 V1');
  await expect(overview).toContainText('累计训练次数未记录');
@@ -383,9 +403,10 @@ test('conversion history shows recorded version facts and hides an empty importe
  await expect(overview).toContainText('输入尺寸768');
  await expect(page.locator('.conversion-imports')).toHaveCount(0);
  const table=page.getByRole('region',{name:'版本转换记录列表'});
- await expect(table.getByRole('columnheader',{name:'厂商 / 目标芯片',exact:true})).toBeVisible();
+ await expect(table.getByRole('columnheader',{name:'目标 / 精度',exact:true})).toBeVisible();
  await expect(table.getByRole('columnheader',{name:'执行状态',exact:true})).toBeVisible();
- await expect(table.getByText('4 分 0 秒',{exact:true})).toBeVisible();
+ await expect(table.getByRole('columnheader',{name:'进度',exact:true})).toBeVisible();
+ await expect(table).toContainText('4 分 0 秒');
  const totals=page.getByRole('region',{name:'整个算法累计训练'});
  await expect(totals).toHaveAttribute('aria-busy','true');
  releaseTotals();
@@ -752,7 +773,7 @@ test('conversion history row actions stay reachable and row menu opens at real C
   const visibleMenu=page.locator('[role="menu"]:visible');
   await expect(visibleMenu).toHaveCount(1);
   const menuItems=visibleMenu.getByRole('menuitem');
-  await expect(menuItems.getByText('查看详情',{exact:true})).toBeVisible();
+  await expect(menuItems.getByText('任务日志',{exact:true})).toBeVisible();
   const menuBox=await visibleMenu.boundingBox();
   const triggerBox=await menuButton.boundingBox();
   expect(triggerBox).not.toBeNull();
@@ -781,10 +802,350 @@ test('conversion history row actions stay reachable and row menu opens at real C
   });
   await screenshotSession.detach();
   writeFileSync(info.outputPath('conversion-history-row-menu-150pct-1280x720.png'),Buffer.from(screenshot.data,'base64'));
-  const detailItem=menuItems.getByText('查看详情',{exact:true});
+  const detailItem=menuItems.getByText('任务日志',{exact:true});
   const detailBox=await detailItem.boundingBox();
   expect(detailBox).not.toBeNull();
   await page.mouse.click(detailBox!.x+detailBox!.width/2,detailBox!.y+detailBox!.height/2);
-  await expect(page).toHaveURL(/\/app\/#\/projects\/p\/conversions\/job-success(?:\?|$)/);
+  await expect(page).toHaveURL(/\/app\/#\/projects\/p\/conversions\/job-success\?.*conversion_detail_tab=logs/);
  }finally{await context.close();}
+});
+
+const inlineAlgorithm={id:'a',name:'算法 A',algorithm_type:'yolo_ultralytics',source_type:'local',trainable:true,version_count:1,current_version_id:'v',current_version:{id:'v',version_name:'版本 V1'},editable:true};
+const inlineVersion={id:'v',algorithm_id:'a',version_name:'版本 V1',training_status:'SUCCEEDED',framework:'ultralytics',has_model:true,training_job_id:'t'};
+const inlineGlobalRoutes=async(page:Page,options:{onApi?:(route:any,url:URL,path:string)=>boolean|Promise<boolean|void>|void;history?:Record<string,unknown>}={})=>{
+ await page.route('**/api/**',async route=>{
+  const url=new URL(route.request().url()),path=url.pathname;
+  if(options.onApi&&await options.onApi(route,url,path))return;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+  if(path==='/api/v12/projects/p/algorithms')return route.fulfill({json:{ok:true,project_id:'p',items:[inlineAlgorithm],total:1,page:1,page_size:10,filter_options:{algorithm_type:['yolo_ultralytics'],industry:[]}}});
+  if(path==='/api/v12/projects/p/algorithms/a'){
+   if(url.searchParams.get('version_id'))return route.fulfill({json:{ok:true,project_id:'p',algorithm_id:'a',version:{...inlineVersion,training_lineage:{task_id:'t',snapshot_id:'snap-1'}},artifacts:{items:[],total:0,truncated:false}}});
+   return route.fulfill({json:{ok:true,project_id:'p',algorithm:inlineAlgorithm,items:[inlineVersion],total:1,page:1,page_size:20,versions_deferred:false}});
+  }
+  if(path==='/api/v42/projects/p/algorithms/a/training-totals')return route.fulfill({json:{project_id:'p',algorithm_id:'a',successful_training_count:2,total_epochs:80,training_material_count:200,unique_training_material_count:180,training_time_seconds:null}});
+  if(path==='/api/v42/projects/p/algorithms/a/versions/v/deployments')return route.fulfill({json:{...historyPage,items:[deployment],total:1,...(options.history||{})}});
+  return route.fulfill({status:404,json:{detail:'unexpected '+path}});
+ });
+};
+const inlineJob=(id:string,overrides:Record<string,unknown>={})=>({...deployment,id,project_id:'p',source_trace:{source_id:'source-1',sha256:'a'.repeat(64),algorithm_id:'a',version_id:'v'},...overrides});
+async function openAlgorithmConversionDialog(page:Page){
+ await page.goto('/app/#/projects/p/algorithms');
+ await page.getByRole('link',{name:'算法 A',exact:true}).click();
+ await page.getByRole('row',{name:/版本 V1/}).getByRole('button',{name:'转换',exact:true}).click();
+ const dialog=page.getByRole('dialog',{name:'转换记录',exact:true});
+ await expect(dialog).toBeVisible();
+ return dialog;
+}
+async function captureHistoryEvidence(page:Page,name:string){
+ const directory=process.env.CONVERSION_HISTORY_EVIDENCE_DIR;
+ if(!directory)return;
+ const initial=page.viewportSize();
+ for(const viewport of [{width:1440,height:900},{width:1366,height:768}]){
+  await page.setViewportSize(viewport);
+  await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>resolve(null))));
+  await page.screenshot({path:join(resolve(directory),`${name}-${viewport.width}x${viewport.height}.png`),animations:'disabled'});
+ }
+ if(initial)await page.setViewportSize(initial);
+}
+
+test('embedded conversion record expands tasks inline with lazy logs, failure summary, outputs and recoverable focus',async({page})=>{
+ await assets(page);
+ const jobs:Record<string,any>={
+  'job-run':inlineJob('job-run',{status:'running',stage:'converting',progress:35,task_status:'RUNNING',message:'正在转换',error:null,started_at:'2026-11-24T08:01:00',finished_at:null,outputs:[]}),
+  'job-fail':inlineJob('job-fail',{status:'failed',stage:'failed',progress:60,task_status:'FAILED',hardware_verified:false,error:'SOPHON_TRANSFORM_NUMERIC_FAILED: 坐标最大误差超过预算',message:null,started_at:'2026-11-24T08:01:00',finished_at:'2026-11-24T08:03:00',outputs:[]}),
+  'job-done':inlineJob('job-done',{status:'done',stage:'finished',progress:100,task_status:'SUCCEEDED',outputs:[
+    {name:'model.rknn',rel:'artifacts/model.rknn',exists:true,sha256:'b'.repeat(64),size_mb:1.5,size_bytes:1572864,validation_status:'passed'},
+    {name:'README.md',rel:'README.md',exists:true,sha256:'c'.repeat(64),size_mb:0.1,size_bytes:100,validation_status:'recorded'},
+  ]}),
+  'job-zero':inlineJob('job-zero',{status:'queued',stage:'queued',progress:0,task_status:'QUEUED',started_at:null,finished_at:null,outputs:[]}),
+  'job-wait':inlineJob('job-wait',{status:'queued',stage:'resource_waiting',progress:null,task_status:'QUEUED',resource_wait_reason:'等待 RKNN 资源',started_at:null,finished_at:null,outputs:[]}),
+ };
+ const summaryItems=()=>Object.values(jobs).map(row=>({...row,outputs:row.id==='job-done'?[
+   {file_name:'model.rknn',exists:true,sha256:'b'.repeat(64),size_mb:1.5,size_bytes:1572864,validation_status:'passed'},
+   {file_name:'README.md',exists:true,sha256:'c'.repeat(64),size_mb:0.1,size_bytes:100,validation_status:'recorded'},
+ ]:[]}));
+ const logReads:Record<string,number>={};let stopPosts=0;
+ await inlineGlobalRoutes(page,{onApi:(route,url,path)=>{
+  const prefix='/api/v39/projects/p/deploy/jobs/';
+  if(!path.startsWith(prefix))return false;
+  const rest=path.slice(prefix.length),id=rest.split('/')[0];
+  if(rest.endsWith('/stop')&&route.request().method()==='POST'){
+   stopPosts++;
+   jobs[id]={...jobs[id],status:'stopped',stage:'stopped',task_status:'CANCELLED',finished_at:'2026-11-24T08:05:00'};
+   return route.fulfill({json:{ok:true}}).then(()=>true);
+  }
+  if(rest.endsWith('/log')){logReads[id]=(logReads[id]||0)+1;return route.fulfill({contentType:'text/plain',body:`日志 ${id} 完成`}).then(()=>true)}
+  if(jobs[id])return route.fulfill({json:jobs[id]}).then(()=>true);
+  return false;
+ },history:{get filter_options(){return historyPage.filter_options},get items(){return summaryItems()},get total(){return summaryItems().length}}});
+ await page.setViewportSize({width:1440,height:900});
+ const dialog=await openAlgorithmConversionDialog(page);
+ await expect(page.getByRole('dialog',{name:'转换任务详情',exact:true})).toHaveCount(0);
+ await expect(dialog.getByRole('columnheader',{name:'目标 / 精度',exact:true})).toBeVisible();
+ await expect(dialog.getByRole('columnheader',{name:'执行状态',exact:true})).toBeVisible();
+ await expect(dialog.getByRole('columnheader',{name:'进度',exact:true})).toBeVisible();
+ await expect(dialog.getByRole('columnheader',{name:'执行耗时 / 资源',exact:true})).toBeVisible();
+ const row=(id:string)=>dialog.getByRole('row').filter({has:page.getByRole('button',{name:`查看转换${id}详情`,exact:true})});
+ await expect(row('job-run').getByText('35%',{exact:true})).toBeVisible();
+ await expect(row('job-run').getByRole('progressbar')).toHaveAttribute('aria-valuenow','35');
+ await expect(row('job-zero').getByText('0%',{exact:true})).toBeVisible();
+ await expect(row('job-wait')).toContainText('未提供');
+ await expect(row('job-wait').getByRole('progressbar')).toHaveCount(0);
+ await expect(row('job-fail')).toContainText('SOPHON_TRANSFORM_NUMERIC_FAILED');
+ await expect(dialog.locator('.conversion-training-overview')).not.toHaveAttribute('open','');
+ await expect(dialog.locator('.conversion-record-head')).not.toContainText('项目 p');
+ await captureHistoryEvidence(page,'conversion-list-first-screen');
+ await dialog.locator('.conversion-training-overview summary').click();
+ await expect(dialog.getByRole('region',{name:'版本训练概况'})).toContainText('项目 p');
+ await expect(dialog.getByRole('region',{name:'整个算法累计训练'})).toContainText('成功训练次数2 次');
+ await row('job-run').getByRole('button',{name:'查看转换job-run详情',exact:true}).click();
+ await expect(page).toHaveURL(/conversion_job=job-run/);
+ await expect(dialog.locator('.conversion-detail-panel.embedded')).toHaveCount(1);
+ let inline=dialog.locator('.conversion-detail-panel.embedded');
+ await expect(inline.getByRole('region',{name:'转换任务进度'})).toContainText('35%');
+ await expect(inline.getByRole('button',{name:'停止转换',exact:true})).toBeVisible();
+ expect(logReads['job-run']||0).toBe(0);
+ await captureHistoryEvidence(page,'conversion-running-expanded');
+ await inline.getByRole('button',{name:'停止转换',exact:true}).click();
+ const stopDialog=page.getByRole('dialog',{name:'停止转换',exact:true});
+ await expect(stopDialog).toBeVisible();
+ await page.keyboard.press('Escape');
+ await expect(stopDialog).toHaveCount(0);
+ await expect(inline).toBeVisible();
+ await expect(dialog).toBeVisible();
+ await inline.getByRole('button',{name:'停止转换',exact:true}).click();
+ await stopDialog.getByRole('button',{name:'确认停止转换',exact:true}).click();
+ await expect.poll(()=>stopPosts).toBe(1);
+ await expect(inline.getByText('转换任务已停止',{exact:true})).toBeVisible();
+ await expect(inline.getByRole('button',{name:'停止转换',exact:true})).toHaveCount(0);
+ await expect(row('job-run')).toContainText('已停止');
+ await row('job-fail').getByRole('button',{name:'查看转换job-fail详情',exact:true}).click();
+ await expect(page).toHaveURL(/conversion_job=job-fail/);
+ await expect(dialog.locator('.conversion-detail-panel.embedded')).toHaveCount(1);
+ inline=dialog.locator('.conversion-detail-panel.embedded');
+ await expect(inline.getByText(/转换错误：SOPHON_TRANSFORM_NUMERIC_FAILED/)).toBeVisible();
+ await expect(inline.getByText('没有提供产物证据，不能据此生成下载链接。',{exact:true})).toBeVisible();
+ expect(logReads['job-fail']||0).toBe(0);
+ await inline.getByRole('tab',{name:'执行日志',exact:true}).click();
+ await expect.poll(()=>logReads['job-fail']||0).toBe(1);
+ await inline.locator('details.technical-disclosure').filter({hasText:'查看转换日志'}).locator('summary').click();
+ await expect(inline.locator('pre.log')).toContainText('日志 job-fail 完成');
+ await captureHistoryEvidence(page,'conversion-failure-log');
+ await row('job-done').getByRole('button',{name:'查看转换job-done详情',exact:true}).click();
+ await expect(page).toHaveURL(/conversion_job=job-done/);
+ inline=dialog.locator('.conversion-detail-panel.embedded');
+ const download=inline.getByRole('link',{name:'归档下载',exact:true});
+ await expect(download).toHaveCount(1);
+ await expect(download).toHaveAttribute('href',/job-done\/artifact\?rel=artifacts%2Fmodel\.rknn/);
+ await expect(inline.getByRole('row').filter({hasText:'README.md'}).getByRole('link')).toHaveCount(0);
+ await captureHistoryEvidence(page,'conversion-terminal-result');
+ for(const viewport of [{width:1440,height:900},{width:1366,height:768}]){
+  await page.setViewportSize(viewport);
+  const box=await dialog.boundingBox();
+  expect(box).not.toBeNull();
+  expect(box!.x).toBeGreaterThanOrEqual(0);
+  expect(box!.y).toBeGreaterThanOrEqual(0);
+  expect(box!.x+box!.width).toBeLessThanOrEqual(viewport.width+1);
+  expect(box!.y+box!.height).toBeLessThanOrEqual(viewport.height+1);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
+  const body=dialog.locator('.el-dialog__body');
+  expect(await body.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
+  await body.evaluate(el=>{el.scrollTop=0});
+  await expect(dialog.locator('.el-dialog__headerbtn')).toBeVisible();
+  await expect(dialog.getByRole('button',{name:'新建转换',exact:true})).toBeInViewport();
+ }
+ await page.setViewportSize({width:1440,height:900});
+ await inline.getByRole('tab',{name:'转换结果',exact:true}).focus();
+ await page.keyboard.press('Escape');
+ await expect(page).not.toHaveURL(/conversion_job=job-done/);
+ await expect(dialog).toBeVisible();
+ await expect(row('job-done').getByRole('button',{name:'查看转换job-done详情',exact:true})).toBeFocused();
+ await page.keyboard.press('Escape');
+ await expect(dialog).not.toBeVisible();
+ await expect(page.getByRole('row',{name:/版本 V1/}).getByRole('button',{name:'转换',exact:true})).toBeFocused();
+});
+
+test('embedded conversion polling follows server state, stops after terminal and keeps last trusted snapshot on failure',async({page})=>{
+ test.setTimeout(45_000);
+ await assets(page);
+ let job:any=inlineJob('job-live',{status:'queued',stage:'resource_waiting',progress:null,task_status:'QUEUED',resource_wait_reason:'等待 RKNN 资源',started_at:null,finished_at:null,outputs:[]});
+ let jobReads=0,listReads=0,stopPosts=0,failJobReads=false;
+ const summary=()=>({...job,outputs:[]});
+ await inlineGlobalRoutes(page,{onApi:(route,url,path)=>{
+  if(path==='/api/v42/projects/p/algorithms/a/versions/v/deployments'){listReads++;return route.fulfill({json:{...historyPage,items:[summary()],total:1}}).then(()=>true)}
+  const prefix='/api/v39/projects/p/deploy/jobs/job-live';
+  if(path===prefix){
+   jobReads++;
+   if(failJobReads)return route.fulfill({status:503,json:{detail:'任务读取失败'}}).then(()=>true);
+   return route.fulfill({json:job}).then(()=>true);
+  }
+  if(path===prefix+'/stop'&&route.request().method()==='POST'){
+   stopPosts++;
+   job={...job,status:'stopped',stage:'stopped',progress:35,task_status:'CANCELLED',finished_at:'2026-11-24T08:05:00'};
+   return route.fulfill({json:{ok:true}}).then(()=>true);
+  }
+  if(path===prefix+'/log')return route.fulfill({contentType:'text/plain',body:'live log'}).then(()=>true);
+  if(path===prefix+'/numeric-validations')return route.fulfill({json:{ok:true,items:[]}}).then(()=>true);
+  return false;
+ }});
+ const dialog=await openAlgorithmConversionDialog(page);
+ const row=dialog.getByRole('row').filter({has:page.getByRole('button',{name:'查看转换job-live详情',exact:true})});
+ await expect(row).toContainText('等待资源');
+ await row.getByRole('button',{name:'查看转换job-live详情',exact:true}).click();
+ const panel=()=>dialog.locator('.conversion-detail-panel.embedded');
+ await expect(panel().getByRole('region',{name:'转换任务进度'})).toContainText('等待资源');
+ await expect(panel().locator('.progress-percent')).toHaveText('未提供');
+ await expect(panel().getByRole('progressbar')).toHaveCount(0);
+ job={...job,status:'running',stage:'converting',progress:35,task_status:'RUNNING',started_at:'2026-11-24T08:01:00'};
+ await expect.poll(()=>panel().locator('.progress-percent').innerText(),{timeout:7000}).toBe('35%');
+ await expect(panel().getByRole('progressbar')).toHaveAttribute('aria-valuenow','35');
+ failJobReads=true;
+ await panel().getByRole('button',{name:'刷新任务',exact:true}).click();
+ await expect(panel().getByText('任务读取失败',{exact:true})).toBeVisible();
+ await expect(panel().getByText('以下为上次成功读取的快照，不能作为最新状态。',{exact:true})).toBeVisible();
+ await expect(panel().locator('.progress-percent')).toHaveText('35%');
+ failJobReads=false;
+ await panel().getByRole('button',{name:'刷新任务',exact:true}).click();
+ await expect(panel().getByText('任务读取失败',{exact:true})).toHaveCount(0);
+ await expect(panel().locator('.progress-percent')).toHaveText('35%');
+ await panel().getByRole('button',{name:'停止转换',exact:true}).click();
+ await page.getByRole('dialog',{name:'停止转换',exact:true}).getByRole('button',{name:'确认停止转换',exact:true}).click();
+ await expect.poll(()=>stopPosts).toBe(1);
+ await expect(panel().getByText('转换任务已停止',{exact:true})).toBeVisible();
+ await expect(panel().getByRole('button',{name:'停止转换',exact:true})).toHaveCount(0);
+ await expect(row).toContainText('已停止');
+ await page.waitForTimeout(3500);
+ const readsAfterTerminal=jobReads,listReadsAfterTerminal=listReads;
+ await page.waitForTimeout(3500);
+ expect(jobReads).toBe(readsAfterTerminal);
+ expect(listReads).toBe(listReadsAfterTerminal);
+});
+
+test('embedded conversion drops a late response from the previous task and validates off-page deep links by project and version',async({page})=>{
+ test.setTimeout(45_000);
+ await assets(page);
+ const lateJob=inlineJob('job-a',{status:'failed',stage:'failed',progress:60,task_status:'FAILED',error:'旧任务失败原因不应覆盖',outputs:[]});
+ const liveJob=inlineJob('job-b',{status:'running',stage:'converting',progress:42,task_status:'RUNNING',outputs:[]});
+ const offJob=inlineJob('job-off',{status:'done',stage:'finished',progress:100,task_status:'SUCCEEDED',outputs:[{name:'model.rknn',rel:'artifacts/model.rknn',exists:true}]});
+ const foreignJob=inlineJob('job-foreign',{status:'failed',stage:'failed',progress:20,task_status:'FAILED',error:'foreign',source_trace:{source_id:'source-1',sha256:'a'.repeat(64),algorithm_id:'a',version_id:'v2'},outputs:[]});
+ let visibleItems:any[]=[liveJob,lateJob];
+ let releaseLate!:()=>void;
+ const lateGate=new Promise<void>(resolve=>{releaseLate=resolve});
+ const logReads:Record<string,number>={},detailReads:Record<string,number>={};
+ await inlineGlobalRoutes(page,{onApi:async(route,url,path)=>{
+  if(path==='/api/v42/projects/p/algorithms/a/versions/v/deployments')return route.fulfill({json:{...historyPage,items:visibleItems,total:visibleItems.length}}).then(()=>true);
+  const prefix='/api/v39/projects/p/deploy/jobs/';
+  if(!path.startsWith(prefix))return false;
+  const rest=path.slice(prefix.length),id=rest.split('/')[0];
+  if(rest.endsWith('/log')){logReads[id]=(logReads[id]||0)+1;return route.fulfill({contentType:'text/plain',body:`日志 ${id}`}).then(()=>true)}
+  if(id==='job-a'){detailReads[id]=(detailReads[id]||0)+1;await lateGate;if(route.request().isNavigationRequest?.())return false;try{await route.fulfill({json:lateJob})}catch{/* request aborted when the task was switched */}return true}
+  if(id==='job-b'){detailReads[id]=(detailReads[id]||0)+1;return route.fulfill({json:liveJob}).then(()=>true)}
+  if(id==='job-off'){detailReads[id]=(detailReads[id]||0)+1;return route.fulfill({json:offJob}).then(()=>true)}
+  if(id==='job-foreign'){detailReads[id]=(detailReads[id]||0)+1;return route.fulfill({json:foreignJob}).then(()=>true)}
+  return false;
+ }});
+ const dialog=await openAlgorithmConversionDialog(page);
+ const rowButton=(id:string)=>dialog.getByRole('button',{name:`查看转换${id}详情`,exact:true});
+ await rowButton('job-a').click();
+ await expect(dialog.locator('.conversion-detail-panel.embedded .el-skeleton')).toBeVisible();
+ await rowButton('job-b').click();
+ await expect(page).toHaveURL(/conversion_job=job-b/);
+ const panel=()=>dialog.locator('.conversion-detail-panel.embedded');
+ await expect(panel()).toContainText('任务 job-b');
+ await expect(panel().getByRole('progressbar')).toHaveAttribute('aria-valuenow','42');
+ releaseLate();
+ await page.waitForTimeout(250);
+ await expect(panel()).toHaveCount(1);
+ await expect(panel()).toContainText('任务 job-b');
+ await expect(panel()).toContainText('42%');
+ await expect(panel()).not.toContainText('旧任务失败原因不应覆盖');
+ expect(logReads['job-a']||0).toBe(0);
+ expect(detailReads['job-a']).toBe(1);
+ // Off-page linked task with matching project/version: inline panel is shown outside the table without selecting another row.
+ visibleItems=[liveJob,lateJob];
+ await page.goto('about:blank');
+ await page.goto('/app/#/projects/p/algorithms?algorithm=a&conversions=v&algorithm_name='+encodeURIComponent('算法 A')+'&version_name='+encodeURIComponent('版本 V1')+'&conversion_job=job-off&conversion_detail_tab=logs');
+ const offDialog=page.getByRole('dialog',{name:'转换记录',exact:true});
+ await expect(offDialog).toBeVisible();
+ const linked=offDialog.getByRole('region',{name:'链接转换任务'});
+ await expect(linked).toBeVisible();
+ await expect(linked).toContainText('链接任务 job-off 不在当前页');
+ await expect(linked.locator('.conversion-detail-panel.embedded')).toContainText('任务 job-off');
+ await expect(linked.getByRole('tab',{name:'执行日志',exact:true})).toHaveAttribute('aria-selected','true');
+ await expect.poll(()=>logReads['job-off']||0).toBe(1);
+ await expect(offDialog.getByRole('button',{name:'查看转换job-b详情',exact:true})).toHaveAttribute('aria-expanded','false');
+ await expect(offDialog.locator('tr.is-conversion-selected')).toHaveCount(0);
+ expect(detailReads['job-b']).toBe(1);
+ // Off-page linked task that does not belong to the current version is rejected explicitly.
+ await page.goto('about:blank');
+ await page.goto('/app/#/projects/p/algorithms?algorithm=a&conversions=v&algorithm_name='+encodeURIComponent('算法 A')+'&version_name='+encodeURIComponent('版本 V1')+'&conversion_job=job-foreign&conversion_detail_tab=logs');
+ const foreignDialog=page.getByRole('dialog',{name:'转换记录',exact:true});
+ await expect(foreignDialog).toBeVisible();
+ await expect(foreignDialog.getByRole('region',{name:'链接转换任务'})).toContainText('不属于当前项目下的算法版本');
+ await expect(foreignDialog.getByRole('region',{name:'链接转换任务'}).getByRole('region',{name:'转换任务进度'})).toHaveCount(0);
+ await expect(foreignDialog.locator('tr.is-conversion-selected')).toHaveCount(0);
+ // Legacy algorithm-library deep link with conversion_job only resolves the version from the task identity.
+ visibleItems=[offJob];
+ await page.goto('about:blank');
+ await page.goto('/app/#/projects/p/algorithms?algorithm=a&conversion_job=job-off&conversion_detail_tab=logs');
+ const legacyDialog=page.getByRole('dialog',{name:'转换记录',exact:true});
+ await expect(legacyDialog).toBeVisible();
+ await expect(legacyDialog.locator('.conversion-detail-panel.embedded')).toContainText('任务 job-off');
+ await expect(legacyDialog.getByRole('tab',{name:'执行日志',exact:true})).toHaveAttribute('aria-selected','true');
+});
+
+test('embedded conversion list keeps last trusted snapshot on read failure and restores filter state after new conversion',async({page})=>{
+ test.setTimeout(45_000);
+ await assets(page);
+ let deployments=0,lastQuery='',failList=false;
+ await inlineGlobalRoutes(page,{onApi:(route,url,path)=>{
+  if(path==='/api/v42/projects/p/algorithms/a/versions/v/deployments'){
+   deployments++;lastQuery=url.search;
+   if(failList)return route.fulfill({status:503,json:{detail:'读取转换列表失败'}}).then(()=>true);
+   return route.fulfill({json:{...historyPage,total:1,items:[deployment]}}).then(()=>true);
+  }
+  if(path==='/api/v39/deploy/catalog')return route.fulfill({json:{templates:[{id:'tpl',name:'RKNN',adapter:'rockchip',implemented:true,advanced_fields:[]}],vendors:[{id:'rv',name:'瑞芯微',template_id:'tpl',enabled:true}],chips:[{id:'rk',name:'RK3588',vendor_id:'rv',sdk_code:'rk3588',enabled:true}],chip_capabilities:{rk:{allowed_precisions:['fp16','int8']}}}}).then(()=>true);
+  if(path==='/api/v39/deploy/resources')return route.fulfill({json:{ok:true,items:[{id:'rknn',name:'RKNN 工具链',kind:'rockchip',status:'ready'}]}}).then(()=>true);
+  if(path==='/api/v39/projects/p/deploy/source-models')return route.fulfill({json:{ok:true,items:[{id:'version::a::v',kind:'algorithm_version',label:'版本 V1',algorithm_name:'算法 A',version_name:'版本 V1',framework:'Ultralytics',size_mb:12}],blocked:[]}}).then(()=>true);
+  if(path==='/api/v44/projects/p/jobs/t/report')return route.fulfill({json:{ok:true,project_id:'p',job_id:'t',algorithm_id:'a',version_id:'v',state:'AVAILABLE',val_metrics:{},test_metrics:{},best_metrics:{},final_metrics:{},metric_source:'missing',result:{status:'SUCCEEDED',final_epoch:1},best_checkpoint_epoch:1,history_offset:0,history_total:0,history:[],history_has_next:false}}).then(()=>true);
+  return false;
+ }});
+ await page.goto('/app/#/projects/p/algorithms?algorithm=a&report_version=v&algorithm_name='+encodeURIComponent('算法 A')+'&version_name='+encodeURIComponent('版本 V1'));
+ const reportDialog=page.getByRole('dialog',{name:'训练报告与评测',exact:true});
+ await expect(reportDialog).toBeVisible();
+ await reportDialog.getByRole('button',{name:'训练溯源',exact:true}).click();
+ const records=reportDialog.getByRole('button',{name:'转换记录',exact:true});
+ await expect(records).toBeVisible();
+ await records.click();
+ const dialog=page.getByRole('dialog',{name:'转换记录',exact:true});
+ await expect(dialog).toBeVisible();
+ await expect(page).not.toHaveURL(/report_version=v/);
+ const row=dialog.getByRole('row').filter({has:page.getByRole('button',{name:'查看转换job-1详情',exact:true})});
+ await expect(row).toBeVisible();
+ failList=true;
+ await dialog.getByRole('button',{name:'刷新',exact:true}).click();
+ await expect(dialog.getByText('读取转换列表失败',{exact:false})).toBeVisible();
+ await expect(dialog.getByText('以下为上次成功读取的快照，不能作为最新状态，请重试刷新。',{exact:true})).toBeVisible();
+ await expect(row).toBeVisible();
+ failList=false;
+ const readsBeforeRetry=deployments;
+ await dialog.getByRole('button',{name:'刷新',exact:true}).click();
+ await expect.poll(()=>deployments).toBeGreaterThan(readsBeforeRetry);
+ await expect(dialog.getByText('读取转换列表失败',{exact:false})).toHaveCount(0);
+ await expect(row).toBeVisible();
+ const statusFilter=dialog.getByRole('combobox',{name:'转换状态',exact:true});
+ await statusFilter.locator('xpath=ancestor::div[contains(@class,"el-select__wrapper")][1]').click();
+ await page.getByRole('option',{name:'已结束',exact:true}).click();
+ await expect.poll(()=>lastQuery).toContain('status=done');
+ await dialog.getByRole('button',{name:'新建转换',exact:true}).click();
+ const createDialog=page.getByRole('dialog',{name:'创建模型转换',exact:true});
+ await expect(createDialog).toBeVisible();
+ await expect(page).toHaveURL(/convert_version=v/);
+ await createDialog.getByRole('button',{name:'关闭',exact:true}).click();
+ await expect(createDialog).not.toBeVisible();
+ await expect(dialog).toBeVisible();
+ await expect(dialog.locator('.history-filters .el-select__wrapper').first()).toContainText('已结束');
+ await expect(row).toBeVisible();
+ expect(lastQuery).toContain('status=done');
 });

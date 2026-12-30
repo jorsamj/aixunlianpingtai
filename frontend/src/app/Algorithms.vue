@@ -19,13 +19,13 @@ import OverflowActionMenu from '../components/OverflowActionMenu.vue';
 import WorkspaceStatus, {type StatusTone} from '../components/WorkspaceStatus.vue';
 import ChanglianSyncDialog from './ChanglianSyncDialog.vue';
 import {request} from './http';
+import {loadConversionJob} from '../api/conversion-jobs';
 import {useWorkspace} from './main';
 import {useChanglianSync} from './changlian-sync';
 import {scheduleModalLockRelease} from './modal-lock';
 import {createAsyncView} from './async-view';
 const ConversionCreate=createAsyncView(()=>import('./ConversionCreate.vue'),'新建转换');
 const ConversionHistoryView=createAsyncView(()=>import('./ConversionHistory.vue'),'转换记录');
-const ConversionDetailView=createAsyncView(()=>import('./ConversionDetail.vue'),'转换详情');
 const ModelDeliveryView=createAsyncView(()=>import('./ModelDeliveryNative.vue'),'模型交付');
 const ExternalPublishView=createAsyncView(()=>import('./ExternalPublish.vue'),'外部发布');
 const VersionReportView=createAsyncView(()=>import('./NativeTrainingReport.vue'),'训练报告');
@@ -295,20 +295,35 @@ const conversionEntry=ref<{algorithm:string;version:string}>();
 const conversionOpen=computed(()=>Boolean(selected.value&&typeof route.query.convert_version==='string'&&route.query.convert_version));
 const conversionsVersion=computed(()=>typeof route.query.conversions==='string'?route.query.conversions:'');
 const conversionJob=computed(()=>typeof route.query.conversion_job==='string'?route.query.conversion_job:'');
+const legacyConversionVersion=ref('');
+watch([selected,conversionsVersion,conversionJob,()=>route.query.version],([algorithm,version,job,queryVersion],_previous,onCleanup)=>{
+ legacyConversionVersion.value='';
+ if(!algorithm||!job||version||(typeof queryVersion==='string'&&queryVersion))return;
+ const controller=new AbortController();
+ onCleanup(()=>controller.abort());
+ void loadConversionJob(projectId,job,controller.signal).then(value=>{
+  if(controller.signal.aborted)return;
+  const trace=value.source_trace||{};
+  const traceVersion=typeof trace.version_id==='string'?trace.version_id:'';
+  const traceAlgorithm=typeof trace.algorithm_id==='string'?trace.algorithm_id:'';
+  if(traceVersion&&(!traceAlgorithm||traceAlgorithm===algorithm))legacyConversionVersion.value=traceVersion;
+ }).catch(()=>{});
+},{immediate:true});
+const effectiveConversionsVersion=computed(()=>conversionsVersion.value||(conversionJob.value?(typeof route.query.version==='string'&&route.query.version?route.query.version:legacyConversionVersion.value):''));
+const inlineConversionOpen=computed(()=>activeLayer.value==='conversions'&&!!conversionJob.value);
 const deliveryVersion=computed(()=>typeof route.query.delivery_version==='string'?route.query.delivery_version:'');
 const externalPublishVersion=computed(()=>typeof route.query.external_publish_version==='string'?route.query.external_publish_version:'');
 const reportVersion=computed(()=>typeof route.query.report_version==='string'?route.query.report_version:'');
 const reportEvaluation=computed(()=>route.query.report_tab==='evaluation');
-const activeLayer=computed<'algorithm-report'|'conversion'|'conversions'|'report'|'delivery'|'external-publish'|'convert'|'version'|'algorithm'|'algorithm-editor'|'catalog-operations'|'retirement'|'lifecycle'|''>(()=>{
+const activeLayer=computed<'algorithm-report'|'conversions'|'report'|'delivery'|'external-publish'|'convert'|'version'|'algorithm'|'algorithm-editor'|'catalog-operations'|'retirement'|'lifecycle'|''>(()=>{
  if(lifecycleTarget.value)return 'lifecycle';
  if(reportTarget.value)return 'algorithm-report';
  if(catalogOperations.value)return 'catalog-operations';
  if(retirement.value)return 'retirement';
  if(editing.value)return 'algorithm-editor';
  if(!selected.value)return '';
- if(conversionJob.value)return 'conversion';
-  if(conversionsVersion.value)return 'conversions';
-  if(reportVersion.value)return 'report';
+ if(effectiveConversionsVersion.value)return 'conversions';
+ if(reportVersion.value)return 'report';
   if(externalPublishVersion.value)return 'external-publish';
   if(deliveryVersion.value)return 'delivery';
  if(conversionOpen.value)return 'convert';
@@ -316,7 +331,7 @@ const activeLayer=computed<'algorithm-report'|'conversion'|'conversions'|'report
  return 'algorithm';
 });
 const versionFrameworks=computed(()=>[...new Set((versions.value?.items||[]).map(row=>row.framework).filter((value):value is string=>!!value))]);
-const layerDepth:Record<string,number>={library:0,algorithm:1,version:2,conversions:3,conversion:4,report:4,delivery:4,'external-publish':4,convert:4,'algorithm-report':4,'algorithm-editor':6,'catalog-operations':4,retirement:4,lifecycle:5};
+const layerDepth:Record<string,number>={library:0,algorithm:1,version:2,conversions:3,report:4,delivery:4,'external-publish':4,convert:4,'algorithm-report':4,'algorithm-editor':6,'catalog-operations':4,retirement:4,lifecycle:5};
 const layerFocus=new Map<string,HTMLElement>();
 function rememberLayerFocus(preferred?:HTMLElement){
  const layer=activeLayer.value||'library',element=preferred??document.activeElement;
@@ -365,7 +380,6 @@ function wipeNestedQuery(query:LocationQueryRaw){
  return query;
 }
  function openConversions(versionId:string){rememberLayerFocus();nestedQuery({conversions:versionId,conversion_job:undefined,conversion_detail_tab:undefined,convert_version:undefined,external_publish_version:undefined})}
- function openConversionDetail(jobId:string){rememberLayerFocus();nestedQuery({conversion_job:jobId,conversion_detail_tab:undefined,external_publish_version:undefined})}
 function openDelivery(versionId:string){rememberLayerFocus();nestedQuery({delivery_version:versionId,external_publish_version:undefined})}
 type VersionReportMode={evaluation?:boolean;tab?:'evaluation'|'trace'|'iteration'};
 function openVersionReport(versionId:string,mode:boolean|VersionReportMode=false){
@@ -375,7 +389,6 @@ function openVersionReport(versionId:string,mode:boolean|VersionReportMode=false
  nestedQuery({report_version:versionId,report_tab:tab,view:options.tab==='iteration'?'iteration':undefined,issue:undefined,external_publish_version:undefined});
 }
  function closeConversions(){nestedQuery({conversions:undefined,conversion_job:undefined,conversion_detail_tab:undefined})}
- function closeConversionDetail(){nestedQuery({conversion_job:undefined,conversion_detail_tab:undefined})}
 function closeDelivery(){nestedQuery({delivery_version:undefined})}
 function openExternalPublish(versionId:string){
  rememberLayerFocus();
@@ -393,7 +406,7 @@ function openVersionFromReport(versionId:string){
  nestedQuery({report_version:undefined,report_tab:undefined,view:undefined,issue:undefined,external_publish_version:undefined,version:versionId});
 }
 function openConversionsFromReport(versionId:string){
- nestedQuery({report_version:undefined,report_tab:undefined,view:undefined,issue:undefined,external_publish_version:undefined,conversions:versionId,conversion_job:undefined});
+ nestedQuery({report_version:undefined,report_tab:undefined,view:undefined,issue:undefined,external_publish_version:undefined,conversions:versionId,conversion_job:undefined,conversion_detail_tab:undefined});
 }
 function openDeliveryFromReport(versionId:string){
  nestedQuery({report_version:undefined,report_tab:undefined,view:undefined,issue:undefined,external_publish_version:undefined,delivery_version:versionId});
@@ -429,7 +442,6 @@ function openCreateConversion(versionId:string,algorithmName?:string,versionName
 function finishCloseAlgorithm(done:()=>void){closeAlgorithmDetail();done()}
 function finishCloseVersion(done:()=>void){if(saving.value||versionWorkspaceBusy.value)return;closeDetail();done()}
 function finishCloseConversions(done:()=>void){closeConversions();done()}
-function finishCloseConversionDetail(done:()=>void){closeConversionDetail();done()}
 function finishCloseDelivery(done:()=>void){closeDelivery();done()}
 function finishCloseExternalPublish(done:()=>void){closeExternalPublish();done()}
 function finishCloseReport(done:()=>void){closeVersionReport();done()}
@@ -801,15 +813,10 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
   </template>
  </el-dialog>
  <el-dialog :model-value="activeLayer==='conversions'" title="转换记录" width="min(1120px,calc(100vw - 48px))" align-center append-to-body
-  class="conversion-history-dialog" :close-on-click-modal="false" :before-close="finishCloseConversions">
-  <ConversionHistoryView v-if="conversionsVersion&&selected" :key="selected+':'+conversionsVersion" :project-id="projectId"
-   :algorithm-id="selected" :version-id="conversionsVersion" embedded-in-library/>
+  class="conversion-history-dialog" :close-on-click-modal="false" :close-on-press-escape="!inlineConversionOpen" :before-close="finishCloseConversions">
+  <ConversionHistoryView v-if="effectiveConversionsVersion&&selected" :key="selected+':'+effectiveConversionsVersion" :project-id="projectId"
+   :algorithm-id="selected" :version-id="effectiveConversionsVersion" embedded-in-library/>
   <template #footer><el-button @click="closeConversions">关闭</el-button></template>
- </el-dialog>
- <el-dialog :model-value="activeLayer==='conversion'" title="转换任务详情" width="min(1240px,calc(100vw - 48px))" align-center append-to-body
-  class="conversion-detail-dialog" :close-on-click-modal="false" :before-close="finishCloseConversionDetail">
-  <ConversionDetailView v-if="conversionJob" :key="conversionJob" :project-id="projectId" :job-id="conversionJob"/>
-  <template #footer><el-button @click="closeConversionDetail">关闭</el-button></template>
  </el-dialog>
  <el-dialog :model-value="activeLayer==='delivery'" title="模型交付" width="min(1120px,calc(100vw - 48px))" align-center append-to-body
   class="model-delivery-dialog" :close-on-click-modal="false" :before-close="finishCloseDelivery">

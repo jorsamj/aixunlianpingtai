@@ -1,21 +1,30 @@
-<script setup lang="ts">
-import {onMounted,reactive,ref} from 'vue';
+﻿<script setup lang="ts">
+import {computed,nextTick,onBeforeUnmount,onMounted,reactive,ref,watch} from 'vue';
 import {Refresh} from '@element-plus/icons-vue';
 import type {BrowseContext,ConversionPage,ConversionRecord,AlgorithmTrainingTotals} from '../types/model-browse';
 import {modelBrowseApi,shownValue} from '../api/model-browse';
 import {useReadScope} from '../composables/useReadScope';
-import type {ReadSnapshot} from '../app/workspace-read-cache';
+import {useVisibleRefresh} from '../composables/useVisibleRefresh';
+import {refreshReadSnapshot,type ReadSnapshot} from '../app/workspace-read-cache';
 import {request} from '../app/http';
 import {localizedReason} from '../app/verification-reasons';
+import {createAsyncView} from '../app/async-view';
 import PageHeader from '../components/PageHeader.vue';
 import ReadOnlyFacts from '../components/ReadOnlyFacts.vue';
 import OverflowActionMenu from '../components/OverflowActionMenu.vue';
 import {nativeWorkspaceHref} from './native-workspace';
-const props=defineProps<{context:BrowseContext;shellHeading?:boolean}>(),api=modelBrowseApi(props.context),reads=useReadScope(props.context);
+const ConversionDetailPanel=createAsyncView(()=>import('../app/ConversionDetailPanel.vue'),'转换任务详情');
+const props=defineProps<{context:BrowseContext;shellHeading?:boolean;inlineDetail?:boolean;selectedJobId?:string;selectedDetailTab?:string}>();
+const api=modelBrowseApi(props.context),reads=useReadScope(props.context);
 const selection=props.context.memory.selection;
+const inline=computed(()=>props.inlineDetail===true);
+const activeJobId=computed(()=>inline.value?(props.selectedJobId||''):'');
+const detailTab=computed(()=>props.selectedDetailTab||'');
 const filters=reactive<Record<string,string|number>>({page:1,status:'',target:'',chip:'',precision:'',csc:'',created_from:'',created_to:'',...props.context.memory.history});
 const history=ref<ConversionPage|null>(null),record=ref<ConversionRecord|null>(null);
 const trainingTotals=ref<AlgorithmTrainingTotals|null>(null);
+const pollError=ref('');
+const root=ref<HTMLElement|null>(null);
 const trainingFields=[
  ['successful_training_count','成功训练次数','次'],
  ['total_epochs','完成轮次','轮'],
@@ -40,11 +49,28 @@ const filterFields=[['status','状态'],['target','目标'],['chip','芯片'],['
 // them without pretending they are local conversion jobs.
 function filterValues(key:string){const options:any=(history.value as any)?.filter_options||{};const values:string[]=[...(options[key]||[])];if(key==='status'&&!values.includes('imported'))values.push('imported');return values;}
 const importPage=ref(1);
-function importPageTo(page:number){if(page<1)return;importPage.value=page;load(true);}
+function importPageTo(page:number){if(page<1)return;importPage.value=page;void load(true);}
 function log(){const id=record.value?.id;if(!id)return;close();props.context.openConversionLog?.(id)}
 function openNativeDetail(){const id=record.value?.id;if(!id)return;close();props.context.openConversionDetail?.(id)}
-function openDetail(row:ConversionRecord){if(props.context.openConversionDetail){props.context.openConversionDetail(row.id);return}record.value=row}
+function openDetail(row:ConversionRecord){
+ if(inline.value){props.context.openConversionDetail?.(row.id);return}
+ if(props.context.openConversionDetail){props.context.openConversionDetail(row.id);return}
+ record.value=row;
+}
 function openLog(row:ConversionRecord){const id=row.id;if(!id||!props.context.openConversionLog)return;props.context.openConversionLog(id)}
+function closeInline(){if(!inline.value)return;props.context.closeConversionDetail?.()}
+function onDetailTabChange(tab:string){if(inline.value)props.context.setConversionDetailTab?.(tab)}
+function isExpanded(id:string){return inline.value&&activeJobId.value===id}
+function onRowAction(row:ConversionRecord){
+ if(!inline.value){openDetail(row);return}
+ if(isExpanded(row.id)){closeInline();return}
+ openDetail(row);
+}
+function expandedRowKeys(){
+ if(!inline.value||!activeJobId.value||!history.value)return [] as string[];
+ return history.value.items.some(row=>row.id===activeJobId.value)?[activeJobId.value]:[];
+}
+function rowClassName({row}:{row:ConversionRecord}){return activeJobId.value===row.id?'is-conversion-selected':''}
 function manage(){close();if(selection)props.context.openLegacy(selection)}
 function close(){record.value=null}
 function nativeDetailHref(id:string){
@@ -69,23 +95,60 @@ function readWeightIssues(url:string){
   signal=>request<{items:WeightStatus[]}>(url,{signal}),
   data=>{weightIssues.value=data.items.filter(row=>!['ARCHIVED','TRAINABLE'].includes(row.processing_status||''));});
 }
+let requestedWeights='';
+function syncWeightIssues(url:string,force=false){
+ if(url===requestedWeights&&!force)return;
+ requestedWeights=url;
+ readWeightIssues(url);
+}
 function historySnapshot(showCached=true):ReadSnapshot{return {projectId:props.context.projectId,group:'conversion-history',
  identity:JSON.stringify([selection?.algorithmId||'',selection?.versionId||'',{...filters},importPage.value]),ttlMs:30_000,showCached};}
 function historyFilters(force=false){return {...filters,import_page:importPage.value,import_page_size:20,...(force?{force:'true'}:{})};}
+let historySeq=0,pollController:AbortController|null=null;
+function abortPoll(){pollController?.abort();pollController=null}
+function applyHistory(value:ConversionPage,force=false){
+ history.value=value;
+ pollError.value='';
+ syncWeightIssues(weightIssuesUrl(value),force);
+}
 function load(force=false){
  if(!selection?.algorithmId||!selection.versionId)return;
- close();props.context.memory.history={...filters};
- let requestedWeights:string|undefined;
+ if(record.value)close();
+ props.context.memory.history={...filters};
+ abortPoll();
+ const seq=++historySeq;
+ pollError.value='';
  return reads.run('history',signal=>api.history(selection.algorithmId!,selection.versionId!,historyFilters(force),signal),
-  value=>{
-   history.value=value;
-   const url=weightIssuesUrl(value);
-   if(url!==requestedWeights){
-    requestedWeights=url;
-    readWeightIssues(url);
-   }
-  },historySnapshot(!force));
+  value=>{if(seq===historySeq)applyHistory(value,force)},historySnapshot(!force));
 }
+async function silentPoll(){
+ if(!selection?.algorithmId||!selection.versionId||reads.busy.history||pollController)return;
+ const algorithmId=selection.algorithmId,versionId=selection.versionId;
+ const seq=historySeq,snapshot=historySnapshot(false);
+ const controller=new AbortController();
+ pollController=controller;
+ const abort=()=>controller.abort();
+ props.context.signal.addEventListener('abort',abort,{once:true});
+ try{
+  const value=await refreshReadSnapshot(snapshot,
+   signal=>api.history(algorithmId,versionId,historyFilters(true),signal),controller.signal);
+  if(controller.signal.aborted||props.context.signal.aborted||seq!==historySeq||historySnapshot(false).identity!==snapshot.identity)return;
+  applyHistory(value);
+ }catch(error){
+  if(controller.signal.aborted||props.context.signal.aborted||seq!==historySeq)return;
+  if(error instanceof DOMException&&error.name==='AbortError')return;
+  pollError.value='转换记录自动刷新失败，当前显示上次可信结果。';
+ }finally{
+  if(pollController===controller)pollController=null;
+  props.context.signal.removeEventListener('abort',abort);
+ }
+}
+const ACTIVE_STATES=new Set(['queued','pending','waiting_resource','running','preparing','converting','recovering','submitted','waiting','starting','uploading','downloading','validating','stopping','cancel_requested']);
+function activeRow(row:ConversionRecord){
+ return [row.status,row.task_status].some(value=>ACTIVE_STATES.has(String(value||'').toLowerCase()));
+}
+const shouldPoll=computed(()=>!!selection?.versionId&&!!history.value?.items.some(activeRow));
+useVisibleRefresh(()=>shouldPoll.value,()=>silentPoll(),3000);
 function search(){filters.page=1;importPage.value=1;void load()}
 function resetFilters(){
  for(const [key] of filterFields)filters[key]='';
@@ -120,6 +183,37 @@ function statusTone(value?:string){
  if(['failed','blocked_by_environment'].includes(code))return 'danger';
  return 'info';
 }
+function rowProgress(row:ConversionRecord){
+ return typeof row.progress==='number'&&Number.isFinite(row.progress)?Math.max(0,Math.min(100,row.progress)):null;
+}
+function progressText(row:ConversionRecord){const value=rowProgress(row);return value===null?'未提供':`${value}%`}
+function shownRowProgress(row:ConversionRecord){return rowProgress(row)??0}
+const linkedOutside=computed(()=>inline.value&&!!activeJobId.value&&
+ (history.value?!history.value.items.some(row=>row.id===activeJobId.value):!!reads.errors.history));
+function visibleElement(el:Element){
+ const element=el as HTMLElement,style=getComputedStyle(element);
+ return element.getClientRects().length>0&&style.display!=='none'&&style.visibility!=='hidden';
+}
+function focusRowTrigger(id:string){
+ if(!id)return;
+ nextTick(()=>{
+  if([...document.querySelectorAll('.el-overlay')].filter(visibleElement).length>1)return;
+  const target=[...(root.value?.querySelectorAll<HTMLElement>('[data-conversion-trigger]')||[])]
+   .find(element=>element.dataset.conversionTrigger===id);
+  if(target?.isConnected)target.focus({preventScroll:true});
+ });
+}
+function onDocumentKeydown(event:KeyboardEvent){
+ if(event.key!=='Escape'||!inline.value||!activeJobId.value||event.defaultPrevented)return;
+ if([...document.querySelectorAll('.el-popper')].some(visibleElement))return;
+ if([...document.querySelectorAll('.el-overlay')].filter(visibleElement).length>1)return;
+ event.preventDefault();
+ event.stopPropagation();
+ closeInline();
+}
+watch(()=>props.selectedJobId,(next,previous)=>{
+ if(inline.value&&previous&&!next)focusRowTrigger(previous);
+});
 const copied=ref('');
 async function copySourceDigest(){
  const digest=record.value?.source_identity?.sha256;
@@ -127,41 +221,63 @@ async function copySourceDigest(){
  try{await navigator.clipboard.writeText(digest);copied.value='已复制 SHA256'}
  catch{copied.value='复制失败，可从完整摘要中选取'}
 }
-onMounted(()=>{void load();loadTrainingTotals()});
+onMounted(()=>{document.addEventListener('keydown',onDocumentKeydown);void load();loadTrainingTotals()});
+onBeforeUnmount(()=>{document.removeEventListener('keydown',onDocumentKeydown);abortPoll()});
 </script>
-<template><section class="catalog-preview conversion-history" aria-label="版本转换历史与诊断只读中心">
+<template><section ref="root" class="catalog-preview conversion-history" aria-label="版本转换历史与诊断只读中心">
  <PageHeader v-if="!shellHeading" title="转换记录与诊断" eyebrow="模型管理 / 版本转换历史" description="只读取选中版本的转换记录与已有证据。" badge="只读历史" @back="context.returnToManagement"/>
- <div class="browse-context"><div><strong>{{ selection?.algorithmName||selection?.algorithmId||'尚未选择算法' }}</strong><span>{{ selection?.versionName||selection?.versionId||'尚未选择版本' }}</span><small>项目 {{ context.projectId }}</small></div><div class="preview-actions"><el-button v-if="!shellHeading" @click="context.returnToAssets">返回版本浏览</el-button><el-button v-if="selection?.versionId&&context.openConversionCreate" type="primary" @click="context.openConversionCreate(selection)">新建转换</el-button><el-button v-if="!shellHeading&&selection?.versionId" @click="context.openLegacy(selection)">完整版本转换与验证</el-button></div></div>
+ <div class="browse-context conversion-record-head">
+  <div class="conversion-record-identity"><strong>{{ selection?.algorithmName||selection?.algorithmId||'尚未选择算法' }}</strong><span>{{ selection?.versionName||selection?.versionId||'尚未选择版本' }}</span></div>
+  <div class="preview-actions"><el-button v-if="!shellHeading" @click="context.returnToAssets">返回版本浏览</el-button><el-button v-if="selection?.versionId&&context.openConversionCreate" type="primary" @click="context.openConversionCreate(selection)">新建转换</el-button><el-button v-if="!shellHeading&&selection?.versionId" @click="context.openLegacy(selection)">完整版本转换与验证</el-button></div>
+ </div>
  <el-empty v-if="!selection?.versionId" description="尚未选择版本，请从模型资产页进入"/>
- <template v-else><section v-if="history" class="conversion-version-overview" aria-label="版本训练概况"><header><div><span>算法</span><strong>{{ selection?.algorithmName||selection?.algorithmId||'未记录' }}</strong></div><div><span>当前版本</span><strong>{{ history.version.version_name||selection?.versionName||history.version.version_no||history.version.id||'未记录' }}</strong></div><div><span>累计训练次数</span><strong>{{ shownLineageFact('successful_training_count') }}</strong></div><div><span>累计训练轮次</span><strong>{{ shownLineageFact('total_epochs') }}</strong></div><div><span>训练素材</span><strong>{{ shownLineageFact('training_material_count') }}</strong></div><div><span>去重素材</span><strong>{{ shownLineageFact('unique_training_material_count') }}</strong></div><div><span>训练时长</span><strong>{{ shownLineageFact('training_time_seconds') }}</strong></div><div><span>输入尺寸</span><strong>{{ shownFact('imgsz','image_size','input_size') }}</strong></div></header><p>统计范围 · 当前版本继承链</p><p>当前版本训练参数：{{ Object.entries(history.version.training_parameters||{}).map(([key,value])=>`${key}=${Array.isArray(value)?value.join(', '):String(value)}`).join(' · ')||'未记录' }}</p></section>
- <section class="conversion-version-overview" aria-label="整个算法累计训练" :aria-busy="!!reads.busy.trainingTotals">
-  <h3>整个算法累计训练</h3>
-  <p class="training-totals-scope">成功训练任务按任务 ID 统计。素材仅计 Train，去重按素材 ID。</p>
-  <el-skeleton v-if="reads.busy.trainingTotals&&!trainingTotals" :rows="1" animated/>
-  <header v-else>
-   <div v-for="[key,label,unit] in trainingFields" :key="key">
-    <span>{{label}}</span><strong>{{showTrainingTotal(key,unit)}}</strong>
+ <template v-else>
+  <details v-if="history" class="conversion-training-overview">
+   <summary><span>训练概况</span><small>当前版本继承链与整个算法累计训练</small></summary>
+   <div class="conversion-overview-body">
+    <section class="conversion-version-overview" aria-label="版本训练概况"><header><div><span>算法</span><strong>{{ selection?.algorithmName||selection?.algorithmId||'未记录' }}</strong></div><div><span>当前版本</span><strong>{{ history.version.version_name||selection?.versionName||history.version.version_no||history.version.id||'未记录' }}</strong></div><div><span>累计训练次数</span><strong>{{ shownLineageFact('successful_training_count') }}</strong></div><div><span>累计训练轮次</span><strong>{{ shownLineageFact('total_epochs') }}</strong></div><div><span>训练素材</span><strong>{{ shownLineageFact('training_material_count') }}</strong></div><div><span>去重素材</span><strong>{{ shownLineageFact('unique_training_material_count') }}</strong></div><div><span>训练时长</span><strong>{{ shownLineageFact('training_time_seconds') }}</strong></div><div><span>输入尺寸</span><strong>{{ shownFact('imgsz','image_size','input_size') }}</strong></div></header><p>统计范围 · 当前版本继承链；未记录证据显示为「未记录」。</p><p>当前版本训练参数：{{ Object.entries(history.version.training_parameters||{}).map(([key,value])=>`${key}=${Array.isArray(value)?value.join(', '):String(value)}`).join(' · ')||'未记录' }}</p><p class="evidence-note">项目 {{ context.projectId }} · 算法 ID {{ selection?.algorithmId||'未记录' }} · 版本 ID {{ selection?.versionId||'未记录' }}</p></section>
+    <section class="conversion-version-overview" aria-label="整个算法累计训练" :aria-busy="!!reads.busy.trainingTotals">
+     <h3>整个算法累计训练</h3>
+     <p class="training-totals-scope">成功训练任务按任务 ID 统计，失败任务不计入；素材仅计 Train，去重按素材 ID；证据不完整时对应累计显示「未记录」。</p>
+     <el-skeleton v-if="reads.busy.trainingTotals&&!trainingTotals" :rows="1" animated/>
+     <header v-else>
+      <div v-for="[key,label,unit] in trainingFields" :key="key">
+       <span>{{label}}</span><strong>{{showTrainingTotal(key,unit)}}</strong>
+      </div>
+     </header>
+     <p v-if="reads.errors.trainingTotals" role="alert">{{trainingTotals?'累计统计刷新失败，当前显示上次结果。':'累计统计读取失败。'}} <el-button size="small" @click="loadTrainingTotals">重试</el-button></p>
+    </section>
    </div>
-  </header>
-  <p v-if="reads.errors.trainingTotals" role="alert">{{trainingTotals?'累计统计刷新失败，当前显示上次结果。':'累计统计读取失败。'}} <el-button size="small" @click="loadTrainingTotals">重试</el-button></p>
- </section>
- <section v-if="history?.external_imports&&(history.external_imports.items.length||history.external_imports.error||history.external_imports.filtered_out_by_status)" class="conversion-imports"><h3>新畅联导入产物</h3><p v-if="history.external_imports.error" class="evidence-note">导入记录查询失败：{{ history.external_imports.error }} <el-button size="small" @click="load(true)">重试</el-button></p><p v-else-if="history.external_imports.filtered_out_by_status" class="evidence-note">按本地转换状态「{{ history.external_imports.filtered_out_by_status }}」筛选时不显示导入产物；导入记录不是本地转换任务。</p><p v-else class="evidence-note">共 {{ history.external_imports.total }} 条，本页 {{ history.external_imports.items.length }} 条。</p><p class="evidence-note">来源为新畅联历史版本，仅表示文件已导入与归档状态，不代表本平台转换成功或硬件验证。</p><div class="table-wrap"><table class="table"><thead><tr><th>来源</th><th>目标</th><th>芯片</th><th>文件</th><th>SHA256</th><th>可用</th><th>外部版本 / Weight</th><th>外部时间</th></tr></thead><tbody><tr v-for="item in history.external_imports.items" :key="item.id+':'+(item.weight_binding_id||'')"><td><el-tag effect="plain">{{ item.source==='changlian_import'?'新畅联导入':item.source }}</el-tag></td><td>{{ item.format||'—' }} / {{ item.target||'—' }}</td><td>{{ item.chip_code||'—' }}</td><td>{{ item.file_name||item.id }} · {{item.size_bytes ?? '未知'}} 字节</td><td>{{ (item.sha256||'').slice(0,12)||'—' }}</td><td><el-tag :type="item.available?'success':'info'" effect="plain">{{ item.available?'当前可用':item.current_status==='HISTORICAL'?'历史归档':item.current_status==='CONTENT_UNVERIFIED'?'当前摘要未验证':(item.storage_status||'不可用') }}</el-tag><small v-if="item.storage_error"> · {{item.storage_error}}</small></td><td>{{ item.external_version_id||'—' }} / {{item.external_weight_id||'—' }}</td><td>{{ item.external_updated_at||item.external_created_at||'—' }}</td></tr></tbody></table></div><div v-if="(history.external_imports.total||0)>(history.external_imports.page_size||20)" class="preview-actions"><el-button size="small" :disabled="(history.external_imports.page||1)<=1" @click="importPageTo((history.external_imports.page||1)-1)">上一页</el-button><span>第 {{ history.external_imports.page||1 }} / {{ Math.max(1, Math.ceil((history.external_imports.total||0)/(history.external_imports.page_size||20))) }} 页</span><el-button size="small" :disabled="!history.external_imports.has_more" @click="importPageTo((history.external_imports.page||1)+1)">下一页</el-button></div></section><section v-if="weightIssues.length||reads.errors.externalWeights" class="evidence-note">
-  <h3>外部权重处理状态</h3>
-  <p v-if="reads.errors.externalWeights" role="alert">{{ reads.errors.externalWeights }}</p>
-  <ul v-else><li v-for="weight in weightIssues" :key="weight.weight_id">{{ weight.file_name||weight.weight_id }} · {{ weight.processing_label||'状态未知' }} <span v-if="weight.processing_reason"> · {{ localizedReason(weight.processing_reason) }}</span></li></ul>
- </section>
- <form class="browse-filters history-filters" @submit.prevent="search"><el-select v-for="[key,label] in filterFields" :key="key" v-model="filters[key]" @change="search" :aria-label="'转换'+label" :placeholder="'全部'+label"><el-option :label="'全部'+label" value=""/><el-option v-for="value in filterValues(key)" :key="value" :label="filterLabel(key,value)" :value="value"/></el-select><el-input v-model="filters.created_from" type="date" aria-label="转换开始日期" @change="search"/><el-input v-model="filters.created_to" type="date" aria-label="转换结束日期" @change="search"/><el-button native-type="submit" class="workspace-action-secondary" :loading="reads.busy.history">查询记录</el-button><el-button class="workspace-action-ghost" :icon="Refresh" :loading="reads.busy.history" @click="load(true);loadTrainingTotals()">刷新</el-button><el-button class="workspace-action-ghost" :disabled="reads.busy.history" @click="resetFilters">清空筛选</el-button></form>
- <el-alert v-if="reads.errors.history" :title="reads.errors.history" type="error" :closable="false"/><p v-if="reads.errors.history&&history" class="evidence-note">以下为上次成功读取的快照，不能作为最新状态，请重试刷新。</p><p v-else-if="reads.cached.history&&history" class="evidence-note" role="status">正在更新转换记录 · 显示上次读取结果</p><el-alert v-if="history?.complete===false" title="历史投影不完整，部分任务状态或记录未能核验。" type="warning" :closable="false"/>
- <section class="browse-panel" aria-label="版本转换记录列表" :aria-busy="reads.busy.history"><el-skeleton v-if="reads.busy.history&&!history" :rows="8" animated/><el-table v-else-if="history" :data="history.items" max-height="620" row-key="id" empty-text="当前条件下没有转换记录">
-  <el-table-column label="厂商 / 目标芯片" min-width="145"><template #default="{row}">{{ row.target_name||row.target||'未记录' }}<small class="browse-secondary">{{ shownValue(row.params?.chip||row.params?.soc_version) }}</small></template></el-table-column>
-  <el-table-column label="执行状态" min-width="128"><template #default="{row}"><el-tag :type="statusTone(row.status)" effect="plain" :title="row.status||'状态未提供'">{{ stateLabel(row.status) }}</el-tag><small class="browse-secondary"><span :title="row.stage||'阶段未提供'">{{ stageLabel(row.stage) }}</span></small></template></el-table-column>
-  <el-table-column label="精度 / 输入尺寸" min-width="125"><template #default="{row}">{{ shownValue(row.params?.precision) }}<small class="browse-secondary">{{ shownValue(row.params?.imgsz||row.params?.image_size||row.params?.input_size) }}</small></template></el-table-column>
-  <el-table-column label="执行参数" min-width="150"><template #default="{row}">{{ shownValue(row.params?.csc) }}<small class="browse-secondary">SDK {{ shownValue(row.params?.sdk_version) }}</small></template></el-table-column>
-  <el-table-column label="资源 / 进度" min-width="145"><template #default="{row}">{{ row.resource_name||row.worker_id||'未记录' }}<small class="browse-secondary">{{ shownValue(row.progress) }}{{ typeof row.progress==='number'?'%':'' }}</small></template></el-table-column>
-  <el-table-column label="执行耗时" min-width="105"><template #default="{row}">{{ elapsedLabel(row) }}</template></el-table-column>
-  <el-table-column label="创建时间" min-width="155"><template #default="{row}">{{ row.created_at||'未记录' }}<small class="browse-secondary">完成 {{ row.finished_at||'未记录' }}</small></template></el-table-column>
-   <el-table-column label="操作" width="132" align="right" header-align="right"><template #default="{row}"><div class="conversion-row-actions"><el-button class="workspace-action-soft" :aria-label="`查看转换${row.id}详情`" @click="openDetail(row)">详情</el-button><OverflowActionMenu :label="`更多操作：${row.id}`"><el-dropdown-item @click="openDetail(row)">查看详情</el-dropdown-item><el-dropdown-item v-if="props.context.openConversionLog" @click="openLog(row)">任务日志</el-dropdown-item></OverflowActionMenu></div></template></el-table-column>
- </el-table><footer v-if="history" class="preview-pagination"><span>共 {{ history.total }} 条 · 当前版本范围</span><el-pagination layout="prev, pager, next" :pager-count="5" :page-size="20" :total="history.total" :current-page="history.page" @current-change="changePage"/></footer></section></template>
+  </details>
+  <details v-if="history?.external_imports&&(history.external_imports.items.length||history.external_imports.error||history.external_imports.filtered_out_by_status)" class="conversion-imports">
+   <summary><span>新畅联导入产物</span><small>共 {{ history.external_imports.total??0 }} 条</small></summary>
+   <p v-if="history.external_imports.error" class="evidence-note">导入记录查询失败：{{ history.external_imports.error }} <el-button size="small" @click="load(true)">重试</el-button></p><p v-else-if="history.external_imports.filtered_out_by_status" class="evidence-note">按本地转换状态「{{ history.external_imports.filtered_out_by_status }}」筛选时不显示导入产物；导入记录不是本地转换任务。</p><p v-else class="evidence-note">共 {{ history.external_imports.total }} 条，本页 {{ history.external_imports.items.length }} 条。</p><p class="evidence-note">来源为新畅联历史版本，仅表示文件已导入与归档状态，不代表本平台转换成功或硬件验证。</p><div class="table-wrap"><table class="table"><thead><tr><th>来源</th><th>目标</th><th>芯片</th><th>文件</th><th>SHA256</th><th>可用</th><th>外部版本 / Weight</th><th>外部时间</th></tr></thead><tbody><tr v-for="item in history.external_imports.items" :key="item.id+':'+(item.weight_binding_id||'')"><td><el-tag effect="plain">{{ item.source==='changlian_import'?'新畅联导入':item.source }}</el-tag></td><td>{{ item.format||'—' }} / {{ item.target||'—' }}</td><td>{{ item.chip_code||'—' }}</td><td>{{ item.file_name||item.id }} · {{item.size_bytes ?? '未知'}} 字节</td><td>{{ (item.sha256||'').slice(0,12)||'—' }}</td><td><el-tag :type="item.available?'success':'info'" effect="plain">{{ item.available?'当前可用':item.current_status==='HISTORICAL'?'历史归档':item.current_status==='CONTENT_UNVERIFIED'?'当前摘要未验证':(item.storage_status||'不可用') }}</el-tag><small v-if="item.storage_error"> · {{item.storage_error}}</small></td><td>{{ item.external_version_id||'—' }} / {{item.external_weight_id||'—' }}</td><td>{{ item.external_updated_at||item.external_created_at||'—' }}</td></tr></tbody></table></div><div v-if="(history.external_imports.total||0)>(history.external_imports.page_size||20)" class="preview-actions"><el-button size="small" :disabled="(history.external_imports.page||1)<=1" @click="importPageTo((history.external_imports.page||1)-1)">上一页</el-button><span>第 {{ history.external_imports.page||1 }} / {{ Math.max(1, Math.ceil((history.external_imports.total||0)/(history.external_imports.page_size||20))) }} 页</span><el-button size="small" :disabled="!history.external_imports.has_more" @click="importPageTo((history.external_imports.page||1)+1)">下一页</el-button></div>
+  </details>
+  <section v-if="weightIssues.length||reads.errors.externalWeights" class="evidence-note conversion-weights">
+   <h3>外部权重处理状态</h3>
+   <p v-if="reads.errors.externalWeights" role="alert">{{ reads.errors.externalWeights }}</p>
+   <ul v-else><li v-for="weight in weightIssues" :key="weight.weight_id">{{ weight.file_name||weight.weight_id }} · {{ weight.processing_label||'状态未知' }} <span v-if="weight.processing_reason"> · {{ localizedReason(weight.processing_reason) }}</span></li></ul>
+  </section>
+  <form class="browse-filters history-filters" @submit.prevent="search"><el-select v-for="[key,label] in filterFields" :key="key" v-model="filters[key]" @change="search" :aria-label="'转换'+label" :placeholder="'全部'+label"><el-option :label="'全部'+label" value=""/><el-option v-for="value in filterValues(key)" :key="value" :label="filterLabel(key,value)" :value="value"/></el-select><el-input v-model="filters.created_from" type="date" aria-label="转换开始日期" @change="search"/><el-input v-model="filters.created_to" type="date" aria-label="转换结束日期" @change="search"/><el-button native-type="submit" class="workspace-action-secondary" :loading="reads.busy.history">查询记录</el-button><el-button class="workspace-action-ghost" :icon="Refresh" :loading="reads.busy.history" @click="load(true);loadTrainingTotals()">刷新</el-button><el-button class="workspace-action-ghost" :disabled="reads.busy.history" @click="resetFilters">清空筛选</el-button></form>
+  <el-alert v-if="reads.errors.history" :title="reads.errors.history" type="error" :closable="false"/><p v-if="reads.errors.history&&history" class="evidence-note">以下为上次成功读取的快照，不能作为最新状态，请重试刷新。</p><p v-else-if="pollError" class="evidence-note" role="status">{{pollError}} <el-button size="small" @click="load(true)">重试刷新</el-button></p><p v-else-if="reads.cached.history&&history" class="evidence-note" role="status">正在更新转换记录 · 显示上次读取结果</p><el-alert v-if="history?.complete===false" title="历史投影不完整，部分任务状态或记录未能核验。" type="warning" :closable="false"/>
+  <section class="browse-panel" aria-label="版本转换记录列表" :aria-busy="reads.busy.history"><el-skeleton v-if="reads.busy.history&&!history" :rows="8" animated/>
+   <template v-else-if="history">
+    <section v-if="linkedOutside" class="conversion-linked-task" aria-label="链接转换任务">
+     <div class="conversion-linked-head"><span>链接任务 {{activeJobId}} 不在当前页，正在按当前项目和版本核对身份。</span><el-button size="small" @click="closeInline()">收起</el-button></div>
+     <ConversionDetailPanel :key="'linked:'+activeJobId" :project-id="context.projectId" :job-id="activeJobId" embedded :initial-tab="detailTab" :expected-algorithm-id="selection?.algorithmId" :expected-version-id="selection?.versionId" @changed="load(true)" @tab-change="onDetailTabChange"/>
+    </section>
+    <el-table :data="history.items" row-key="id" :expand-row-keys="expandedRowKeys()" :row-class-name="rowClassName" empty-text="当前条件下没有转换记录">
+     <el-table-column type="expand" width="1" class-name="conversion-expand-col"><template #default="{row}"><div class="conversion-inline-wrap"><ConversionDetailPanel v-if="inline&&row.id===activeJobId" :key="'inline:'+row.id" :project-id="context.projectId" :job-id="row.id" embedded :initial-tab="detailTab" @changed="load(true)" @tab-change="onDetailTabChange"/></div></template></el-table-column>
+     <el-table-column label="目标 / 精度" min-width="155"><template #default="{row}">{{ row.target_name||row.target||'未记录' }}<small class="browse-secondary">{{ shownValue(row.params?.chip||row.params?.soc_version) }} · {{ shownValue(row.params?.precision) }}</small></template></el-table-column>
+     <el-table-column label="执行状态" min-width="140"><template #default="{row}"><el-tag :type="statusTone(row.status)" effect="plain" :title="row.status||'状态未提供'">{{ stateLabel(row.status) }}</el-tag><small class="browse-secondary"><span :title="row.stage||'阶段未提供'">{{ stageLabel(row.stage) }}</span></small><small v-if="row.error" class="browse-secondary history-ellipsis conversion-row-error" :title="row.error">{{ row.error }}</small></template></el-table-column>
+     <el-table-column label="进度" min-width="150"><template #default="{row}"><div v-if="rowProgress(row)!==null" class="conversion-progress-cell"><el-progress :percentage="shownRowProgress(row)" :stroke-width="6" :show-text="false" aria-label="转换进度"/><span>{{ progressText(row) }}</span></div><span v-else class="evidence-note conversion-progress-missing" title="服务端未提供进度">未提供</span></template></el-table-column>
+     <el-table-column label="执行耗时 / 资源" min-width="140"><template #default="{row}">{{ elapsedLabel(row) }}<small class="browse-secondary history-ellipsis" :title="row.resource_name||row.worker_id||''">{{ row.resource_name||row.worker_id||'未记录' }}</small></template></el-table-column>
+     <el-table-column label="操作" width="166" align="right" header-align="right"><template #default="{row}"><div class="conversion-row-actions"><el-button class="workspace-action-soft" :data-conversion-trigger="row.id" :aria-label="`查看转换${row.id}详情`" :aria-expanded="inline?isExpanded(row.id):undefined" @click="onRowAction(row)">{{ inline&&isExpanded(row.id)?'收起':'详情' }}</el-button><OverflowActionMenu :label="`更多操作：${row.id}`"><el-dropdown-item v-if="props.context.openConversionLog" @click="openLog(row)">任务日志</el-dropdown-item></OverflowActionMenu></div></template></el-table-column>
+    </el-table>
+    <footer class="preview-pagination"><span>共 {{ history.total }} 条 · 当前版本范围</span><el-pagination layout="prev, pager, next" :pager-count="5" :page-size="20" :total="history.total" :current-page="history.page" @current-change="changePage"/></footer>
+   </template>
+  </section>
+ </template>
  <el-dialog :model-value="!!record" title="转换任务诊断与证据" width="min(760px,calc(100vw - 48px))" align-center append-to-body class="conversion-record-dialog" @close="close"><div v-if="record" class="evidence-details">
   <section class="conversion-evidence-overview">
    <h3>{{record.target_name||record.target||'转换记录'}}</h3>
@@ -186,22 +302,57 @@ onMounted(()=>{void load();loadTrainingTotals()});
 </section></template>
 
 <style scoped>
+.conversion-history{min-width:0;overflow-wrap:anywhere}
+.conversion-record-head{margin-bottom:10px;padding:10px 14px;gap:12px;align-items:center}
+.conversion-record-identity{display:flex!important;flex-wrap:wrap;align-items:baseline;gap:4px 10px;min-width:0}
+.conversion-record-identity strong{font-size:14px;overflow-wrap:anywhere}
+.conversion-record-identity span{color:var(--ui-text-secondary);font-size:12px;overflow-wrap:anywhere}
+.conversion-record-head .preview-actions{gap:8px;flex-wrap:wrap}
+.conversion-training-overview{margin:0 0 10px;border:1px solid var(--ui-border);border-radius:var(--ui-radius-panel);background:var(--ui-surface)}
+.conversion-training-overview>summary,.conversion-imports>summary{display:flex;align-items:center;gap:8px;padding:9px 12px;cursor:pointer;font-size:13px;font-weight:600;color:var(--ui-text);list-style:none}
+.conversion-training-overview>summary::-webkit-details-marker,.conversion-imports>summary::-webkit-details-marker{display:none}
+.conversion-training-overview>summary small,.conversion-imports>summary small{font-weight:400;color:var(--ui-text-secondary);font-size:12px}
+.conversion-training-overview>summary::before,.conversion-imports>summary::before{content:'▸';color:var(--ui-text-secondary);font-size:11px}
+.conversion-training-overview[open]>summary::before,.conversion-imports[open]>summary::before{content:'▾'}
+.conversion-overview-body{padding:0 12px 10px}
+.conversion-version-overview{margin:8px 0 0;padding:12px;border:1px solid var(--ui-border-soft);border-radius:var(--ui-radius-panel);background:var(--ui-field-bg)}
+.conversion-version-overview header{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px 14px}
+.conversion-version-overview header div{display:grid;gap:3px;min-width:0}
+.conversion-version-overview header span,.conversion-version-overview p{color:var(--ui-text-secondary);font-size:12px}
+.conversion-version-overview strong{overflow-wrap:anywhere;font-size:13px}
+.conversion-version-overview p{margin:8px 0 0;overflow-wrap:anywhere;line-height:1.6}
+.conversion-version-overview h3{margin:0;font-size:14px}
+.conversion-version-overview .training-totals-scope{margin:4px 0 10px}
+.conversion-imports{margin:0 0 10px;border:1px solid var(--ui-border);border-radius:var(--ui-radius-panel);background:var(--ui-surface)}
+.conversion-imports>*:not(summary){margin-inline:12px}
+.conversion-imports .table-wrap{overflow-x:auto;margin-bottom:10px}
+.conversion-weights{margin:0 0 10px}
+.history-filters{grid-template-columns:repeat(auto-fit,minmax(108px,1fr));gap:8px;padding:10px 12px;margin-bottom:10px;border-radius:var(--ui-radius-panel)}
+.history-filters .el-input,.history-filters .el-select{min-width:0}
+.conversion-progress-cell{display:flex;align-items:center;gap:8px;min-width:0}
+.conversion-progress-cell :deep(.el-progress){flex:1;min-width:40px}
+.conversion-progress-cell span{flex:none;min-width:34px;text-align:right;font-size:12px;font-variant-numeric:tabular-nums;color:var(--ui-text)}
+.conversion-progress-missing{margin:0}
+.conversion-row-error{max-width:100%}
+.conversion-row-actions{display:flex;align-items:center;justify-content:flex-end;gap:4px;min-width:0}
+.conversion-row-actions :deep(.el-button){margin:0;padding-inline:8px}
+.conversion-row-actions :deep(.el-dropdown){flex:none}
+:deep(.conversion-expand-col){width:1px!important;min-width:1px!important;padding:0!important;border:0!important}
+:deep(.conversion-expand-col .cell){display:none}
+:deep(.el-table__expanded-cell){padding:0!important;background:var(--ui-field-bg)}
+:deep(.el-table__row.is-conversion-selected>td.el-table__cell){background:var(--ui-action-neutral-hover)}
+.conversion-inline-wrap{min-width:0;max-width:100%;overflow:hidden}
+.conversion-linked-task{margin:0 0 10px;border:1px solid var(--ui-border);border-radius:var(--ui-radius-panel);background:var(--ui-field-bg);overflow:hidden}
+.conversion-linked-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 12px;border-bottom:1px solid var(--ui-border-soft);font-size:12px;color:var(--ui-text-secondary)}
 .conversion-evidence-overview{border:1px solid var(--ui-border);border-radius:var(--ui-radius-panel);padding:14px}
 .conversion-evidence-overview h3{margin:0 0 8px}
 .conversion-evidence-facts{display:flex;flex-wrap:wrap;gap:8px 16px;margin:0}
 .conversion-evidence-facts>div{display:flex;gap:6px}
 .conversion-evidence-facts dd{margin:0}
 .evidence-details summary{cursor:pointer;color:var(--ui-text-secondary)}
-.history-ellipsis{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.conversion-row-actions{display:flex;align-items:center;justify-content:flex-end;gap:4px;min-width:0}
-.conversion-row-actions :deep(.el-button){margin:0;padding-inline:8px}
-.conversion-row-actions :deep(.el-dropdown){flex:none}
-.conversion-version-overview{margin:0 0 14px;padding:14px 16px;border:1px solid var(--ui-border);border-radius:var(--ui-radius-panel);background:var(--ui-surface)}
-.conversion-version-overview header{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:12px 16px}
-.conversion-version-overview header div{display:grid;gap:4px;min-width:0}
-.conversion-version-overview header span,.conversion-version-overview p{color:var(--ui-text-secondary);font-size:12px}
-.conversion-version-overview strong{overflow-wrap:anywhere;font-size:14px}
-.conversion-version-overview p{margin:12px 0 0;overflow-wrap:anywhere}
-.conversion-version-overview h3{margin:0;font-size:14px}
-.conversion-version-overview .training-totals-scope{margin:4px 0 12px}
+.history-ellipsis{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
+@media(max-width:760px){
+ .conversion-record-head{align-items:flex-start;flex-direction:column}
+ .conversion-row-actions{flex-wrap:wrap}
+}
 </style>
