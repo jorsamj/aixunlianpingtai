@@ -71,6 +71,8 @@ def test_referenced_chip_cannot_be_physically_deleted_or_rebound(tmp_path,source
         store=ArtifactStore(tmp_path/"task_runtime"/"artifacts");store.atomic_write_json("t","request.json",payload)
         tasks.create(TaskRecord.new("t","p",TaskKind.MODEL_CONVERSION,"request.json","conversion"),artifacts=store)
     elif source=="artifact":
+        from platform_core.algorithm_sql_store import AlgorithmSqlStore
+        AlgorithmSqlStore(tmp_path/"projects"/"p"/"algorithms.json").ensure_ready()
         repo.upsert({"artifact_id":"artifact-1","project_id":"p","algorithm_id":"a","version_id":"v","target":"sophon","artifact_kind":"converted",
             "file_name":"x.bmodel","source_path":"/isolated/x.bmodel","sha256":"a"*64,"size_bytes":12,"metadata":payload["params"]})
     elif source=="mapping":
@@ -352,3 +354,158 @@ def test_durable_task_without_job_dir_still_requires_a_complete_trusted_identity
     ArtifactStore(tmp_path/"task_runtime"/"artifacts").atomic_write_json("missing-task","request.json",payload)
     with pytest.raises(PlatformError) as error:repo.conversion_catalog_references("chips",chip["id"])
     assert error.value.code=="CATALOG_REFERENCE_CHECK_FAILED"
+
+
+def _numeric_parent(root, project="p", job_id="job-1", namespace="deployment", **overrides):
+    job_dir = root / "projects" / project / namespace / "jobs" / job_id
+    (job_dir / "source").mkdir(parents=True, exist_ok=True)
+    (job_dir / "artifacts").mkdir(parents=True, exist_ok=True)
+    source = job_dir / "source" / "best.pt"
+    onnx = job_dir / "artifacts" / "model.onnx"
+    source.write_bytes(b"pt-bytes")
+    onnx.write_bytes(b"onnx-bytes")
+    job = {
+        "id": job_id,
+        "project_id": project,
+        "status": "failed",
+        "target": "sophon",
+        "source_path": str(source),
+        "source_trace": {"algorithm_id": "algo-1", "version_id": "ver-1", "sha256": "a" * 64},
+        "params": {"precision": "fp16"},
+        "outputs": [{"name": onnx.name, "path": str(onnx), "sha256": "b" * 64, "size_bytes": 10}],
+    }
+    job.update(overrides)
+    (job_dir / "job.json").write_text(json.dumps(job), encoding="utf-8")
+    return job_dir, job, source, onnx
+
+
+def _numeric_task(root, project="p", task_id="nv_" + "a" * 24, job_id="job-1", namespace="deployment",
+                  payload=None, receipt=None):
+    from platform_core.task_runtime.artifacts import ArtifactStore
+    from platform_core.task_runtime.models import TaskKind, TaskRecord
+    from platform_core.task_runtime.repository import TaskRepository
+    verify_dir = root / "projects" / project / namespace / "numeric-validations" / task_id
+    verify_dir.mkdir(parents=True, exist_ok=True)
+    job_dir = root / "projects" / project / namespace / "jobs" / job_id
+    receipt_value = {
+        "id": task_id,
+        "project_id": project,
+        "conversion_job_id": job_id,
+        "source_path": str(job_dir / "source" / "best.pt"),
+        "onnx_path": str(job_dir / "artifacts" / "model.onnx"),
+    }
+    receipt_value.update(receipt or {})
+    (verify_dir / "request.json").write_text(json.dumps(receipt_value), encoding="utf-8")
+    payload_value = {
+        "execution_mode": "numeric_verification",
+        "conversion_job_id": job_id,
+        "verification_dir": str(verify_dir),
+        "worker_path": "conversion_numeric_verification_worker.py",
+        "python_path": "python",
+    }
+    payload_value.update(payload or {})
+    store = ArtifactStore(root / "task_runtime" / "artifacts")
+    store.atomic_write_json(task_id, "request.json", payload_value)
+    TaskRepository(root / "task_runtime" / "tasks.sqlite3").create(
+        TaskRecord.new(task_id, project, TaskKind.MODEL_CONVERSION, "request.json", "conversion:numeric-verification"),
+        artifacts=store,
+    )
+    return verify_dir, payload_value
+
+
+def _normal_task(root, project="p", task_id="normal-task-1", job_dir=None):
+    from platform_core.task_runtime.artifacts import ArtifactStore
+    from platform_core.task_runtime.models import TaskKind, TaskRecord
+    from platform_core.task_runtime.repository import TaskRepository
+    store = ArtifactStore(root / "task_runtime" / "artifacts")
+    store.atomic_write_json(task_id, "request.json", {"job_dir": str(job_dir), "target": "sophon"})
+    TaskRepository(root / "task_runtime" / "tasks.sqlite3").create(
+        TaskRecord.new(task_id, project, TaskKind.MODEL_CONVERSION, "request.json", "conversion"),
+        artifacts=store,
+    )
+
+
+def test_numeric_verification_child_links_parent_job_and_isolates_unrelated_chips(tmp_path):
+    from platform_core.task_runtime.repository import TaskRepository
+    repo = ModelArtifactRepository(tmp_path)
+    vendor, chip = seed(repo)
+    job_dir, parent, source, onnx = _numeric_parent(tmp_path, job_id="jo-1")
+    parent["params"].update({"local_vendor_id": vendor["id"], "local_chip_id": chip["id"], "chip": "bm1684x"})
+    (job_dir / "job.json").write_text(json.dumps(parent), encoding="utf-8")
+    _normal_task(tmp_path, job_dir=job_dir)
+    task_id = "nv_" + "1" * 24
+    verify_dir, payload = _numeric_task(tmp_path, task_id=task_id, job_id="jo-1", namespace="deployment")
+    payload_file = tmp_path / "task_runtime" / "artifacts" / task_id / "request.json"
+    payload_before = payload_file.read_bytes()
+    cambricon_vendor = mutate(repo, "vendors", "create", {"name": "寒武纪", "template_id": "cambricon"})["item"]
+    cambricon = mutate(repo, "chips", "create", {"name": "MLU370-S4", "vendor_id": cambricon_vendor["id"]})["item"]
+
+    refs = repo.conversion_catalog_references("chips", chip["id"])
+    assert refs["can_delete"] is False and refs["reference_count"] == len(refs["references"])
+    assert any(row["type"] == "DURABLE_CONVERSION_TASK" and row["id"] == task_id for row in refs["references"])
+    assert any(row["type"] == "DURABLE_CONVERSION_TASK" and row["id"] == "normal-task-1" for row in refs["references"])
+    unrelated = repo.conversion_catalog_references("chips", cambricon["id"])
+    assert unrelated["can_delete"] is True and unrelated["reference_count"] == 0
+    mutate(repo, "chips", "delete", identity=cambricon["id"], confirm_delete=True)
+    with pytest.raises(PlatformError) as error:
+        mutate(repo, "chips", "delete", identity=chip["id"], confirm_delete=True)
+    assert error.value.code == "CATALOG_REFERENCED"
+    assert payload_file.read_bytes() == payload_before
+    assert TaskRepository(tmp_path / "task_runtime" / "tasks.sqlite3").get(task_id).status.value == "QUEUED"
+    assert (verify_dir / "request.json").is_file()
+
+
+def test_numeric_verification_supports_historical_deploy_path_and_same_sdk_distinct_chip(tmp_path):
+    repo = ModelArtifactRepository(tmp_path)
+    vendor, chip = seed(repo)
+    other_vendor = mutate(repo, "vendors", "create", {"name": "另一算能", "template_id": "tpu-mlir"})["item"]
+    other_chip = mutate(repo, "chips", "create", {"name": "BM1684X", "vendor_id": other_vendor["id"]})["item"]
+    assert other_chip["sdk_code"] == chip["sdk_code"] and other_chip["id"] != chip["id"]
+    job_dir, parent, _source, _onnx = _numeric_parent(tmp_path, job_id="old-job", namespace="deploy")
+    parent["params"].update({"local_vendor_id": vendor["id"], "local_chip_id": chip["id"], "chip": "bm1684x"})
+    (job_dir / "job.json").write_text(json.dumps(parent), encoding="utf-8")
+    task_id = "nv_" + "2" * 24
+    _numeric_task(tmp_path, task_id=task_id, job_id="old-job", namespace="deploy", payload={})
+    refs = repo.conversion_catalog_references("chips", chip["id"])
+    assert not refs["can_delete"]
+    assert any(row["id"] == task_id for row in refs["references"])
+    assert repo.conversion_catalog_references("chips", other_chip["id"])["can_delete"] is True
+    mutate(repo, "chips", "delete", identity=other_chip["id"], confirm_delete=True)
+
+
+@pytest.mark.parametrize("case", ["missing_parent", "cross_project", "receipt_job", "algorithm_mismatch", "duplicate_parent_conflict", "traversal"])
+def test_numeric_verification_unprovable_ownership_stays_fail_closed(tmp_path, case):
+    repo = ModelArtifactRepository(tmp_path)
+    vendor, chip = seed(repo)
+    job_id = "missing-job" if case == "missing_parent" else "job-1"
+    if case != "missing_parent":
+        job_dir, parent, _source, _onnx = _numeric_parent(tmp_path, job_id="job-1")
+        parent["params"].update({"local_vendor_id": vendor["id"], "local_chip_id": chip["id"], "chip": "bm1684x"})
+        (job_dir / "job.json").write_text(json.dumps(parent), encoding="utf-8")
+    task_id = "nv_" + "3" * 24
+    payload = {}
+    receipt = {}
+    namespace = "deployment"
+    if case == "cross_project":
+        payload = {"verification_dir": str(tmp_path / "projects" / "other" / "deployment" / "numeric-validations" / task_id)}
+    elif case == "receipt_job":
+        receipt = {"conversion_job_id": "another-job"}
+    elif case == "algorithm_mismatch":
+        payload = {"algorithm_id": "algo-2"}
+    elif case == "duplicate_parent_conflict":
+        path = tmp_path / "projects" / "p" / "deploy" / "jobs" / "job-1" / "job.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        conflict = {"id": "job-1", "project_id": "p", "target": "sophon",
+                    "params": {"local_vendor_id": vendor["id"], "local_chip_id": "another-chip", "chip": "bm1684x"}}
+        path.write_text(json.dumps(conflict), encoding="utf-8")
+    elif case == "traversal":
+        payload = {"verification_dir": str(tmp_path / "projects" / "p" / "deployment" / "numeric-validations" / ".." / ".." / "unknown" / task_id)}
+    _numeric_task(tmp_path, task_id=task_id, job_id=job_id, namespace=namespace, payload=payload, receipt=receipt)
+    before = repo.conversion_catalog()
+    for action, record in [("delete", {}), ("update", {"sdk_code": "bm1688"})]:
+        with pytest.raises(PlatformError) as error:
+            mutate(repo, "chips", action, record, chip["id"], confirm_delete=True)
+        assert error.value.code == "CATALOG_REFERENCE_CHECK_FAILED"
+    assert repo.conversion_catalog() == before
+    detail = repo.conversion_catalog_references("chips", chip["id"], diagnostic=True)
+    assert detail["can_delete"] is False and detail["check_status"] == "UNVERIFIED"
