@@ -1,5 +1,11 @@
 # 既有功能保护与 Vue 试点边界
 
+## 2026-12-31 · Catalog 懒加载、算能首次受理门禁与寒武纪真实 Linux 交接（`5b34f36` / `3e6c523` / `4a60dab`）
+
+- **保持一致**：算法库卡片、转换记录弹窗/行内详情/独立详情路由与旧深链、行级「确认风险并继续」与普通算能续跑/诊断分离；Vue/Legacy 均使用服务端资格、原因与错误提示；Catalog 与独立 Vue SPA 两套正式入口、离线依赖完整性与异步加载反馈保留；寒武纪原生入口、固定 SDK/芯片/精度、`--pull=never`、UID 白名单/SO_PEERCRED、Worker 执行锚点、当前请求清理、路径隔离、无特权/无平台密钥；未改 VERSION、PR、CI workflow、保护文件或生产配置。
+- **发现差异（已修复）**：上一轮新增 `conversion-quality-open.ts` 被 ConversionHistory 与 ConversionDetailPanel 同时静态引用，Rollup 将其并入 ConversionHistory 共享块，Catalog manifest 因而缺少源路径动态入口 `ConversionHistory.vue`；现改用既有 `qualityRequest` prop 与独立详情路由一次性查询标记，恢复源路径动态入口且未弱化离线校验。算能首次确认此前接受 `verified=false` / 缺失证据内容身份，投影仍显示 `available=true`；现首次确认前拒绝缺失/不可读/摘要不符/未验证证据，列表/详情仅用零解压元数据/stat 提示，已有决策离线按身份只读回查且不重复创建；creating 无任务回执只读报未知。真实 Linux 验证发现 Worker 创建任务目录默认 `2755` 导致 runner 无法创建 `.magicmind-runner`；现 Worker 路径预建共享组 `2770` 交接根，runner 校验共享根而不 chown，仅创建每请求 `0770` 目录并规范产物 `0640`，权限不足 executor 前拒绝且无 `0777` 回退；预检要求 `work_root` `2770`。
+- **尚未核实/待批准**：真实 Docker daemon/Image ID、真实 MagicMind 1.14.2 镜像/SDK、MLU370-S4 板端仍分别 `NOT_VERIFIED`/`SDK_REAL_NOT_VERIFIED`/`HARDWARE_PENDING`；A3/A4 仍未批准；生产算能真实失败材料仍缺；未操作 A800/生产服务/正式数据。
+
 ## 2026-12-30 · 算能内容身份/记录行确认与寒武纪输出权限/双链路预检（`5e723e8` / `2cf1ebb`）
 
 - **保持一致**：菜单名称/分组/顺序、算法库卡片、转换记录行内/独立详情路由、算能普通续跑/诊断与人工确认续转两个独立动作、原失败证据/阈值/指标/终态/检查点身份与正式启用/硬件/外发资格边界；Vue 保留详情内的确认弹窗、风险确认文案、原请求身份回查、取消焦点返回与既有行详情；Legacy 部署转换与版本转换记录行沿用原日志/续跑/停止/下载入口；寒武纪原生 `MC_MAGICMIND_PYTHON`、固定 MagicMind 1.14.2/MLU370-S4/FP16 合同、`--pull=never`、UID 白名单/SO_PEERCRED、Worker 执行锚点、当前请求标签清理与读回、路径隔离、无 privileged/任意挂载/平台密钥；未改 Task 安全核心、数据库 Schema、部署空闲门禁、正式外发准入、VERSION、PR 或 CI workflow。
