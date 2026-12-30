@@ -128,6 +128,34 @@ def test_failed_sophon_result_binds_onnx_checkpoint_to_exact_attempt(tmp_path):
     assert "sophon_onnx_checkpoint" not in context.artifacts.values[(context.task.task_id, ref)]
 
 
+def test_failed_sophon_output_binding_keeps_formal_onnx_checkpoint_but_not_residual_bmodel_candidate(tmp_path):
+    from platform_core.deployment.sophon_checkpoint import BMODEL_CHECKPOINT, CHECKPOINT
+
+    context = _fake_context()
+    context.task.attempt = 2
+    work = tmp_path / "work"
+    work.mkdir()
+    onnx_record = {"name": "model.onnx", "size_bytes": 12, "sha256": "a" * 64}
+    evidence = {"job_id": context.task.task_id, "attempt": 2,
+                "identity": {"project_id": "p1"}, "onnx": onnx_record}
+    (work / CHECKPOINT).write_text(json.dumps(evidence), encoding="utf-8")
+    candidate = {
+        "source_identity": {"job_id": context.task.task_id}, "attempt": 2,
+        "checkpoint_identity": evidence["identity"], "onnx": onnx_record,
+        "compiler_numeric_status": "PASSED_SYNTHETIC_SOURCE_COMPARISON",
+        "tpu_ir_official_status": "PASSED",
+    }
+    (work / BMODEL_CHECKPOINT).write_text(json.dumps(candidate), encoding="utf-8")
+    job = {"id": context.task.task_id, "status": "failed", "target": "sophon",
+           "error_code": "SOPHON_OUTPUT_BINDING_FAILED"}
+    status, ref = _finalize_conversion_job(context, tmp_path / "job.json", job,
+                                           recovered_from_completed_work=False)
+    assert status is TaskStatus.FAILED
+    result = context.artifacts.values[(context.task.task_id, ref)]
+    assert result["sophon_onnx_checkpoint"]["attempt"] == 2
+    assert "sophon_bmodel_checkpoint" not in result
+
+
 def test_hardware_blocked_sophon_conversion_still_registers_its_artifact(tmp_path, monkeypatch):
     """A converted-but-hardware-unverified sophon job is a deliverable artifact.
 

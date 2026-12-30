@@ -256,25 +256,37 @@ def test_sophon_cleanup_lifecycle_keeps_original_input_and_only_uses_current_tas
         assert not (out / "sophon_validation.json").exists()
         return
 
-    if mode in {"top-output-missing", "top-output-shape", "top-output-dtype", "top-output-nonfinite"}:
+    if mode == "top-output-missing":
         with pytest.raises(worker.ConversionError) as raised:
             build()
-        assert raised.value.code == "SOPHON_TRANSFORM_NUMERIC_FAILED"
+        assert raised.value.code == "SOPHON_OUTPUT_BINDING_FAILED"
+        assert "TOP 参考输出归档" in str(raised.value)
+        assert actions == ["transform"]
+    elif mode in {"top-output-shape", "top-output-dtype", "top-output-nonfinite"}:
+        with pytest.raises(worker.ConversionError) as raised:
+            build()
+        assert raised.value.code == "SOPHON_OUTPUT_STRUCTURE_FAILED"
         assert actions == ["transform"]
     elif mode == "input-replaced":
         with pytest.raises(worker.ConversionError) as raised:
             build()
-        assert raised.value.code == "SOPHON_TRANSFORM_NUMERIC_FAILED"
+        assert raised.value.code == "SOPHON_NUMERIC_EVIDENCE_FAILED"
         assert actions == ["transform"]
     elif mode == "tpu-output-missing":
         with pytest.raises(worker.ConversionError) as raised:
             build()
-        assert raised.value.code == "SOPHON_TPU_IR_NUMERIC_FAILED"
+        assert raised.value.code == "SOPHON_OUTPUT_BINDING_FAILED"
+        assert "TPU IR" in str(raised.value)
         assert actions == ["transform", "deploy"]
-    elif mode in {"fp16-top-tpu-different", "fp32-top-tpu-different", "stale-report"}:
+    elif mode in {"fp16-top-tpu-different", "fp32-top-tpu-different"}:
         with pytest.raises(worker.ConversionError) as raised:
             build()
         assert raised.value.code == "SOPHON_TPU_IR_NUMERIC_FAILED"
+        assert actions == ["transform", "deploy"]
+    elif mode == "stale-report":
+        with pytest.raises(worker.ConversionError) as raised:
+            build()
+        assert raised.value.code == "SOPHON_NUMERIC_EVIDENCE_FAILED"
         assert actions == ["transform", "deploy"]
     elif mode == "bmodel-output-different":
         with pytest.raises(worker.ConversionError) as raised:

@@ -578,7 +578,7 @@ def test_transform_failure_replay_and_candidate_boundary(tmp_path, monkeypatch, 
         assert actions == ["top"] * 4 + ["deploy", "simulate"]
         assert (tmp_path / "sophon_candidate.json").is_file() == (mode == "simulation_timeout")
     elif mode == "simulation_bad_tensor":
-        assert raised.value.code == "SOPHON_BMODEL_NUMERIC_FAILED"
+        assert raised.value.code == "SOPHON_OUTPUT_STRUCTURE_FAILED"
         assert not (tmp_path / "sophon_candidate.json").exists()
     else:
         assert raised.value.code == "SOPHON_TRANSFORM_NUMERIC_FAILED"

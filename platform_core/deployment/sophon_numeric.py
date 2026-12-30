@@ -2,7 +2,9 @@
 
 import csv
 import hashlib
+import io
 import re
+import zipfile
 from pathlib import Path
 
 from platform_core.conversion import file_record
@@ -37,6 +39,71 @@ FP16_MIN_NORMAL = 2.0 ** -14
 NEAR_ZERO = FP16_MIN_NORMAL
 NEAR_ZERO_ERROR = 4 * FP16_MIN_SUBNORMAL
 NEAR_ZERO_MEAN_ERROR = 2 * FP16_MIN_SUBNORMAL
+
+OUTPUT_MAPPING_SCHEMA = "sophon-output-mapping-v1"
+SDK_OUTPUT_ALIAS_SUFFIXES = ("", "_f32", "_Concat", "_Concat_f32")
+OUTPUT_REPRESENTATION_ROLES = frozenset({"final", "quantized", "dequantized"})
+
+
+class SophonOutputError(ValueError):
+    """Base class for structured Sophon final-output failures."""
+
+    category = "output"
+
+    def __init__(self, message, *, stage="", expected="", expected_shape=None,
+                 expected_dtype=None, candidates=None, cause="", file_state=""):
+        super().__init__(message)
+        self.stage = stage
+        self.expected = expected
+        self.expected_shape = expected_shape
+        self.expected_dtype = expected_dtype
+        self.candidates = list(candidates or [])
+        self.cause = cause
+        self.file_state = file_state
+
+    def as_evidence(self):
+        return {
+            "category": self.category, "stage": self.stage,
+            "expected": self.expected, "expected_shape": self.expected_shape,
+            "expected_dtype": self.expected_dtype, "candidates": self.candidates,
+            "cause": self.cause, "file_state": self.file_state,
+        }
+
+
+class FinalOutputBindingError(SophonOutputError):
+    category = "output_binding"
+
+
+class FinalOutputStructureError(SophonOutputError):
+    category = "output_structure"
+
+
+class NumericEvidenceError(ValueError):
+    category = "numeric_evidence"
+
+    def __init__(self, message, *, stage="", cause=""):
+        super().__init__(message)
+        self.stage = stage
+        self.cause = cause
+
+    def as_evidence(self):
+        return {"category": self.category, "stage": self.stage, "cause": self.cause}
+
+
+class NumericToleranceError(ValueError):
+    category = "numeric_tolerance"
+
+    def __init__(self, message, *, stage="", failed_outputs=(), tolerance="", report=""):
+        super().__init__(message)
+        self.stage = stage
+        self.failed_outputs = list(failed_outputs)
+        self.tolerance = tolerance
+        self.report = report
+
+    def as_evidence(self):
+        return {"category": self.category, "stage": self.stage,
+                "failed_outputs": self.failed_outputs, "tolerance": self.tolerance,
+                "report": self.report}
 
 
 def _near_zero_metrics(scores_a, scores_b, *, fp16: bool):
@@ -166,25 +233,293 @@ def compare_detector_outputs(reference, converted, *, class_count, input_extent,
             "coordinate_budget": coordinate_budget, "score_budget": score_budget}
 
 
-def bind_final_outputs(required, actual, *, allow_additional=False):
-    """Resolve only ONNX output names and the audited SDK's output suffixes."""
-    required = list(required)
-    actual = list(actual)
-    if (not required or not actual or any(not isinstance(name, str) or not name.strip() for name in required + actual)
-            or len(set(required)) != len(required) or len(set(actual)) != len(actual)):
-        raise ValueError("BMODEL 最终输出名称集合为空、重复或无效")
-    names = set(actual)
-    bound = {}
+def _metadata_entry(metadata, name):
+    item = (metadata or {}).get(name)
+    if not isinstance(item, dict):
+        return {"name": name, "shape": None, "dtype": None}
+    shape = item.get("shape")
+    if shape is not None:
+        try:
+            shape = [int(value) for value in shape]
+        except (TypeError, ValueError):
+            shape = None
+    dtype = item.get("dtype")
+    return {"name": name, "shape": shape, "dtype": str(dtype) if dtype is not None else None}
+
+
+def _contract_facts(contracts, name):
+    item = (contracts or {}).get(name)
+    if not isinstance(item, dict):
+        return None, None
+    shape = item.get("shape")
+    try:
+        shape = [int(value) for value in shape] if shape is not None else None
+    except (TypeError, ValueError):
+        shape = None
+    dtype = item.get("dtype")
+    return shape, (str(dtype) if dtype is not None else None)
+
+
+def _candidate_text(candidates, limit=12):
+    rows = []
+    for item in candidates[:limit]:
+        shape = item.get("shape")
+        shape_text = "x".join(str(value) for value in shape) if shape is not None else "未知"
+        rows.append(f"{item.get('name')}(shape={shape_text}, dtype={item.get('dtype') or '未知'})")
+    if len(candidates) > limit:
+        rows.append(f"...等 {len(candidates)} 项")
+    return ", ".join(rows) if rows else "无"
+
+
+def _output_noun(required):
+    return "单输出" if len(required) == 1 else "多输出"
+
+
+def _candidates_for(name, actual):
+    aliases = {name + suffix for suffix in SDK_OUTPUT_ALIAS_SUFFIXES}
+    return [item for item in actual if item in aliases]
+
+
+def _normalize_compiler_mapping(compiler_mapping, required, actual, metadata, stage):
+    if (not isinstance(compiler_mapping, dict)
+            or compiler_mapping.get("schema") != OUTPUT_MAPPING_SCHEMA
+            or not isinstance(compiler_mapping.get("source"), str)
+            or not compiler_mapping["source"].strip()):
+        raise NumericEvidenceError(
+            "可信编译器输出映射证据格式无效或缺少统一 schema/source",
+            stage=stage, cause="invalid_compiler_mapping_evidence")
+    outputs = compiler_mapping.get("outputs")
+    if not isinstance(outputs, dict) or set(outputs) != set(required):
+        raise FinalOutputBindingError(
+            f"最终输出归属失败[{stage}]：可信编译器映射输出集合与源 ONNX 合同不一致",
+            stage=stage, expected=", ".join(required), cause="compiler_mapping_output_set_mismatch")
+    actual_set = set(actual)
+    physical_owner, name_owner, normalized = {}, {}, {}
     for name in required:
-        aliases = {name, name + "_f32", name + "_Concat", name + "_Concat_f32"}
-        matches = [candidate for candidate in actual if candidate in aliases]
-        if len(matches) != 1:
-            raise ValueError(f"BMODEL 最终输出缺失、歧义或别名冲突：{name}")
-        bound[name] = matches[0]
-    if (len(bound) != len(required) or len(set(bound.values())) != len(required)
-            or (not allow_additional and set(bound.values()) != names)):
-        raise ValueError("BMODEL 最终输出集合与源 ONNX 合同不一致")
-    return bound
+        entry = outputs.get(name)
+        if not isinstance(entry, dict):
+            raise NumericEvidenceError(f"可信编译器映射条目无效：{name}", stage=stage,
+                                       cause="invalid_compiler_mapping_entry")
+        physical_id = entry.get("physical_id")
+        if not isinstance(physical_id, str) or not physical_id.strip():
+            raise NumericEvidenceError(f"可信编译器映射缺少物理输出标识：{name}", stage=stage,
+                                       cause="missing_physical_output_id")
+        if physical_id in physical_owner:
+            raise FinalOutputBindingError(
+                f"最终输出归属失败[{stage}]：同一物理输出标识 {physical_id} 被复用于 {physical_owner[physical_id]} 与 {name}",
+                stage=stage, expected=name, cause="physical_output_reused")
+        physical_owner[physical_id] = name
+        final = entry.get("final")
+        if not isinstance(final, str) or final not in actual_set:
+            raise FinalOutputBindingError(
+                f"最终输出归属失败[{stage}]：映射指定最终输出 {final!r} 不存在于实际候选 {_candidate_text([_metadata_entry(metadata, item) for item in actual])}",
+                stage=stage, expected=name,
+                candidates=[_metadata_entry(metadata, item) for item in actual],
+                cause="compiler_mapping_final_missing")
+        raw_representations = entry.get("representations")
+        if raw_representations is None:
+            raw_representations = [{"name": final, "role": "final"}]
+        if not isinstance(raw_representations, list) or not raw_representations:
+            raise NumericEvidenceError(f"可信编译器映射缺少表示证据：{name}", stage=stage,
+                                       cause="missing_representation_evidence")
+        representations, seen = [], set()
+        for raw in raw_representations:
+            if not isinstance(raw, dict):
+                raise NumericEvidenceError(f"可信编译器映射表示证据无效：{name}", stage=stage,
+                                           cause="invalid_representation_evidence")
+            member, role = raw.get("name"), raw.get("role")
+            if not isinstance(member, str) or member not in actual_set:
+                raise FinalOutputBindingError(
+                    f"最终输出归属失败[{stage}]：映射成员 {member!r} 不存在于实际候选 {_candidate_text([_metadata_entry(metadata, item) for item in actual])}",
+                    stage=stage, expected=name,
+                    candidates=[_metadata_entry(metadata, item) for item in actual],
+                    cause="compiler_mapping_member_missing")
+            if role not in OUTPUT_REPRESENTATION_ROLES:
+                raise NumericEvidenceError(
+                    f"可信编译器映射成员角色无效：{name} -> {member} role={role!r}",
+                    stage=stage, cause="invalid_representation_role")
+            if member in seen:
+                raise FinalOutputBindingError(
+                    f"最终输出归属失败[{stage}]：映射成员重复：{member}", stage=stage,
+                    expected=name, candidates=[_metadata_entry(metadata, member)],
+                    cause="duplicate_mapping_member")
+            if member in name_owner:
+                raise FinalOutputBindingError(
+                    f"最终输出归属失败[{stage}]：成员 {member} 同时映射到 {name_owner[member]} 与 {name}，拒绝一张量复用为两个不同输出",
+                    stage=stage, expected=name, candidates=[_metadata_entry(metadata, member)],
+                    cause="shared_mapping_member")
+            info = _metadata_entry(metadata, member)
+            if raw.get("shape") is not None and info["shape"] is not None:
+                try:
+                    declared_shape = [int(value) for value in raw["shape"]]
+                except (TypeError, ValueError) as error:
+                    raise NumericEvidenceError(
+                        f"可信编译器映射成员 shape 无效：{name} -> {member}", stage=stage,
+                        cause="invalid_mapping_shape") from error
+                if declared_shape != info["shape"]:
+                    raise NumericEvidenceError(
+                        f"可信编译器映射成员 shape 与归档不一致：{name} -> {member}",
+                        stage=stage, cause="mapping_member_shape_mismatch")
+            if raw.get("dtype") is not None and info["dtype"] is not None and str(raw["dtype"]) != info["dtype"]:
+                raise NumericEvidenceError(
+                    f"可信编译器映射成员 dtype 与归档不一致：{name} -> {member}",
+                    stage=stage, cause="mapping_member_dtype_mismatch")
+            seen.add(member)
+            name_owner[member] = name
+            representations.append({"name": member, "role": role,
+                                    "shape": info["shape"], "dtype": info["dtype"]})
+        finals = [item for item in representations if item["name"] == final]
+        if len(finals) != 1:
+            raise FinalOutputBindingError(
+                f"最终输出归属失败[{stage}]：映射最终表示缺失或重复：{name} -> {final}",
+                stage=stage, expected=name, candidates=[_metadata_entry(metadata, final)],
+                cause="compiler_mapping_final_representation_missing")
+        normalized[name] = {"physical_id": physical_id, "final": final,
+                            "final_role": finals[0]["role"], "representations": representations,
+                            "source": compiler_mapping["source"].strip()}
+    return normalized
+
+
+def resolve_final_output_mapping(required, actual, *, contracts=None, metadata=None,
+                                 allow_additional=False, compiler_mapping=None,
+                                 semantic_confirmed=False, stage=""):
+    """Resolve source ONNX outputs to one archive with an explicit mapping contract.
+
+    Trusted compiler mappings win; exact names and a single SDK alias are used only
+    when no mapping is supplied. Multiple alias candidates are never merged by shape
+    or value equality. Only a single-output contract with independent structural,
+    layout, type and semantic confirmation can select one conforming candidate.
+    """
+    required = list(required) if isinstance(required, (list, tuple)) else []
+    actual = list(actual) if isinstance(actual, (list, tuple)) else []
+    label = stage or "未提供阶段"
+    if (not required or not actual
+            or any(not isinstance(name, str) or not name.strip() for name in required + actual)
+            or len(set(required)) != len(required) or len(set(actual)) != len(actual)):
+        raise FinalOutputBindingError(
+            "最终输出归属失败：期望或实际输出名称为空、重复或无效", stage=label,
+            candidates=[_metadata_entry(metadata, item) for item in actual[:12]],
+            cause="invalid_output_name_inventory")
+    meta = {item: _metadata_entry(metadata, item) for item in actual}
+    contracts = contracts or {}
+    if compiler_mapping is not None:
+        mapped = _normalize_compiler_mapping(compiler_mapping, required, actual, metadata, label)
+        outputs, bindings, consumed = {}, {}, set()
+        for name in required:
+            entry = mapped[name]
+            final = entry["final"]
+            exp_shape, exp_dtype = _contract_facts(contracts, name)
+            if name in actual and final != name:
+                raise FinalOutputBindingError(
+                    f"最终输出归属失败[{label}]：可信编译器映射将 {name} 指向 {final}，与精确名称 {name} 冲突",
+                    stage=label, expected=name, expected_shape=exp_shape, expected_dtype=exp_dtype,
+                    candidates=[meta[final], meta[name]],
+                    cause="compiler_mapping_exact_name_conflict")
+            consumed.update(item["name"] for item in entry["representations"])
+            outputs[name] = final
+            bindings[name] = {
+                "actual": final, "selection": "compiler_mapping",
+                "physical_id": entry["physical_id"], "mapping_source": entry["source"],
+                "representations": entry["representations"],
+                "candidates": [meta[item] for item in _candidates_for(name, actual)],
+                "expected": {"shape": exp_shape, "dtype": exp_dtype},
+                "rejected_candidates": [],
+            }
+        extras = [item for item in actual if item not in consumed]
+        if extras and not allow_additional:
+            raise FinalOutputBindingError(
+                f"最终输出归属失败[{label}]：输出集合与源 ONNX 合同不一致，存在未绑定成员：{_candidate_text([meta[item] for item in extras])}",
+                stage=label, expected=", ".join(required),
+                candidates=[meta[item] for item in extras], cause="unexpected_outputs")
+        return {"schema": OUTPUT_MAPPING_SCHEMA, "stage": label,
+                "mapping_source": "compiler_mapping", "outputs": outputs,
+                "bindings": bindings, "extra_outputs": [meta[item] for item in extras]}
+
+    candidates_by_required, owner = {}, {}
+    for name in required:
+        matches = _candidates_for(name, actual)
+        candidates_by_required[name] = matches
+        for candidate in matches:
+            if candidate in owner and owner[candidate] != name:
+                raise FinalOutputBindingError(
+                    f"最终输出归属失败[{label}]：实际成员 {candidate} 同时匹配 {owner[candidate]} 与 {name}，拒绝一张量复用为两个不同输出",
+                    stage=label, expected=name, candidates=[meta[candidate]],
+                    cause="shared_alias_candidate")
+            owner[candidate] = name
+    outputs, bindings, used, consumed = {}, {}, {}, set()
+    for name in required:
+        matches = candidates_by_required[name]
+        exp_shape, exp_dtype = _contract_facts(contracts, name)
+        rejected = []
+        if name in actual:
+            chosen, basis = name, "exact_name"
+        elif len(matches) == 1:
+            chosen, basis = matches[0], "sdk_alias"
+        elif not matches:
+            all_candidates = [meta[item] for item in actual]
+            raise FinalOutputBindingError(
+                f"最终输出归属失败[{label}]：{_output_noun(required)}合同期望最终输出 {name} 缺失；实际候选：{_candidate_text(all_candidates)}",
+                stage=label, expected=name, expected_shape=exp_shape,
+                expected_dtype=exp_dtype, candidates=all_candidates,
+                cause="missing_expected_output")
+        else:
+            competing = [meta[item] for item in matches]
+            if len(required) == 1 and semantic_confirmed and exp_shape is not None and exp_dtype is not None:
+                conforming = [item for item in matches
+                              if meta[item]["shape"] == exp_shape and meta[item]["dtype"] == exp_dtype]
+                if len(conforming) == 1:
+                    chosen = conforming[0]
+                    basis = "single_output_structure_type_semantics_confirmed"
+                    rejected = [{"reason": "contract_shape_or_dtype_mismatch", **meta[item]}
+                                for item in matches if item != chosen]
+                    consumed.update(item for item in matches if item != chosen)
+                else:
+                    raise FinalOutputBindingError(
+                        f"最终输出归属失败[{label}]：{_output_noun(required)}合同期望最终输出 {name}，SDK 别名候选竞争：{_candidate_text(competing)}；独立确认后符合结构/类型/语义的候选数为 {len(conforming)}，且无同物理输出编译器映射证据",
+                        stage=label, expected=name, expected_shape=exp_shape,
+                        expected_dtype=exp_dtype, candidates=competing,
+                        cause="competing_sdk_alias_candidates")
+            else:
+                raise FinalOutputBindingError(
+                    f"最终输出归属失败[{label}]：{_output_noun(required)}合同期望最终输出 {name}，SDK 别名候选竞争：{_candidate_text(competing)}；缺少可信编译器映射证明别名指向同一物理输出",
+                    stage=label, expected=name, expected_shape=exp_shape,
+                    expected_dtype=exp_dtype, candidates=competing,
+                    cause="competing_sdk_alias_candidates")
+        if chosen in used:
+            raise FinalOutputBindingError(
+                f"最终输出归属失败[{label}]：成员 {chosen} 被复用于 {used[chosen]} 与 {name}，拒绝一张量复用为两个不同输出",
+                stage=label, expected=name, candidates=[meta[chosen]],
+                cause="shared_bound_output")
+        used[chosen] = name
+        consumed.add(chosen)
+        outputs[name] = chosen
+        bindings[name] = {
+            "actual": chosen, "selection": basis,
+            "expected": {"shape": exp_shape, "dtype": exp_dtype},
+            "candidates": [meta[item] for item in matches],
+            "rejected_candidates": rejected,
+            "representations": [{"name": chosen, "role": "final",
+                                 "shape": meta[chosen]["shape"], "dtype": meta[chosen]["dtype"]}],
+        }
+    extras = [item for item in actual if item not in consumed]
+    if extras and not allow_additional:
+        raise FinalOutputBindingError(
+            f"最终输出归属失败[{label}]：输出集合与源 ONNX 合同不一致，存在未绑定成员：{_candidate_text([meta[item] for item in extras])}",
+            stage=label, expected=", ".join(required),
+            candidates=[meta[item] for item in extras], cause="unexpected_outputs")
+    return {"schema": OUTPUT_MAPPING_SCHEMA, "stage": label,
+            "mapping_source": "platform_contract", "outputs": outputs,
+            "bindings": bindings, "extra_outputs": [meta[item] for item in extras]}
+
+
+def bind_final_outputs(required, actual, *, allow_additional=False, metadata=None,
+                       contracts=None, compiler_mapping=None, semantic_confirmed=False, stage=""):
+    """Resolve only exact ONNX output names, audited SDK aliases or an explicit
+    trusted compiler output mapping/independent single-output confirmation."""
+    return resolve_final_output_mapping(
+        required, actual, contracts=contracts, metadata=metadata,
+        allow_additional=allow_additional, compiler_mapping=compiler_mapping,
+        semantic_confirmed=semantic_confirmed, stage=stage)["outputs"]
 
 
 def source_output_contract(onnx_path):
@@ -195,80 +530,200 @@ def source_output_contract(onnx_path):
 
     graph = onnx.load(str(onnx_path), load_external_data=False).graph
     if not graph.output:
-        raise ValueError("源 ONNX 未声明最终输出合同")
+        raise ValueError("该 ONNX 未声明最终输出合同")
     names = [item.name for item in graph.output]
     if any(not isinstance(name, str) or not name.strip() for name in names) or len(set(names)) != len(names):
-        raise ValueError("源 ONNX 最终输出名称重复或无效")
+        raise ValueError("该 ONNX 最终输出名称重复或无效")
     contract = {}
     for item in graph.output:
         tensor = item.type.tensor_type
         if not tensor.HasField("shape"):
-            raise ValueError(f"源 ONNX 输出缺少形状合同：{item.name}")
+            raise ValueError(f"该 ONNX 输出缺少形状合同：{item.name}")
         dims = []
         for dim in tensor.shape.dim:
             if dim.HasField("dim_value") and int(dim.dim_value) > 0:
                 dims.append(int(dim.dim_value))
             else:
-                raise ValueError(f"源 ONNX 输出含动态维度且无同输入运行时证据：{item.name}")
+                raise ValueError(f"该 ONNX 输出含动态维度且无同输入运行时证据：{item.name}")
         try:
             dtype = np.dtype(helper.tensor_dtype_to_np_dtype(tensor.elem_type))
         except Exception as error:
-            raise ValueError(f"源 ONNX 输出 dtype 不支持：{item.name}") from error
+            raise ValueError(f"该 ONNX 输出 dtype 不支持：{item.name}") from error
         contract[item.name] = {"shape": tuple(dims), "dtype": dtype.str}
     return contract
 
 
-def validate_final_output_archive(path, contract, *, allow_additional=False):
+def _archive_metadata(path):
+    import numpy as np
+
+    path = Path(path)
+    if path.is_symlink() or not path.is_file():
+        raise FinalOutputStructureError(
+            f"最终输出归档结构失败：文件缺失、不是普通文件或为符号链接：{path.name}",
+            stage="归档结构", cause="archive_missing_or_symlink",
+            file_state="missing_or_symlink")
+    if path.stat().st_size <= 0:
+        raise FinalOutputStructureError(
+            f"最终输出归档结构失败：文件为空：{path.name}", stage="归档结构",
+            cause="archive_empty", file_state="empty")
+    try:
+        with zipfile.ZipFile(path) as archive:
+            infos = [info for info in archive.infolist() if info.filename.endswith(".npy")]
+            raw_names = [info.filename[:-4] for info in infos]
+            if any(not name for name in raw_names):
+                raise FinalOutputStructureError(
+                    f"最终输出归档结构失败：成员名称无效：{path.name}", stage="归档结构",
+                    cause="invalid_member_name", file_state="invalid")
+            if len(set(raw_names)) != len(raw_names):
+                duplicate = sorted({name for name in raw_names if raw_names.count(name) > 1})
+                raise FinalOutputStructureError(
+                    f"最终输出归档结构失败：NPZ 成员名称重复：{', '.join(duplicate)}",
+                    stage="归档结构", expected=", ".join(duplicate),
+                    cause="duplicate_npz_members", file_state="duplicate_members")
+            metadata = {}
+            for info, name in zip(infos, raw_names):
+                shape, dtype = None, None
+                try:
+                    with archive.open(info) as stream:
+                        version = np.lib.format.read_magic(stream)
+                        if version == (1, 0):
+                            shape, _, dtype = np.lib.format.read_array_header_1_0(stream)
+                        elif version == (2, 0):
+                            shape, _, dtype = np.lib.format.read_array_header_2_0(stream)
+                        else:
+                            with np.load(io.BytesIO(archive.read(info)), allow_pickle=False) as array:
+                                shape, dtype = array.shape, array.dtype
+                    metadata[name] = {"shape": [int(value) for value in shape], "dtype": dtype.str}
+                except Exception as error:
+                    raise FinalOutputStructureError(
+                        f"最终输出归档结构失败：无法读取成员头 {name}：{error}",
+                        stage="归档结构", expected=name, cause="invalid_npy_member",
+                        file_state="unreadable_member") from error
+            return metadata
+    except FinalOutputStructureError:
+        raise
+    except (OSError, zipfile.BadZipFile, ValueError) as error:
+        raise FinalOutputStructureError(
+            f"最终输出归档结构失败：无法读取 NPZ 归档 {path.name}：{error}",
+            stage="归档结构", cause="invalid_npz_archive", file_state="unreadable") from error
+
+
+def validate_final_output_archive(path, contract, *, allow_additional=False,
+                                  compiler_mapping=None, semantic_confirmed=False,
+                                  return_evidence=False, stage=""):
     """Strictly bind and validate one actual archive against the source ONNX outputs."""
     import numpy as np
 
-    with np.load(path, allow_pickle=False) as archive:
-        files = list(archive.files)
-        bound = bind_final_outputs(list(contract), files, allow_additional=allow_additional)
-        for source_name, actual_name in bound.items():
-            value = archive[actual_name]
-            expected = contract[source_name]
-            if (value.shape != tuple(expected["shape"]) or value.dtype != np.dtype(expected["dtype"])
-                    or not value.size or not np.isfinite(value).all()):
-                raise ValueError(f"最终输出与源 ONNX 合同不一致：{source_name}")
-        return bound
+    path = Path(path)
+    stage_label = stage or "归档校验"
+    metadata = _archive_metadata(path)
+    mapping = resolve_final_output_mapping(
+        list(contract), list(metadata), contracts=contract, metadata=metadata,
+        allow_additional=allow_additional, compiler_mapping=compiler_mapping,
+        semantic_confirmed=semantic_confirmed, stage=stage_label)
+    bound = mapping["outputs"]
+    try:
+        with np.load(path, allow_pickle=False) as archive:
+            if list(archive.files) != list(metadata):
+                raise FinalOutputStructureError(
+                    f"最终输出归档结构失败：成员列表在读取期间变化：{path.name}",
+                    stage=stage_label, cause="archive_members_changed",
+                    file_state="changed")
+            for source_name, actual_name in bound.items():
+                value = archive[actual_name]
+                expected = contract[source_name]
+                if (value.shape != tuple(expected["shape"])
+                        or value.dtype != np.dtype(expected["dtype"])
+                        or not value.size or not np.isfinite(value).all()):
+                    raise FinalOutputStructureError(
+                        f"最终输出结构校验失败[{stage_label}]：{source_name} -> {actual_name} "
+                        f"期望 shape={tuple(expected['shape'])}, dtype={expected['dtype']}；"
+                        f"实际 shape={tuple(value.shape)}, dtype={value.dtype}, "
+                        f"非空={bool(value.size)}, 全有限={bool(np.isfinite(value).all())}",
+                        stage=stage_label, expected=source_name,
+                        expected_shape=list(expected["shape"]), expected_dtype=str(expected["dtype"]),
+                        candidates=[metadata[actual_name]], cause="contract_shape_dtype_or_finite_mismatch",
+                        file_state="member_invalid")
+    except FinalOutputStructureError:
+        raise
+    except (OSError, zipfile.BadZipFile, ValueError) as error:
+        raise FinalOutputStructureError(
+            f"最终输出归档结构失败：读取实际数组失败：{error}",
+            stage=stage_label, cause="archive_read_failed") from error
+    return mapping if return_evidence else bound
 
 
 def compare_sophon_outputs(onnx, left_output, right_output, *, command, required_outputs,
                             tolerance, stage, report_path=None, allow_additional_left=False,
-                            allow_additional_right=False):
+                            allow_additional_right=False, semantic_confirmed=False,
+                            compiler_mapping=None, return_mapping=False):
     """Compare every declared final output using an actual, complete npz_tool report."""
     import numpy as np
 
     contract = source_output_contract(onnx)
     if list(required_outputs) != list(contract):
-        raise ValueError("比较请求的输出列表与冻结源 ONNX 合同不一致")
+        raise FinalOutputBindingError("比较请求的输出列表与冻结的 ONNX 合同不一致",
+                                      stage=stage, cause="required_outputs_contract_mismatch")
     left_path, right_path = Path(left_output), Path(right_output)
     if left_path.is_symlink() or right_path.is_symlink():
-        raise ValueError("阶段数值比较输入不允许符号链接")
+        raise FinalOutputStructureError("阶段数值比较输入不允许符号链接",
+                                        stage=stage, cause="comparison_input_symlink")
     left_record, right_record = file_record(left_path), file_record(right_path)
-    bound_left = validate_final_output_archive(
-        left_path, contract, allow_additional=allow_additional_left)
-    bound_right = validate_final_output_archive(
-        right_path, contract, allow_additional=allow_additional_right)
+    left_mapping = validate_final_output_archive(
+        left_path, contract, allow_additional=allow_additional_left,
+        compiler_mapping=compiler_mapping, semantic_confirmed=semantic_confirmed,
+        return_evidence=True, stage=f"{stage}（左侧）")
+    right_mapping = validate_final_output_archive(
+        right_path, contract, allow_additional=allow_additional_right,
+        compiler_mapping=compiler_mapping, semantic_confirmed=semantic_confirmed,
+        return_evidence=True, stage=f"{stage}（右侧参考）")
+    bound_left, bound_right = left_mapping["outputs"], right_mapping["outputs"]
     if bound_left != bound_right:
-        raise ValueError("阶段输出与参考的实际最终输出名称映射不一致")
+        raise FinalOutputBindingError(
+            f"阶段输出与参考的实际最终输出名称映射不一致：左侧={bound_left}，右侧={bound_right}",
+            stage=stage, expected=", ".join(contract), cause="left_right_mapping_mismatch")
     with np.load(left_path, allow_pickle=False) as left, np.load(right_path, allow_pickle=False) as right:
         left_files, right_files = list(left.files), list(right.files)
     common = set(left_files) & set(right_files)
     if not set(bound_left.values()) <= common:
-        raise ValueError("阶段数值比较的空交集或遗漏最终输出")
+        raise FinalOutputStructureError(
+            "阶段数值比较的空交集或遗漏最终输出", stage=stage,
+            expected=", ".join(bound_left.values()), cause="empty_or_missing_final_intersection")
     report = Path(report_path) if report_path is not None else right_path.with_suffix(".csv")
     report.unlink(missing_ok=True)
-    command("npz_tool", "compare", str(left_path), str(right_path), "--tolerance", tolerance,
-            "--forall", "--save", str(report), stage=stage)
-    failed = read_official_comparison(report, common)
+    command_error = None
+    try:
+        command("npz_tool", "compare", str(left_path), str(right_path), "--tolerance", tolerance,
+                "--forall", "--save", str(report), stage=stage)
+    except Exception as error:
+        command_error = error
+    if not report.is_file() or report.is_symlink():
+        raise NumericEvidenceError(
+            f"官方数值比较未产生完整可读报告：{stage}", stage=stage,
+            cause="comparison_report_missing") from command_error
+    try:
+        failed = read_official_comparison(report, common)
+    except Exception as error:
+        raise NumericEvidenceError(
+            f"官方数值比较报告不完整或格式无效：{error}", stage=stage,
+            cause="comparison_report_invalid") from (command_error or error)
     if failed:
-        raise ValueError(f"阶段数值比较存在未通过输出：{', '.join(sorted(failed))}")
+        raise NumericToleranceError(
+            f"阶段数值比较存在未通过输出：{', '.join(sorted(failed))}",
+            stage=stage, failed_outputs=sorted(failed), tolerance=tolerance, report=str(report))
+    if command_error is not None:
+        raise NumericEvidenceError(
+            f"官方数值比较命令失败但报告声称全部通过，证据不一致：{command_error}",
+            stage=stage, cause="comparison_command_report_mismatch") from command_error
     if (file_record(left_path) != left_record or file_record(right_path) != right_record
             or report.is_symlink()):
-        raise ValueError("阶段数值比较期间输入或报告身份发生变化")
-    return file_record(report)
+        raise NumericEvidenceError("阶段数值比较期间输入或报告身份发生变化",
+                                   stage=stage, cause="comparison_identity_changed")
+    record = file_record(report)
+    if return_mapping:
+        return record, {"schema": OUTPUT_MAPPING_SCHEMA, "stage": stage,
+                        "left": left_mapping, "right": right_mapping}
+    return record
 
 
 def require_synthetic_sample_set(evidence):
