@@ -129,24 +129,36 @@ function openDatasets(){
   datasetExclusions.value=current.filteredAll?[...(current.excludedItems||[])]:undefined;
   datasets.value=true;
 }
+const uploadSourcesFailed=ref(false);
 function uploadSourceOptions(){
-  const rows=uploadSources.value.length?uploadSources.value:[{id:'default_local',name:'平台本地存储',enabled:true,is_default:true}];
+  const rows=uploadSources.value;
   const options=rows.filter(row=>row.enabled).map(row=>({id:row.id,name:row.name||row.id}));
-  if(!options.length)options.push({id:'default_local',name:'平台本地存储'});
-  return options;
+  if(options.length)return options;
+  if(uploadSourcesFailed.value||uploadSourcesError.value)return [];
+  return [{id:'default_local',name:'平台本地存储'}];
 }
+function retryUploadSources(){uploadSourcesLoaded.value=false;uploadSourcesFailed.value=false;uploadSourcesError.value='';void loadUploadSources()}
 async function loadUploadSources(){
   if(uploadSourcesLoaded.value)return;
-  uploadSourcesLoaded.value=true;uploadSourcesError.value='';
+  uploadSourcesLoaded.value=true;uploadSourcesError.value='';uploadSourcesFailed.value=false;
+  const requested=typeof route.query.target_storage_source_id==='string'?route.query.target_storage_source_id:'';
+  const explicitRequest=requested||(uploadSource.value!=='default_local'?uploadSource.value:'');
   try{
     const result=await request<{items:StorageSource[]}>(storageSourcesUrl,{signal:controller.signal});
+    if(controller.signal.aborted)return;
     if(!Array.isArray(result.items))throw new Error('存储来源响应无效');
     uploadSources.value=result.items.map(row=>({id:row.id,name:row.name||row.id,enabled:row.enabled!==false,is_default:row.is_default===true}));
     const options=uploadSourceOptions();
-    if(!options.some(row=>row.id===uploadSource.value))uploadSource.value=(options.find(row=>row.id==='default_local')||options.find(row=>row.id==='default_local')||options[0]||{id:'default_local'}).id;
+    if(explicitRequest&&!options.some(row=>row.id===explicitRequest)){
+      uploadSource.value=explicitRequest;
+      uploadSourcesError.value='所选保存位置不可用或未启用，请重新选择保存位置。';
+      return;
+    }
+    if(!options.some(row=>row.id===uploadSource.value))uploadSource.value=(options.find(row=>row.id==='default_local')||options[0]||{id:'default_local'}).id;
   }catch(cause){
-    uploadSourcesError.value='保存位置读取失败，将使用平台本地存储。';
-    if(!controller.signal.aborted)uploadSources.value=[];
+    if(controller.signal.aborted)return;
+    uploadSourcesError.value='保存位置读取失败，请重新选择保存位置后再上传。';
+    uploadSources.value=[];uploadSourcesFailed.value=true;uploadSourcesLoaded.value=false;
   }
 }
 function openUploadDialog(){
@@ -578,7 +590,9 @@ onMounted(()=>{
         <label for="material-upload-source">保存位置</label>
         <el-select id="material-upload-source" v-model="uploadSource" aria-label="保存位置" :disabled="!uploadSourceOptions().length">
           <el-option v-for="row in uploadSourceOptions()" :key="row.id" :label="row.name" :value="row.id"/>
+          <el-option v-if="uploadSourcesError&&uploadSource&&!uploadSourceOptions().some(row=>row.id===uploadSource)" :label="`原保存位置（不可用：${uploadSource}）`" :value="uploadSource" disabled/>
         </el-select>
+        <el-button v-if="uploadSourcesFailed" size="small" @click="retryUploadSources">重新读取保存位置</el-button>
         <el-alert v-if="uploadSourcesError" :title="uploadSourcesError" type="warning" :closable="false"/>
       </div>
       <MaterialUploadView ref="uploadView" :key="'images-'+uploadMountKey" embedded :target-source="uploadSource" @close="closeUploadDialog" @selected="onUploadedSelection"/>

@@ -789,12 +789,13 @@ const labels:Record<string,string> = {
 };
 const kinds:Record<string,string> = {TRAINING:'训练',TRAINING_PREPARE:'训练准备'};
 function duration(milliseconds:number){
-  const minutes=Math.floor(milliseconds/60000);
-  if(minutes<1)return '不足 1 分钟';
+  const totalSeconds=Math.max(0,Math.floor(milliseconds/1000));
+  if(totalSeconds<60)return `${totalSeconds} 秒`;
+  const minutes=Math.floor(totalSeconds/60),seconds=totalSeconds%60;
   const hours=Math.floor(minutes/60),days=Math.floor(hours/24);
-  if(days>0)return `${days} 天 ${hours%24} 小时`;
-  if(hours>0)return `${hours} 小时 ${minutes%60} 分`;
-  return `${minutes} 分钟`;
+  if(days>0)return `${days} 天${hours%24?` ${hours%24} 小时`:''}${minutes%60?` ${minutes%60} 分`:''}`;
+  if(hours>0)return `${hours} 小时${minutes%60?` ${minutes%60} 分`:''}${seconds?` ${seconds} 秒`:''}`;
+  return `${minutes} 分钟${seconds?` ${seconds} 秒`:''}`;
 }
 // Only the server timeline is evidence: started_at/finished_at plus the status.
 // A running task has no confirmed training duration, so it is labelled as the
@@ -878,8 +879,10 @@ const detailState=computed(()=>{
 });
 function durationText(seconds:number){
   const total=Math.max(0,Math.round(seconds));
-  const hours=Math.floor(total/3600),minutes=Math.floor((total%3600)/60);
-  return hours?`${hours} 小时 ${minutes} 分`:`${minutes} 分`;
+  if(total<60)return `${total} 秒`;
+  const hours=Math.floor(total/3600),minutes=Math.floor((total%3600)/60),remainder=total%60;
+  if(hours)return `${hours} 小时${minutes?` ${minutes} 分`:''}${remainder?` ${remainder} 秒`:''}`;
+  return remainder?`${minutes} 分 ${remainder} 秒`:`${minutes} 分`;
 }
 function eta(row:TrainingTask){
   if(TERMINAL_STATUSES.includes(row.status))return '不适用（已结束）';

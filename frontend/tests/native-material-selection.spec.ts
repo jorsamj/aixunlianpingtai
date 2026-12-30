@@ -349,3 +349,35 @@ test('filtered delete sends selection revision, shows stale errors in the operat
  await expect(dialog).toContainText('本次删除 2 张素材');
  expect(creates).toBe(0);
 });
+
+test('upload dialog stops on unavailable selected storage source and recovers after reselecting',async({page})=>{
+ let imagePosts=0;
+ page.on('request',request=>{if(request.method()==='POST'&&/\/images$/.test(new URL(request.url()).pathname))imagePosts++});
+ await page.route('**/app/**',route=>{const path=new URL(route.request().url()).pathname.slice(5)||'index.html';return route.fulfill({path:resolve('../static/vue-app',path),contentType:path.endsWith('.js')?'text/javascript':path.endsWith('.css')?'text/css':'text/html'})});
+ await page.route('**/api/**',route=>{
+  const path=new URL(route.request().url()).pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'tester'}}});
+  if(path==='/api/system/version')return route.fulfill({json:{version:'fixture'}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+  if(path==='/api/v61/storage-sources')return route.fulfill({json:{items:[{id:'default_local',name:'平台本地存储',type:'local',enabled:true,is_default:true,config:{},health_status:'HEALTHY',secret_configured:false}]}});
+  if(path.endsWith('/materials/ids'))return route.fulfill({json:{items:[],total:0,repository_revision:1}});
+  if(path.endsWith('/materials'))return route.fulfill({json:{ok:true,project_id:'p',page:1,page_size:48,total:0,total_pages:0,has_next:false,repository_revision:1,items:[]}});
+  if(path.endsWith('/status-counts'))return route.fulfill({json:{total:0,annotated:0,boxes:0,unprocessed:0,processed:0,revision:1}});
+  if(path.endsWith('/annotation-counts'))return route.fulfill({json:{total:0,annotated:0,unannotated:0,confirmed_empty:0,unknown:0}});
+  if(path.endsWith('/labels'))return route.fulfill({json:{items:[]}});
+  return route.fulfill({json:{ok:true,items:[]}});
+ });
+ await page.goto('/app/#/projects/p/materials?upload=1&target_storage_source_id=missing-storage');
+ const dialog=page.getByRole('dialog',{name:'上传素材',exact:true});
+ await expect(dialog).toBeVisible();
+ await expect(dialog.getByText('所选保存位置不可用或未启用，请重新选择保存位置。').first()).toBeVisible();
+ await expect(dialog.getByText('所选保存位置不可用或未启用，请重新选择保存位置后再上传。')).toBeVisible();
+ await expect(dialog.getByRole('button',{name:'重新选择保存位置',exact:true})).toBeVisible();
+ await expect(dialog.locator('.uppy-host')).toHaveCount(0);
+ expect(imagePosts).toBe(0);
+ await dialog.locator('.upload-location .el-select__wrapper').click();
+ await page.getByRole('option',{name:'平台本地存储',exact:true}).click();
+ await expect(dialog.getByText('所选保存位置不可用或未启用，请重新选择保存位置。')).toHaveCount(0);
+ await expect(dialog.locator('.uppy-Dashboard')).toBeVisible({timeout:30000});
+ expect(imagePosts).toBe(0);
+});

@@ -2170,6 +2170,55 @@ test('native training: robustness manual picker stays explicit inside the frozen
   selection:{mode:'manual',image_ids:['m1','m2']}});
 });
 
+test('native training: split validation blocks forward navigation and independent Test choice survives mode switch',async({page})=>{
+ const state=await installTrainingPickerScopeFixture(page);
+ await page.goto('/app/#/projects/p/training/create?algorithm=a&dialog=1');
+ const dialog=page.getByRole('dialog',{name:'创建训练任务',exact:true});
+ await expect(dialog.getByRole('button',{name:'1 数据与模型',exact:true})).toBeVisible();
+ await expect(dialog.getByRole('button',{name:'下一步',exact:true})).toBeEnabled();
+ const split=()=>dialog.locator('.el-form-item').filter({hasText:'划分模式'}).locator('.el-select__wrapper');
+ const val=()=>dialog.locator('.el-form-item').filter({hasText:'Val 比例 %'}).getByRole('spinbutton');
+ const testPercent=()=>dialog.locator('.el-form-item').filter({hasText:'Test 比例 %'}).getByRole('spinbutton');
+ await val().fill('80'); await testPercent().fill('30'); await testPercent().press('Tab');
+ await expect(dialog.getByRole('alert').filter({hasText:'Train 比例必须大于 0'}).first()).toBeVisible();
+ const step2=dialog.getByRole('button',{name:'2 训练方案',exact:true});
+ await step2.click();
+ await expect(dialog.getByRole('button',{name:'1 数据与模型',exact:true})).toHaveAttribute('aria-pressed','true');
+ await expect(dialog.getByRole('button',{name:'2 训练方案',exact:true})).toHaveAttribute('aria-pressed','false');
+ await dialog.getByRole('button',{name:'下一步',exact:true}).click();
+ await expect(dialog.getByRole('button',{name:'1 数据与模型',exact:true})).toHaveAttribute('aria-pressed','true');
+ await val().fill('80'); await testPercent().fill('20'); await testPercent().press('Tab');
+ await expect(dialog.getByRole('alert').filter({hasText:'Train 比例必须大于 0'}).first()).toBeVisible();
+ await val().press('Enter');
+ await expect(dialog.getByRole('button',{name:'1 数据与模型',exact:true})).toHaveAttribute('aria-pressed','true');
+ await val().fill('79'); await testPercent().fill('20'); await testPercent().press('Tab');
+ await expect(dialog.getByRole('alert').filter({hasText:'Train 比例必须大于 0'})).toHaveCount(0);
+ await dialog.getByRole('button',{name:'下一步',exact:true}).click();
+ await expect(dialog.getByRole('button',{name:'2 训练方案',exact:true})).toHaveAttribute('aria-pressed','true');
+ await dialog.getByRole('button',{name:'1 数据与模型',exact:true}).click();
+ await expect(dialog.getByRole('region',{name:'模型与训练资源'})).toBeVisible();
+ await split().click();
+ await page.getByRole('option',{name:'独立 Test',exact:true}).click();
+ await expect(val()).toHaveValue('79');
+ await dialog.getByRole('button',{name:/选择独立 Test/}).click();
+ const picker=page.locator('.training-materials');
+ await expect(picker).toBeVisible();
+ await picker.locator('.el-table__row').first().waitFor();
+ await picker.getByRole('button',{name:'选择本页',exact:true}).click();
+ await picker.getByRole('button',{name:'确认选择',exact:true}).click();
+ await expect(picker).toBeHidden();
+ await expect(dialog.getByRole('button',{name:/选择独立 Test · 4 张/})).toBeVisible();
+ await split().click();
+ await page.getByRole('option',{name:'训练池随机 Test',exact:true}).click();
+ await expect(val()).toHaveValue('79');
+ await expect(dialog.getByRole('button',{name:/选择独立 Test/})).toHaveCount(0);
+ await split().click();
+ await page.getByRole('option',{name:'独立 Test',exact:true}).click();
+ await expect(dialog.getByRole('button',{name:/选择独立 Test · 4 张/})).toBeVisible();
+ await expect.poll(()=>state.summaryBodies.filter((row:any)=>row.role==='test').length).toBeGreaterThanOrEqual(2);
+ expect(state.startBodies).toHaveLength(0);
+});
+
 test('native training: external algorithm without versions offers only eligible public and own scoped weights',async({page})=>{
  const asset={id:'a',name:'无版本外部算法',algorithm_type:'yolo_ultralytics',source_type:'EXTERNAL_IMPORT',versions:[]};
  const scoped=(name:string,suffix:string,project_id:string,algorithm_id:string,trainable=true)=>({

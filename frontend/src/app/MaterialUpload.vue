@@ -42,23 +42,46 @@ const actorKey=computed(()=>String(workspace.actorKey||workspace.username||''));
 const unresolved=computed(()=>isUploadSessionUnresolved(session.value));
 // The active transfer owns its UPLOADING identity; only an interrupted or
 // unknown session blocks and replaces the upload host.
-const uploadBlocked=computed(()=>unresolved.value&&!uploading.value);
-const recoverable=computed(()=>!!session.value?.requestIds.length&&unresolved.value);
 const storageSourceId=ref('default_local'),storageSourceName=ref('平台本地存储');
+const sourceBlocked=ref(false),sourceError=ref('');
+const uploadBlocked=computed(()=>sourceBlocked.value||(unresolved.value&&!uploading.value));
+const recoverable=computed(()=>!!session.value?.requestIds.length&&unresolved.value);
 const requestedSource=props.targetSource||(typeof route.query.target_storage_source_id==='string'?route.query.target_storage_source_id:'');
 async function loadUploadSource(){
   try{
     const result=await request<{items:StorageSource[]}>(storageSourcesUrl,{signal:controller.signal});
+    if(!alive())return;
     if(!Array.isArray(result.items))throw new Error('存储来源响应无效');
     const options=result.items.filter(row=>row.enabled!==false);
-    const selected=options.find(row=>row.id===requestedSource)
-      ||options.find(row=>row.id==='default_local')||options.find(row=>row.is_default)||options[0];
-    storageSourceId.value=selected?.id||'default_local';
-    storageSourceName.value=selected?.name||'平台本地存储';
-    if(requestedSource&&selected?.id!==requestedSource)notice.value='所选保存位置不可用，已使用平台可用的默认位置。';
+    if(requestedSource){
+      const requested=options.find(row=>row.id===requestedSource);
+      if(!requested){
+        storageSourceId.value='';storageSourceName.value='';
+        sourceBlocked.value=true;
+        sourceError.value='所选保存位置不可用或未启用，请重新选择保存位置后再上传。';
+        return;
+      }
+      storageSourceId.value=requested.id;
+      storageSourceName.value=requested.name||requested.id;
+      sourceBlocked.value=false;sourceError.value='';
+      return;
+    }
+    const selected=options.find(row=>row.id==='default_local')||options.find(row=>row.is_default)||options[0];
+    if(!selected){
+      storageSourceId.value='';storageSourceName.value='';
+      sourceBlocked.value=true;
+      sourceError.value='当前没有可用的保存位置，请重新选择保存位置后再上传。';
+      return;
+    }
+    storageSourceId.value=selected.id;
+    storageSourceName.value=selected.name||'平台本地存储';
+    sourceBlocked.value=false;sourceError.value='';
   }catch(cause){
-    storageSourceId.value='default_local';storageSourceName.value='平台本地存储';
-    if(!controller.signal.aborted)notice.value='保存位置读取失败，本次使用平台本地存储。';
+    storageSourceId.value='';storageSourceName.value='';
+    if(!controller.signal.aborted){
+      sourceBlocked.value=true;
+      sourceError.value='保存位置读取失败，请重新选择保存位置后再上传。';
+    }
   }
 }
 const materialQueryKeys=['query','label','annotation_state','sample_kind','processing_status','quality_status','storage_source_id','source_batch_id','created_from','created_to','dataset_id','page','layout','density','detail'];
@@ -138,6 +161,18 @@ async function withUploadLock<T>(work:()=>Promise<T>):Promise<T>{
 async function uploadFiles(files:File[],options:ImageUppyUploadOptions={}){
   const rows=Array.from(files||[]);
   if(!rows.length)return null;
+  if(sourceBlocked.value||!storageSourceId.value){
+    error.value=sourceError.value||'保存位置不可用，请重新选择保存位置后再上传。';
+    throw new Error(error.value);
+  }
+  const allowedNames=retryNames.value;
+  if(allowedNames?.length){
+    const invalid=rows.find(file=>!allowedNames.includes(file.name)||ambiguousNames.value.has(file.name));
+    if(invalid){
+      error.value=`本次仅允许重试服务器已确认失败且可区分的文件；${invalid.name} 不在允许范围。`;
+      throw new Error(error.value);
+    }
+  }
   if(uploading.value||uploadPromise){notice.value='已有图片上传正在进行，请等待当前批次结束。';return null}
   return withUploadLock(()=>runUpload(rows,options));
 }
@@ -256,29 +291,37 @@ async function mountUppy(){
   uppyReady.value=false;
   handle?.destroy();handle=null;host.value.replaceChildren();
   fallback.value=false;
+  if(sourceBlocked.value){
+    stage.value=sourceError.value;
+    return;
+  }
   if(unresolved.value){
     stage.value='原上传请求尚未核验，已暂停新上传';
     return;
   }
   try{
-    handle=await mountImageUppyView({
+    const mounted=await mountImageUppyView({
       target:host.value,runtime,projectId,getProjectId:()=>projectId,
       storageSourceId:storageSourceId.value,retryNames:retryNames.value,beforeConfirmation:()=>true,height:props.embedded?196:390,
       onEvent:event=>observe(event as ImageUppyEvent),
-      onFallback:()=>{fallback.value=true;uppyReady.value=false;error.value='Uppy 图片上传界面加载失败；可使用本机文件选择，仍走原 request_id 上传合同。'},
+      onFallback:()=>{if(alive()){fallback.value=true;uppyReady.value=false;error.value='Uppy 图片上传界面加载失败；可使用本机文件选择，仍走原 request_id 上传合同。'}},
     });
-    if(alive()&&!fallback.value)uppyReady.value=!!handle?.uppy;
+    if(!alive()){mounted?.destroy();return}
+    handle=mounted;
+    if(!fallback.value)uppyReady.value=!!handle?.uppy;
   }catch(cause){
+    if(!alive())return;
     fallback.value=true;uppyReady.value=false;error.value=cause instanceof Error?cause.message:'图片上传界面加载失败';
   }
 }
 async function fallbackUpload(event:Event){
-  const files=Array.from((event.target as HTMLInputElement).files||[]);
+  const input=event.target as HTMLInputElement;
+  const files=Array.from(input.files||[]);
   if(!files.length)return;
   busy.value=true;
   try{await uploadFiles(files,{storageSourceId:storageSourceId.value})}
   catch{/* error already shown */}
-  finally{busy.value=false;(event.target as HTMLInputElement).value=''}
+  finally{busy.value=false;input.value=''}
 }
 function retryFailed(){
   const names=retryableFailureNames.value;
@@ -366,7 +409,7 @@ async function recoverSessionLocked(){
 }
 async function viewUploaded(){
   if(!uploadedIds.value.length||busy.value)return;
-  const actor=workspace.actorKey,ids=uploadedIds.value.slice(0,200);
+  const actor=workspace.actorKey,ids=[...uploadedIds.value];
   busy.value=true;error.value='';
   try{
     const revision=await confirmMaterialSelection(projectId,ids,controller.signal);
@@ -516,8 +559,11 @@ defineExpose({hasActiveWork:()=>uploading.value||unresolved.value||busy.value});
 onMounted(async()=>{
   loadSession();
   await loadLabels();
+  if(!alive())return;
   await loadUploadSource();
+  if(!alive())return;
   await nextTick();
+  if(!alive())return;
   installBridges();
   previousConfirmation=(globalThis as unknown as {UploadConfirmationRuntime?:unknown}).UploadConfirmationRuntime;
   confirmation=installConfirmation();
@@ -526,9 +572,11 @@ onMounted(async()=>{
   if(session.value?.batchIds.length&&confirmation){
     const id=String(session.value.requestIds[0]||session.value.batchIds[0]||'');
     const restored=await confirmation.restoreForProject(projectId,{autoOpen:false,sessionId:id});
+    if(!alive())return;
     if(!restored){
       confirmation.recordSession({...session.value,projectId});
       await confirmation.restoreForProject(projectId,{autoOpen:false,sessionId:id});
+      if(!alive())return;
     }
   }
   await mountUppy();
@@ -559,9 +607,10 @@ onBeforeRouteLeave(()=>!uploading.value||(notice.value='上传正在进行中，
  <el-alert v-if="notice" :title="notice" type="info" :closable="false"/>
  <section class="upload-shell" :class="{'is-uploading':uploading}">
   <p v-if="!hasUploadResult&&!uploadBlocked&&!uppyReady&&!fallback" class="upload-loading" role="status">正在加载图片上传界面…</p>
-  <div v-if="!uploadBlocked" v-show="!hasUploadResult||retryNames" ref="host" class="uppy-host" :data-uppy-ready="uppyReady?'true':'false'" :aria-busy="!uppyReady" aria-label="Uppy 图片上传"></div>
+  <div v-if="sourceBlocked" class="blocked" role="alert"><b>保存位置不可用</b><p>{{ sourceError }}</p><el-button @click="emit('close')">重新选择保存位置</el-button></div>
+  <div v-else-if="!uploadBlocked" v-show="!hasUploadResult||retryNames" ref="host" class="uppy-host" :data-uppy-ready="uppyReady?'true':'false'" :aria-busy="!uppyReady" aria-label="Uppy 图片上传"></div>
   <div v-else class="blocked"><b>原上传请求尚未核验</b><p>新上传已暂停。核验原请求后可继续处理已入库素材。</p><el-button v-if="recoverable" :loading="busy" @click="recoverSession">核验原上传请求</el-button></div>
-  <div v-if="fallback&&!uploadBlocked&&(!hasUploadResult||retryNames)" class="fallback"><label>选择图片<input type="file" accept="image/*" multiple :disabled="busy" @change="fallbackUpload"></label><small>降级入口仍使用原 request_id 上传合同。</small></div>
+  <div v-if="fallback&&!uploadBlocked&&(!hasUploadResult||retryNames)" class="fallback"><label>选择图片<input type="file" accept="image/*" multiple :disabled="busy" @change="fallbackUpload"></label><small>降级入口仍使用原 request_id 上传合同；仅允许重试已确认失败且可区分的文件名。</small></div>
   <div v-if="uploading" class="upload-progress">
     <div class="progress-line"><span role="status">{{ stage }}</span><span>服务器已确认 {{ summary.confirmed }} / {{ summary.total }} 张</span></div>
     <el-progress :percentage="pct" :stroke-width="8" :show-text="false" aria-label="服务端确认进度"/>
@@ -570,7 +619,7 @@ onBeforeRouteLeave(()=>!uploading.value||(notice.value='上传正在进行中，
   <p v-if="hasUploadResult" class="upload-result" role="status">服务器已确认 {{ summary.confirmed }} / {{ summary.total }} 张 · 成功 {{ summary.uploaded }} · 失败 {{ summary.failed }}</p>
  </section>
  <section v-if="failedFiles.length" class="failed"><h3>失败文件（{{ summary.failed }}）</h3><ul><li v-for="(row,index) in failedFiles" :key="index"><b>{{ row.name }}</b>：{{ row.reason }}</li></ul><small v-if="summary.failed>failedFiles.length">仅展示前 {{failedFiles.length}} 条。</small><small v-if="!retryableFailureNames.length">同名文件需先核对批次回执。</small><el-button size="small" :disabled="uploading||uploadBlocked||!retryableFailureNames.length" @click="retryFailed">重试失败文件</el-button></section>
-  <section v-if="!uploading&&(uploadedIds.length||batchIds.length||hasUploadResult)" class="after-upload"><el-button v-if="uploadedIds.length" @click="viewUploaded">查看已上传素材（{{ uploadedIds.length }} 张）</el-button><el-button v-if="batchIds.length" @click="openBatchFilter">按批次筛选</el-button><el-button v-if="batchIds.length" tag="a" :href="aiBatchHref">本批次 AI 预标注</el-button><el-button v-if="!uploadBlocked&&(batchIds.length||hasUploadResult)" :disabled="busy" @click="fresh">再选一批</el-button></section>
+  <section v-if="!uploading&&(uploadedIds.length||batchIds.length||hasUploadResult)" class="after-upload"><el-button v-if="uploadedIds.length" :title="`查看当前上传会话已入库的 ${uploadedIds.length} 张素材`" @click="viewUploaded">查看已上传素材（{{ uploadedIds.length }} 张）</el-button><el-button v-if="batchIds.length" :title="`按最近批次（单批 ${batchIds[batchIds.length-1]}）筛选，不是整个会话`" @click="openBatchFilter">按批次筛选</el-button><el-button v-if="batchIds.length" tag="a" :href="aiBatchHref" :title="`仅对本会话最近批次（${batchIds[batchIds.length-1]}）创建 AI 预标注，不是整个会话`">本批次 AI 预标注</el-button><el-button v-if="!uploadBlocked&&(batchIds.length||hasUploadResult)" :disabled="busy" @click="fresh">再选一批</el-button></section>
  <section ref="confirmationHost" class="confirmation-host" aria-label="上传后处理"></section>
  <el-dialog :model-value="!!preview" :title="preview?.name||'素材预览'" width="min(960px,94vw)" align-center append-to-body @close="preview=null"><img v-if="preview" :src="preview.url" :alt="preview.name" class="preview-image"></el-dialog>
 </section></template>

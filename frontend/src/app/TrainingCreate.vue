@@ -28,6 +28,10 @@ const formId=useId();
 const steps=['数据与模型','训练方案','确认创建'];
 function changeStep(next:number){
  if(next<1||next>3||busy.value)return;
+ if(next>step.value){
+  const blocker=splitPercentError.value;
+  if(blocker){error.value=blocker;return;}
+ }
  step.value=next;
  void nextTick(()=>{
   stepHeading.value?.focus();
@@ -102,6 +106,73 @@ function applySplitPercents(source:any,mode=draft.splitMode){
  const next=normalizedSplitPercents(mode,source);
  draft.validationPercent=next.validationPercent as any;
  draft.experimentPercent=next.experimentPercent as any;
+}
+const splitPercentError=computed(()=>{
+ if(draft.splitMode==='fixed_zip_train_val_test')return '';
+ const validation=validSplitPercent(draft.validationPercent);
+ if(validation===null)return 'Val 比例必须大于 0 且小于 100';
+ if(draft.splitMode==='random_test_from_training_pool'){
+  const experiment=validSplitPercent(draft.experimentPercent);
+  if(experiment===null)return 'Test 比例必须大于 0 且小于 100';
+  if(validation+experiment>=100)return 'Train 比例必须大于 0；请调整 Val 与 Test 比例（合计须小于 100）';
+ }
+ return '';
+});
+let lastSplitPercentBlock='';
+watch(splitPercentError,value=>{
+ if(value)lastSplitPercentBlock=value;
+ else if(error.value&&error.value===lastSplitPercentBlock)error.value='';
+});
+const testSelectionStorageKey=computed(()=>'native-training-independent-test:'+draftScope.value);
+type TestSelectionMemory={ids:string[];reference:string;count:number;revision:any};
+let testSelectionMemory:TestSelectionMemory|null=null;
+function loadTestSelectionMemory(){
+ try{
+  const saved=JSON.parse(sessionStorage.getItem(testSelectionStorageKey.value)||'null');
+  if(!saved||!Array.isArray(saved.ids)||typeof saved.reference!=='string'||!Number.isFinite(Number(saved.count))||Number(saved.count)<0){testSelectionMemory=null;return;}
+  testSelectionMemory={ids:saved.ids.map(String),reference:saved.reference,count:Number(saved.count),revision:saved.revision||null};
+ }catch{testSelectionMemory=null;}
+}
+function saveTestSelectionMemory(){
+ try{
+  if(testSelectionMemory)sessionStorage.setItem(testSelectionStorageKey.value,JSON.stringify(testSelectionMemory));
+  else sessionStorage.removeItem(testSelectionStorageKey.value);
+ }catch{}
+}
+function rememberTestSelection(){
+ if(draft.splitMode!=='independent_test_set')return;
+ const value=test.value;
+ if(value&&(value.count||value.reference||(value.ids&&value.ids.length))){
+  testSelectionMemory={ids:[...(value.ids||[])],reference:String(value.reference||''),count:Number(value.count||0),revision:value.revision||null};
+ }else testSelectionMemory=null;
+ saveTestSelectionMemory();
+}
+function restoreTestSelectionMemory(){
+ if(draft.splitMode!=='independent_test_set'||draft.testMaterialIds.length||draft.testSelectionRef||!testSelectionMemory)return false;
+ test.value={ids:[...testSelectionMemory.ids],reference:testSelectionMemory.reference,count:testSelectionMemory.count,revision:testSelectionMemory.revision};
+ draft.testMaterialIds=[...testSelectionMemory.ids];
+ draft.testSelectionRef=testSelectionMemory.reference;
+ draft.testSelectionCount=testSelectionMemory.count;
+ return true;
+}
+async function revalidateRestoredTestSelection(){
+ const value=test.value;
+ if(draft.splitMode!=='independent_test_set'||!value||(!value.ids?.length&&!value.reference))return;
+ const snapshot=JSON.stringify(value);
+ try{
+  const result=await trainingApi.verifyTrainingSelection(projectId,{
+   ...identity.value,role:'test',algorithm_asset_id:algorithmId,
+   ...(value.reference?{test_selection_ref:value.reference}:{image_ids:value.ids}),
+  },value.revision||{},value.count,controller.signal);
+  if(controller.signal.aborted||snapshot!==JSON.stringify(test.value)||draft.splitMode!=='independent_test_set')return;
+  test.value={...value,summary:result};
+ }catch(cause){
+  if(controller.signal.aborted||snapshot!==JSON.stringify(test.value)||draft.splitMode!=='independent_test_set')return;
+  test.value={ids:[],count:0};
+  draft.testMaterialIds=[];draft.testSelectionRef='';draft.testSelectionCount=0;
+  testSelectionMemory=null;saveTestSelectionMemory();
+  error.value='原独立 Test 选择复核未通过，请重新选择：'+(cause as Error).message;
+ }
 }
 // A blocked base is a dead end without a way to inspect the real PT/version state,
 // so the block points at the owners that can actually diagnose or re-verify it.
@@ -508,7 +579,7 @@ async function selected(value:PickerSelection){
  const role=picker.value;
  if(!role||busy.value||controller.signal.aborted)return;
  if(role==='robustness'){draft.robustness_policy.selection.image_ids=value.ids;picker.value=null;return}
- if(role==='test'){test.value=value;draft.testMaterialIds=value.ids;draft.testSelectionRef=value.reference||'';draft.testSelectionCount=value.count;picker.value=null;return}
+ if(role==='test'){test.value=value;draft.testMaterialIds=value.ids;draft.testSelectionRef=value.reference||'';draft.testSelectionCount=value.count;rememberTestSelection();picker.value=null;return}
  const apply=new AbortController();
  const scope=trainingScopeIdentity.value;
  pickerApply.value=apply;
@@ -671,6 +742,7 @@ async function load(){
 function restoreTrainingDraft(){
  try{
   loadSplitPercentMemory();
+  loadTestSelectionMemory();
   const saved=JSON.parse(sessionStorage.getItem(draftStorageKey.value)||'null');
   if(saved?.draft?.algorithmId!==algorithmId)return;
   Object.assign(draft,createTrainingDraft(saved.draft));
@@ -685,6 +757,12 @@ function restoreTrainingDraft(){
   negative.value=saved.negative||negative.value;
   test.value=saved.test||test.value;
   labels.value=train.value.summary?.positive_label_codes||[];
+  if(draft.splitMode==='independent_test_set'){
+   if(draft.testMaterialIds.length||draft.testSelectionRef){
+    testSelectionMemory={ids:[...draft.testMaterialIds],reference:draft.testSelectionRef||'',count:Number(draft.testSelectionCount||0),revision:saved.test?.revision||null};
+    saveTestSelectionMemory();
+   }else if(testSelectionMemory)restoreTestSelectionMemory();
+  }
   if(saved.outputLabelScope!==outputLabelScope.value)draft.advancedLabelConfig=[];
   if(saved.historicalEvidence?.versionId===draft.baseVersionId&&saved.historicalEvidence.positiveRef
     &&saved.historicalEvidence.positiveRef===positive.value.reference)historicalEvidence.value=saved.historicalEvidence;
@@ -697,6 +775,7 @@ function inspect(){
   requireConfirmedOutputLabels();
   assertManualResources();
   applySplitPercents(draft,draft.splitMode);
+  if(splitPercentError.value)throw new Error(splitPercentError.value);
   if(source&&benchmark.value?.available&&benchmark.value.source_version_id===source.versionId&&
     (!draft.benchmarkReuseEnabled||draft.splitMode==='fixed_zip_train_val_test'||draft.testMaterialIds.length||draft.testSelectionRef)){
    throw new Error('请保留来源版本的固定 Test 基准');
@@ -830,7 +909,17 @@ async function recover(){
  }catch(e){error.value=(e as Error).message;}
  finally{busy.value=false;}
 }
-watch(()=>draft.splitMode,(mode,previous)=>{rememberSplitPercents(draft);const normalized=createTrainingDraft({...draft,validationPercent:null,experimentPercent:null});draft.testMaterialIds=normalized.testMaterialIds;draft.testSelectionRef=normalized.testSelectionRef;draft.testSelectionCount=normalized.testSelectionCount;const percents=normalizedSplitPercents(mode,draft);draft.experimentPercent=percents.experimentPercent as any;draft.validationPercent=percents.validationPercent as any;if(mode!=='independent_test_set')test.value={ids:[],count:0};if(mode==='fixed_zip_train_val_test'){if(!fixedSources.value.length)void loadFixedSources();if(!projectLabels.value.length)void loadProjectLabels();}});
+watch(()=>draft.splitMode,(mode,previous)=>{
+ if(previous==='independent_test_set'&&mode!=='independent_test_set')rememberTestSelection();
+ rememberSplitPercents(draft);
+ const normalized=createTrainingDraft({...draft,validationPercent:null,experimentPercent:null});
+ draft.testMaterialIds=normalized.testMaterialIds;draft.testSelectionRef=normalized.testSelectionRef;draft.testSelectionCount=normalized.testSelectionCount;
+ const percents=normalizedSplitPercents(mode,draft);draft.experimentPercent=percents.experimentPercent as any;draft.validationPercent=percents.validationPercent as any;
+ if(mode!=='independent_test_set')test.value={ids:[],count:0};
+ else if(restoreTestSelectionMemory())void revalidateRestoredTestSelection();
+ if(mode==='fixed_zip_train_val_test'){if(!fixedSources.value.length)void loadFixedSources();if(!projectLabels.value.length)void loadProjectLabels();}
+});
+watch(test,value=>{if(draft.splitMode==='independent_test_set'&&ready.value)rememberTestSelection()},{deep:true});
 watch(trainingScopeIdentity,(value,previous)=>{if(!ready.value||value===previous)return;invalidateTrainingScopeConfirmations();},{flush:'sync'});
 watch(()=>JSON.stringify(draft),value=>{if(finalConfirm.value&&value!==previewSignature.value)finalConfirm.value=false;});
 watch(outputLabelScope,()=>{if(ready.value&&advancedLabels.value.length)applyOutputLabels([])});
@@ -839,6 +928,7 @@ watch(stage,value=>{
  if(props.embedded&&(value==='unknown'||value==='created'))step.value=3;
  if(value==='created'&&taskId.value)emit('created',taskId.value);
 });
+defineExpose({isCloseBlocked:()=>busy.value});
 void load();
 </script>
 <template>
@@ -915,7 +1005,7 @@ void load();
   <p v-if="historicalScopeBlocked&&draft.baseVersionId">当前冻结选择使用「仅本算法新素材」策略。清除原冻结选择后可加入上一版本训练素材。</p>
   <p v-if="historicalEvidence&&historicalEvidence.positiveRef===positive.reference&&historicalEvidence.versionId===draft.baseVersionId"
     role="status">本次确认复用历史 Train {{historicalEvidence.count}} 张 · 来源任务 {{historicalEvidence.taskId}}</p>
-  <el-button v-if="negative.count&&!negative.reference" @click="checkPool">核验公共池负样本资格</el-button><p v-if="negative.reference">已通过角色筛选并冻结 {{negative.count}} 张负样本；提交时复核引用证据。</p><p v-if="poolEvidence">目标正样本 {{poolEvidence.counts.positive}} · 已确认负样本 {{poolEvidence.counts.confirmed_negative}} · 待确认 {{poolEvidence.pending_count}} · 待审核 {{poolEvidence.counts.pending_review}}</p><template v-if="negative.count&&!negativeReceiptCurrent"><div class="negative-task-confirmation"><el-button @click="previewNegatives" :disabled="busy">核验任务级负样本回执</el-button><template v-if="negativePreview"><p>本次将确认 {{negativePreview.counts?.confirmed_negative ?? 0}} 张任务级正式负样本（Train-only，不进入 Val 或独立 Test）。</p><el-checkbox v-model="negativeConfirmed">我确认在目标算法上下文中正式确认本次负样本</el-checkbox><el-button type="primary" :disabled="!negativeConfirmed||busy" @click="confirmNegatives">确认负样本范围</el-button></template></div></template><p v-else-if="negativeReceiptCurrent" role="status">已写入 {{negativeReceipt.length}} 条任务级正式负样本回执。</p><div class="split-configuration" role="group" aria-label="训练与评测分配"><el-form-item label="历史素材复用"><el-select v-model="draft.history_policy" :disabled="train.count>0"><el-option value="new_for_algorithm" label="仅本算法新素材"/><el-option value="include_history" label="包含历史"/></el-select></el-form-item><el-form-item label="Val 比例 %"><el-input-number v-model="draft.validationPercent" :min="1" :max="99"/></el-form-item><el-form-item v-if="draft.splitMode==='random_test_from_training_pool'" label="Test 比例 %"><el-input-number v-model="draft.experimentPercent" :min="1" :max="99"/></el-form-item><el-form-item v-else label="独立测试集"><el-button @click="picker='test'">选择独立 Test · {{test.count}} 张</el-button></el-form-item></div><p>Train 比例 {{100-draft.validationPercent-(draft.splitMode==='random_test_from_training_pool'?draft.experimentPercent:0)}}%；独立 Test 与训练素材不得重叠。</p><h3>正式 GT 标签</h3><p>标签来自已选素材的服务器正式标注摘要；选择素材后可选。</p><el-checkbox-group v-model="draft.newLabelCodes"><el-checkbox v-for="code in labels" :key="code" :value="code">{{code}}</el-checkbox></el-checkbox-group></template></section><div v-show="!embedded||step===2" class="creation-plan">
+  <el-button v-if="negative.count&&!negative.reference" @click="checkPool">核验公共池负样本资格</el-button><p v-if="negative.reference">已通过角色筛选并冻结 {{negative.count}} 张负样本；提交时复核引用证据。</p><p v-if="poolEvidence">目标正样本 {{poolEvidence.counts.positive}} · 已确认负样本 {{poolEvidence.counts.confirmed_negative}} · 待确认 {{poolEvidence.pending_count}} · 待审核 {{poolEvidence.counts.pending_review}}</p><template v-if="negative.count&&!negativeReceiptCurrent"><div class="negative-task-confirmation"><el-button @click="previewNegatives" :disabled="busy">核验任务级负样本回执</el-button><template v-if="negativePreview"><p>本次将确认 {{negativePreview.counts?.confirmed_negative ?? 0}} 张任务级正式负样本（Train-only，不进入 Val 或独立 Test）。</p><el-checkbox v-model="negativeConfirmed">我确认在目标算法上下文中正式确认本次负样本</el-checkbox><el-button type="primary" :disabled="!negativeConfirmed||busy" @click="confirmNegatives">确认负样本范围</el-button></template></div></template><p v-else-if="negativeReceiptCurrent" role="status">已写入 {{negativeReceipt.length}} 条任务级正式负样本回执。</p><div class="split-configuration" role="group" aria-label="训练与评测分配"><el-form-item label="历史素材复用"><el-select v-model="draft.history_policy" :disabled="train.count>0"><el-option value="new_for_algorithm" label="仅本算法新素材"/><el-option value="include_history" label="包含历史"/></el-select></el-form-item><el-form-item label="Val 比例 %"><el-input-number v-model="draft.validationPercent" :min="1" :max="99"/></el-form-item><el-form-item v-if="draft.splitMode==='random_test_from_training_pool'" label="Test 比例 %"><el-input-number v-model="draft.experimentPercent" :min="1" :max="99"/></el-form-item><el-form-item v-else label="独立测试集"><el-button @click="picker='test'">选择独立 Test · {{test.count}} 张</el-button></el-form-item></div><p>Train 比例 {{100-draft.validationPercent-(draft.splitMode==='random_test_from_training_pool'?draft.experimentPercent:0)}}%；独立 Test 与训练素材不得重叠。</p><el-alert v-if="splitPercentError" :title="splitPercentError" type="error" :closable="false" role="alert"/><h3>正式 GT 标签</h3><p>标签来自已选素材的服务器正式标注摘要；选择素材后可选。</p><el-checkbox-group v-model="draft.newLabelCodes"><el-checkbox v-for="code in labels" :key="code" :value="code">{{code}}</el-checkbox></el-checkbox-group></template></section><div v-show="!embedded||step===2" class="creation-plan">
   <section class="creation-plan-controls" aria-label="训练模式与设备">
     <h2><el-icon><Cpu /></el-icon>训练模式与设备</h2>
     <div class="form-grid">
