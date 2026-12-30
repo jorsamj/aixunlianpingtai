@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {Aim, Check, InfoFilled, Refresh, Search} from '@element-plus/icons-vue';
-import {computed,defineAsyncComponent,nextTick,onMounted,onUnmounted,reactive,ref,watch} from 'vue';
+import {computed,nextTick,onMounted,onUnmounted,reactive,ref,watch} from 'vue';
 import {useRoute,useRouter,type LocationQuery,type LocationQueryRaw} from 'vue-router';
 import {modelBrowseApi,browseError} from '../api/model-browse';
 import {algorithmManagementApi,type AlgorithmForm,type AlgorithmBasic} from '../api/algorithm-management';
@@ -22,12 +22,13 @@ import {request} from './http';
 import {useWorkspace} from './main';
 import {useChanglianSync} from './changlian-sync';
 import {scheduleModalLockRelease} from './modal-lock';
-const ConversionCreate=defineAsyncComponent(()=>import('./ConversionCreate.vue'));
-const ConversionHistoryView=defineAsyncComponent(()=>import('./ConversionHistory.vue'));
-const ConversionDetailView=defineAsyncComponent(()=>import('./ConversionDetail.vue'));
-const ModelDeliveryView=defineAsyncComponent(()=>import('./ModelDeliveryNative.vue'));
-const ExternalPublishView=defineAsyncComponent(()=>import('./ExternalPublish.vue'));
-const VersionReportView=defineAsyncComponent(()=>import('./NativeTrainingReport.vue'));
+import {createAsyncView} from './async-view';
+const ConversionCreate=createAsyncView(()=>import('./ConversionCreate.vue'),'新建转换');
+const ConversionHistoryView=createAsyncView(()=>import('./ConversionHistory.vue'),'转换记录');
+const ConversionDetailView=createAsyncView(()=>import('./ConversionDetail.vue'),'转换详情');
+const ModelDeliveryView=createAsyncView(()=>import('./ModelDeliveryNative.vue'),'模型交付');
+const ExternalPublishView=createAsyncView(()=>import('./ExternalPublish.vue'),'外部发布');
+const VersionReportView=createAsyncView(()=>import('./NativeTrainingReport.vue'),'训练报告');
 const route=useRoute(),router=useRouter(),projectId=String(route.params.projectId),scope=new AbortController();
 const workspace=useWorkspace();
 const sync=useChanglianSync(projectId,workspace.actorKey);

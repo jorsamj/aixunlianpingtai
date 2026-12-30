@@ -8,8 +8,11 @@ import {menus,legacyUrl} from './navigation';
 import {safeReturnHref} from '../views/native-workspace';
 import WorkspaceNavigation from './WorkspaceNavigation.vue';
 import WorkspaceBackButton from '../components/WorkspaceBackButton.vue';
+import AsyncLoadFeedback from '../components/AsyncLoadFeedback.vue';
+import {asyncLoadState,reloadFrontendPage} from './async-load';
 import {scheduleModalLockRelease} from './modal-lock';
 const store=useWorkspace(),route=useRoute(),router=useRouter(),error=ref(''),accessUnavailable=ref(false);
+const globalAsyncFailure=computed(()=>asyncLoadState.globalFailure&&!Object.keys(asyncLoadState.localFailures).length?asyncLoadState.globalFailure:null);
 const returnToHref=computed(()=>safeReturnHref(route.query.returnTo));
 function preference(key:string){
  try{return localStorage.getItem(key)==='1'}catch{return false}
@@ -349,7 +352,9 @@ onBeforeUnmount(()=>{
     </button>
    </div>
   </header>
-  <main class="app-content" :class="{immersive}" :aria-busy="store.checking"><el-alert v-if="error" :title="error" type="error" :closable="false"/>
+  <main class="app-content" :class="{immersive}" :aria-busy="store.checking">
+   <AsyncLoadFeedback v-if="globalAsyncFailure" phase="error" :label="globalAsyncFailure.label" :failure="globalAsyncFailure" @refresh="reloadFrontendPage"/>
+   <el-alert v-if="error" :title="error" type="error" :closable="false"/>
    <div v-if="projectAllowed&&!store.invalidated" :inert="store.checking">
    <nav v-if="sampleLibrary" class="sample-library-tabs" aria-label="素材库样本分类">
     <router-link :to="positiveSamplesHref" custom v-slot="{href,navigate}">
