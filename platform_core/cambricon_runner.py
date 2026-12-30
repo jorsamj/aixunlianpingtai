@@ -423,6 +423,40 @@ def _apply_output_directory_policy(directory: Path, profile: dict) -> None:
             ) from error
 
 
+def _apply_output_root_policy(directory: Path, profile: dict) -> None:
+    """Accept either a runner-owned root or the Worker-owned shared handoff root.
+
+    The trusted Worker path creates ``.magicmind-runner`` with the shared
+    caller/receiver group and mode 2770 so the runner can create per-request
+    directories without making the task work directory group-writable.  The
+    runner must never silently chown a Worker-owned root; it only verifies the
+    shared group/mode and keeps ownership of each new request directory.
+    """
+    uid, gid = _container_uid_gid(profile)
+    if not _posix_output_permissions_enforced():
+        _apply_output_directory_policy(directory, profile)
+        return
+    effective_uid = os.geteuid()
+    if effective_uid not in {0, uid}:
+        raise RunnerRejected(
+            f"受控 runner 服务 UID {effective_uid} 与 profile 输出映射 UID {uid} 不一致",
+            reason_code="MAGICMIND_OUTPUT_PERMISSION_REJECTED",
+        )
+    info = _stat_identity(directory)
+    if info.st_uid == uid:
+        _apply_output_directory_policy(directory, profile)
+        return
+    mode = stat.S_IMODE(info.st_mode)
+    groups = {os.getegid(), *os.getgroups()} if hasattr(os, "getgroups") else {os.getegid()}
+    if (info.st_gid != gid or (effective_uid != 0 and gid not in groups)
+            or mode not in {0o770, 0o2770}):
+        raise RunnerRejected(
+            f"受控 runner 输出根目录共享授权无效：实际 {info.st_uid}:{info.st_gid} {mode:04o}，"
+            f"需要同组 {gid} 的 0770/2770",
+            reason_code="MAGICMIND_OUTPUT_PERMISSION_REJECTED",
+        )
+
+
 def _prepare_output_dir(output_dir: Path, profile: dict, validated: dict) -> None:
     work_root = Path(str(validated.get("work_root") or "")).resolve()
     try:
@@ -445,7 +479,9 @@ def _prepare_output_dir(output_dir: Path, profile: dict, validated: dict) -> Non
                 f"受控 runner 无法在工作目录下建立独立输出根：{error}",
                 reason_code="MAGICMIND_OUTPUT_PERMISSION_REJECTED",
             ) from error
-    _apply_output_directory_policy(runner_root, profile)
+        _apply_output_directory_policy(runner_root, profile)
+    else:
+        _apply_output_root_policy(runner_root, profile)
     try:
         output_dir.mkdir(mode=0o770, exist_ok=False)
     except FileExistsError as error:

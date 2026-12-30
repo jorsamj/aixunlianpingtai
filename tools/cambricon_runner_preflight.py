@@ -216,7 +216,9 @@ def _work_root_check(profile: dict, *, worker_uid: int | None) -> dict:
             result["reasons"].append(f"WORK_ROOT_OWNER_UID_MISMATCH:{info.st_uid}")
         if info.st_gid != profile["container_gid"]:
             result["reasons"].append(f"WORK_ROOT_GROUP_GID_MISMATCH:{info.st_gid}")
-        if actual_mode not in {0o770, 0o2770}:
+        # Set-group and group-writable so Worker-created handoff roots inherit
+        # the shared caller/receiver group; never world-writable.
+        if actual_mode != 0o2770:
             result["reasons"].append(f"WORK_ROOT_MODE_INVALID:{actual_mode:04o}")
     else:
         result["posix_owner_check"] = "NOT_APPLICABLE"

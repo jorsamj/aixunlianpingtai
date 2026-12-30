@@ -59,14 +59,17 @@ modify a production service or Docker daemon.
    and `SupplementaryGroups=magicmind-docker`, and creates
    `/run/magicmind-runner` with owner `magicmind-runner:magicmind-callers` and
    mode `0750`. The runner socket is `0660` with the same owner/group. Ensure
-   `/var/lib/magicmind-platform/data` (and job work directories) allow the
-   runner and Worker groups to prepare per-request output directories without
-   world-writable permissions; `/var/lib/magicmind-platform/data` is intended
-   to be owned `vipuser:magicmind-callers` with mode `2770` (or stricter
-   equivalent that still lets both mapped accounts create/lookup request
-   directories). The runner refuses with `MAGICMIND_OUTPUT_PERMISSION_REJECTED`
-   before the Docker executor if the mapped UID/GID or `0770`/`0640` policy
-   cannot be established; there is no `0777` fallback.
+   `/var/lib/magicmind-platform/data` is owned `vipuser:magicmind-callers`
+   with mode `2770` so Worker-created directories inherit the shared
+   caller/receiver group. Before calling the runner, the Worker conversion path
+   creates/verifies `work/.magicmind-runner` with mode `2770` (same inherited
+   group); the runner verifies this shared handoff root without chowning it,
+   creates only its per-request child directory (`0770`, mapped
+   `runner_uid:caller_gid`), and normalizes the artifact to `0640`. The task
+   work directory itself remains Worker-owned and is not widened. The runner
+   refuses with `MAGICMIND_OUTPUT_PERMISSION_REJECTED` before the Docker
+   executor if the mapped UID/GID, shared handoff root, or `0770`/`0640`
+   policy cannot be established; there is no `0777` fallback.
 4. Install `magicmind-runner.service` as an administrator-owned systemd unit.
    Replace `--allowed-uid 1001` with the explicit non-empty caller UID allowlist
    (`vipuser` UID; repeat `--allowed-uid` as needed). The service grants only
@@ -107,6 +110,28 @@ modify a production service or Docker daemon.
    `RUNNER_SOCKET_PARENT_MISSING`, `MAGICMIND_IMAGE_IDENTITY_MISMATCH`).
    Use `--skip-image-inspect` only for an offline/isolated preflight where the
    daemon cannot be contacted; that result is explicitly marked `NOT_VERIFIED`.
+
+## Real-Linux isolated handoff verification
+
+In an authorized disposable Linux VM/WSL instance (root required to impersonate
+the numeric Worker/runner/container identities), run:
+
+```sh
+python3 tools/verify_cambricon_linux_handoff.py --report /tmp/linux-handoff-report.json
+```
+
+Add `--provision-test-accounts --with-preflight` to also provision ephemeral
+`vipuser`/`magicmind-runner` test accounts and run the read-only preflight
+against an isolated root-owned installation tree. The script removes its
+ephemeral accounts/directories and never installs the runner, starts Docker or
+a container, runs MagicMind or touches production. It verifies the real Linux
+handoff chain: Worker creates task work directories and the shared `2770`
+`.magicmind-runner` root; the runner validates that shared root without
+chowning it, creates only a per-request `0770` directory owned by the mapped
+UID/GID, normalizes the mapped-identity artifact to `0640`, and the Worker
+reads/receives it. Missing or insufficient permissions are rejected with
+`MAGICMIND_OUTPUT_PERMISSION_REJECTED` before the executor with no `0777`
+creation.
 
 ## Rollback / revocation
 

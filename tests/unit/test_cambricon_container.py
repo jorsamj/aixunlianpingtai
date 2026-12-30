@@ -970,6 +970,84 @@ def test_runner_prepares_mapped_output_directories_without_world_write(tmp_path,
     assert all(mode != 0o777 for kind, *rest in calls if kind == "chmod" for mode in rest)
 
 
+def test_runner_accepts_worker_owned_shared_handoff_root_without_chown(tmp_path, monkeypatch):
+    profile = _profile(tmp_path)
+    work, _, _ = _authorized_work(tmp_path, profile, attempt=2)
+    request = _build_request(profile, work, tmp_path, attempt=2)
+    validated = cr.validate_request(request, profile, caller_uid=1000, allowed_uids={1000})
+    runner_root = work / ".magicmind-runner"
+    runner_root.mkdir(mode=0o2770)
+    calls = []
+    monkeypatch.setattr(cr, "_posix_output_permissions_enforced", lambda: True)
+    monkeypatch.setattr(cr.os, "geteuid", lambda: 1001, raising=False)
+    monkeypatch.setattr(cr.os, "getegid", lambda: 1002, raising=False)
+    monkeypatch.setattr(cr.os, "getgroups", lambda: [1002, 1003], raising=False)
+
+    def fake_stat(path):
+        if Path(path).resolve() == runner_root.resolve():
+            return _fake_stat(uid=1000, gid=1002, mode=stat.S_IFDIR | 0o2770)
+        return _fake_stat(uid=1001, gid=1002, mode=stat.S_IFDIR | 0o770)
+
+    monkeypatch.setattr(cr, "_stat_identity", fake_stat)
+    monkeypatch.setattr(cr.os, "chown", lambda *args: calls.append(("chown", args)), raising=False)
+    monkeypatch.setattr(cr.os, "chmod", lambda *args: calls.append(("chmod", args)), raising=False)
+    command = cr.build_docker_command(profile, request, validated, resolved_image_id=profile["image_digest"])
+    output_index = next(index for index, item in enumerate(command)
+                        if item == "--mount" and "dst=/work/output" in command[index + 1])
+    output_dir = Path(command[output_index + 1].split("src=", 1)[1].split(",", 1)[0])
+    assert output_dir.is_dir()
+    assert not any(kind == "chown" and Path(args[0]).resolve() == runner_root.resolve()
+                   for kind, args in calls)
+    assert ("chmod", (output_dir, 0o770)) in calls
+
+
+def test_runner_rejects_invalid_worker_handoff_root_before_executor(tmp_path, monkeypatch):
+    profile = _profile(tmp_path)
+    work, _, _ = _authorized_work(tmp_path, profile, attempt=2)
+    request = _build_request(profile, work, tmp_path, attempt=2)
+    validated = cr.validate_request(request, profile, caller_uid=1000, allowed_uids={1000})
+    runner_root = work / ".magicmind-runner"
+    runner_root.mkdir()
+    monkeypatch.setattr(cr, "_posix_output_permissions_enforced", lambda: True)
+    monkeypatch.setattr(cr.os, "geteuid", lambda: 1001, raising=False)
+    monkeypatch.setattr(cr.os, "getegid", lambda: 1002, raising=False)
+    monkeypatch.setattr(cr.os, "getgroups", lambda: [1002], raising=False)
+    monkeypatch.setattr(cr, "_stat_identity", lambda path: _fake_stat(
+        uid=1000, gid=1002, mode=stat.S_IFDIR | 0o2755))
+    with pytest.raises(cr.RunnerRejected) as rejected:
+        cr.build_docker_command(profile, request, validated,
+                                resolved_image_id=profile["image_digest"])
+    assert rejected.value.reason_code == "MAGICMIND_OUTPUT_PERMISSION_REJECTED"
+    assert not (runner_root / request["request_id"]).exists()
+
+
+def test_worker_handoff_root_preparation_rejects_symlink(tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    root = work / ".magicmind-runner"
+    root.mkdir()
+    probe = work / ".magicmind-runner-probe"
+    if not hasattr(os, "symlink"):
+        pytest.skip("symlink not available")
+    try:
+        os.symlink(probe, root / "link")
+    except OSError:
+        pytest.skip("symlink permission unavailable")
+    assert root.is_dir()
+    # The Worker helper must reject a symlinked handoff root instead of following it.
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    bad_work = tmp_path / "bad-work"
+    bad_work.mkdir()
+    try:
+        os.symlink(outside, bad_work / ".magicmind-runner", target_is_directory=True)
+    except OSError:
+        pytest.skip("symlink permission unavailable")
+    from platform_core import cambricon_runtime as runtime
+    with pytest.raises(ValueError):
+        runtime._prepare_worker_handoff_root(bad_work)
+
+
 def test_runner_rejects_output_permission_mismatch_before_executor(tmp_path, monkeypatch):
     profile = _profile(tmp_path)
     work, _, _ = _authorized_work(tmp_path, profile, attempt=2)

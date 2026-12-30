@@ -399,6 +399,28 @@ def prepare_compiler_input(source, destination, *, source_trace, verify_onnx_ori
             "max_abs_error": max(errors), "input_shape": INPUT_SHAPE, "output_shape": OUTPUT_SHAPE}
 
 
+def _prepare_worker_handoff_root(work: Path) -> Path:
+    """Create/verify the Worker-owned handoff root for the runner's output.
+
+    The per-request directories remain runner-owned (mapped UID/GID 0770).
+    This shared root is Worker-owned so it inherits the caller/receiver group
+    from the set-group work root; mode 2770 lets the dedicated runner create
+    only its request directory inside without widening the task work directory.
+    """
+    root = Path(work) / ".magicmind-runner"
+    if root.is_symlink() or (root.exists() and not root.is_dir()):
+        raise ValueError("MagicMind 输出交接根目录不可用")
+    if not root.exists():
+        root.mkdir(mode=0o2770)
+    if os.name == "posix":
+        try:
+            if root.stat().st_uid == os.geteuid():
+                os.chmod(root, 0o2770)
+        except OSError as error:
+            raise ValueError(f"MagicMind 输出交接根目录权限无法准备：{error}") from error
+    return root
+
+
 def compile_model(onnx_path, work, resource, source_trace, run, *, verify_onnx_origin=False,
                   job_identity=None):
     from .conversion import sha256_file
@@ -428,6 +450,7 @@ def compile_model(onnx_path, work, resource, source_trace, run, *, verify_onnx_o
                 or not identity.get("task_id") or int(identity.get("attempt") or 0) < 1):
             raise _container_error("MagicMind 受控容器编译缺少任务或尝试身份",
                                    reason_code="MAGICMIND_ACTION_REJECTED")
+        _prepare_worker_handoff_root(Path(work))
         client = ContainerRunnerClient(profile)
         built = client.call(action="build", input_path=derivative, output_path=output,
                             job_identity=identity, timeout_seconds=600)
