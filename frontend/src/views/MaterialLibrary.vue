@@ -397,10 +397,16 @@ function batchFilters(){
 function selectFiltered(){
   const original=page.value,key=contextKey(),explicit=selected.value,exceptions=excluded.value;
   if(!original)return;
-  void reads.run('selection',signal=>api.filteredRevision({...applied},signal),value=>{
-    if(key!==contextKey()||original!==page.value||explicit!==selected.value||exceptions!==excluded.value||value.total!==original.total)
+  const expectedRevision=original.repository_revision;
+  if(!validMaterialRevision(expectedRevision)){
+    void reads.run('selection',async()=>{throw new Error('素材列表修订未确认，请刷新后重新全选')},()=>{});
+    return;
+  }
+  void reads.run('selection',signal=>api.filteredRevision({...applied},signal,expectedRevision),value=>{
+    if(key!==contextKey()||original!==page.value||explicit!==selected.value||exceptions!==excluded.value||
+      value.total!==original.total||value.repository_revision!==expectedRevision)
       throw new Error('素材范围已变化，请刷新后重新全选');
-    selectionRevision.value=value.repository_revision;filteredAll.value=true;selected.value=[];excluded.value=[];
+    selectionRevision.value=expectedRevision;filteredAll.value=true;selected.value=[];excluded.value=[];
     selectionNote.value='已选择全部筛选结果；可取消单张排除';remember();
   });
 }

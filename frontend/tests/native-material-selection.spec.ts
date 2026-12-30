@@ -454,3 +454,101 @@ test('upload dialog distinguishes explicit server rejection from unknown outcome
  expect(sessions[0].status).toBe('INTERRUPTED');
  expect(sessions[0].requestIds).toHaveLength(1);
 });
+
+test('filtered delete binds list revision, handles 409 and confirms revision 8 selection after refresh',async({page})=>{
+ let listRevision=7;
+ const idsRevisions:string[]=[],estimates:any[]=[],creates:any[]=[];
+ const rowsFor=(revision:number)=>revision===7?['m1','m2']:['m1','m3'];
+ const row=(id:string)=>({id,filename:id+'.png',width:32,height:32,annotation_state:'annotated',box_count:1,content_sha256:'a'.repeat(64),quality_status:'processed',storage_source_id:'local',content_url:'/api/v61/projects/p/materials/'+id+'/content',thumbnail_url:'/api/v61/projects/p/materials/'+id+'/content/thumbnail',annotation_preview:[],labels:[]});
+ await page.route('**/app/**',route=>{const path=new URL(route.request().url()).pathname.slice(5)||'index.html';return route.fulfill({path:resolve('../static/vue-app',path),contentType:path.endsWith('.js')?'text/javascript':path.endsWith('.css')?'text/css':'text/html'})});
+ await page.route('**/api/**',route=>{
+  const request=route.request(),url=new URL(request.url()),path=url.pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'tester'}}});
+  if(path==='/api/system/version')return route.fulfill({json:{version:'fixture'}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+  if(path.endsWith('/materials/ids')){
+   const expected=url.searchParams.get('expected_revision')||'';idsRevisions.push(expected);
+   if(expected!==String(listRevision))return route.fulfill({status:409,json:{detail:'素材库已更新，请重新加载当前筛选结果'}});
+   const ids=rowsFor(listRevision);
+   return route.fulfill({json:{items:ids,total:ids.length,repository_revision:listRevision}});
+  }
+  if(path.endsWith('/materials'))return route.fulfill({json:{ok:true,project_id:'p',page:1,page_size:48,total:2,total_pages:1,has_next:false,repository_revision:listRevision,items:rowsFor(listRevision).map(row)}});
+  if(path.endsWith('/material-batches/estimate')){
+   const body=request.postDataJSON();estimates.push(body);
+   return route.fulfill({json:{supported:true,count:2,repository_revision:8,selection_spec:{...body.selection_spec,repository_revision:8},deletion_preview:{plan_id:'plan-8',confirmation_credential:'cred',selected_count:2,delete_count:2,selection_digest:'sha256:'+'a'.repeat(64)+':2',gt_count:0,current_test_count:0,historical_reference_count:0,active_reference_count:0,reference_diagnostics_state:'COMPLETED',physical_retained_count:2,reclaimed_bytes:0,reclamation_state:'DEFERRED'}}});
+  }
+  if(path.endsWith('/material-batches')&&request.method()==='POST'){const body=request.postDataJSON();creates.push(body);return route.fulfill({status:202,json:{task_id:'plan-8',project_id:'p',operation:'DELETE_INDEX',status:'QUEUED'}})}
+  if(path.endsWith('/material-batches/plan-8'))return route.fulfill({json:{task_id:'plan-8',project_id:'p',operation:'DELETE_INDEX',status:'SUCCEEDED',progress:100,succeeded:2,failed:0,summary:{succeeded:2,failed:0}}});
+  if(path.endsWith('/status-counts'))return route.fulfill({json:{total:2,annotated:2,boxes:2,unprocessed:0,processed:2,revision:1}});
+  if(path.endsWith('/annotation-counts'))return route.fulfill({json:{total:2,annotated:2,unannotated:0,confirmed_empty:0,unknown:0}});
+  if(path.endsWith('/labels'))return route.fulfill({json:{items:[{code:'fire',class_id:0}]}});
+  if(path.includes('/content'))return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"/>'});
+  return route.fulfill({json:{ok:true,items:[]}});
+ });
+ await page.goto('/app/#/projects/p/materials');
+ await expect(page.getByText('m2.png')).toBeVisible();
+ listRevision=8;
+ await page.getByRole('button',{name:'更多选择',exact:true}).click();
+ await page.getByRole('menuitem',{name:'全选筛选结果',exact:true}).click();
+ await expect(page.getByRole('alert').filter({hasText:'素材库已更新，请重新加载当前筛选结果'})).toBeVisible();
+ expect(idsRevisions).toEqual(['7']);
+ expect(estimates).toHaveLength(0);
+ await expect(page.locator('.selection-count')).toHaveCount(0);
+ await page.locator('.material-action-group').getByRole('button',{name:'更多操作',exact:true}).click();
+ await page.getByRole('menuitem',{name:'刷新素材',exact:true}).click();
+ await expect(page.getByText('m3.png')).toBeVisible();
+ await page.getByRole('button',{name:'更多选择',exact:true}).click();
+ await page.getByRole('menuitem',{name:'全选筛选结果',exact:true}).click();
+ await expect(page.locator('.selection-count')).toContainText('已选 2 张');
+ expect(idsRevisions).toEqual(['7','8']);
+ await page.getByRole('button',{name:'删除所选 2 张',exact:true}).click();
+ await expect(page.getByRole('dialog',{name:'删除素材',exact:true})).toBeVisible();
+ expect(estimates).toHaveLength(1);
+ expect(estimates[0].selection_spec).toMatchObject({scope:'FILTERED',repository_revision:8,excluded_image_ids:[]});
+ await page.getByRole('dialog',{name:'删除素材',exact:true}).getByRole('button',{name:'确认删除',exact:true}).click();
+ await expect.poll(()=>creates.length).toBe(1);
+ expect(creates[0].selection_spec).toMatchObject({scope:'FILTERED',repository_revision:8,excluded_image_ids:[]});
+});
+
+test('filtered select blocks missing list revision and mismatched ids revision before estimate',async({page})=>{
+ let listRevision:number|undefined=undefined;
+ const idsRevisions:string[]=[],estimates:any[]=[];
+ const row=(id:string)=>({id,filename:id+'.png',width:32,height:32,annotation_state:'annotated',box_count:1,content_sha256:'a'.repeat(64),quality_status:'processed',storage_source_id:'local',content_url:'/api/v61/projects/p/materials/'+id+'/content',thumbnail_url:'/api/v61/projects/p/materials/'+id+'/content/thumbnail',annotation_preview:[],labels:[]});
+ await page.route('**/app/**',route=>{const path=new URL(route.request().url()).pathname.slice(5)||'index.html';return route.fulfill({path:resolve('../static/vue-app',path),contentType:path.endsWith('.js')?'text/javascript':path.endsWith('.css')?'text/css':'text/html'})});
+ await page.route('**/api/**',route=>{
+  const request=route.request(),url=new URL(request.url()),path=url.pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'tester'}}});
+  if(path==='/api/system/version')return route.fulfill({json:{version:'fixture'}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+  if(path.endsWith('/materials/ids')){
+   idsRevisions.push(url.searchParams.get('expected_revision')||'');
+   return route.fulfill({json:{items:['m1','m2'],total:2,repository_revision:8}});
+  }
+  if(path.endsWith('/materials'))return route.fulfill({json:{ok:true,project_id:'p',page:1,page_size:48,total:2,total_pages:1,has_next:false,...(listRevision===undefined?{}:{repository_revision:listRevision}),items:[row('m1'),row('m2')]}});
+  if(path.endsWith('/material-batches/estimate')){estimates.push(request.postDataJSON());return route.fulfill({status:409,json:{detail:'不应到达预检'}})}
+  if(path.endsWith('/status-counts'))return route.fulfill({json:{total:2,annotated:2,boxes:2,unprocessed:0,processed:2,revision:1}});
+  if(path.endsWith('/annotation-counts'))return route.fulfill({json:{total:2,annotated:2,unannotated:0,confirmed_empty:0,unknown:0}});
+  if(path.endsWith('/labels'))return route.fulfill({json:{items:[{code:'fire',class_id:0}]}});
+  if(path.includes('/content'))return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"/>'});
+  return route.fulfill({json:{ok:true,items:[]}});
+ });
+ await page.goto('/app/#/projects/p/materials');
+ await expect(page.getByText('m2.png')).toBeVisible();
+ await page.getByRole('button',{name:'更多选择',exact:true}).click();
+ await page.getByRole('menuitem',{name:'全选筛选结果',exact:true}).click();
+ await expect(page.getByRole('alert').filter({hasText:'素材列表修订未确认，请刷新后重新全选'})).toBeVisible();
+ expect(idsRevisions).toHaveLength(0);
+ expect(estimates).toHaveLength(0);
+ await expect(page.locator('.selection-count')).toHaveCount(0);
+ listRevision=7;
+ await page.locator('.material-action-group').getByRole('button',{name:'更多操作',exact:true}).click();
+ const refreshed=page.waitForResponse(response=>response.url().includes('/materials?')&&response.status()===200);
+ await page.getByRole('menuitem',{name:'刷新素材',exact:true}).click();
+ await refreshed;
+ await page.getByRole('button',{name:'更多选择',exact:true}).click();
+ await page.getByRole('menuitem',{name:'全选筛选结果',exact:true}).click();
+ await expect(page.getByRole('alert').filter({hasText:'素材列表修订已变化，请刷新后重新全选'})).toBeVisible();
+ expect(idsRevisions).toEqual(['7']);
+ expect(estimates).toHaveLength(0);
+ await expect(page.locator('.selection-count')).toHaveCount(0);
+});
