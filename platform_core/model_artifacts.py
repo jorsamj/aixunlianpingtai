@@ -679,7 +679,13 @@ def delivery_artifact_quality_preflight(
     if not original:
         authority = _quality_authority(data_dir, artifact, metadata)
         expected_identity = authority["expected_identity"]
-        if authority["job"] is not None:
+        if (
+            authority["job"] is not None
+            and authority["manifest"] is not None
+            and model_present
+            and model_sha_matches
+            and not authority["identity_conflicts"]
+        ):
             hardware_verified = _quality_hardware_verified(authority["job"], authority["manifest"], artifact)
         if target == "cambricon":
             reasons.append("CAMBRICON_FORMAL_DELIVERY_UNAVAILABLE")

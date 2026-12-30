@@ -1380,3 +1380,26 @@ def test_delivery_preflight_hardware_requires_current_artifact_bound_evidence(tm
     )
     assert wrong["hardware_acceptance"] == "NOT_VERIFIED"
     assert wrong["present_as_hardware_accepted"] is False
+    original_bytes = model.read_bytes()
+    tampered_bytes = bytes([original_bytes[0] ^ 1]) + original_bytes[1:]
+    assert len(tampered_bytes) == len(original_bytes)
+    model.write_bytes(tampered_bytes)
+    tampered = delivery_artifact_quality_preflight(deploy, artifact)
+    assert tampered["code"] == "MODEL_SHA_MISMATCH"
+    assert tampered["attachment_delivery_allowed"] is False
+    assert tampered["hardware_acceptance"] == "NOT_VERIFIED"
+    assert tampered["present_as_hardware_accepted"] is False
+    model.unlink()
+    missing = delivery_artifact_quality_preflight(deploy, artifact)
+    assert missing["attachment_delivery_allowed"] is False
+    assert missing["hardware_acceptance"] == "NOT_VERIFIED"
+    assert missing["present_as_hardware_accepted"] is False
+    model.write_bytes(original_bytes)
+    restored = delivery_artifact_quality_preflight(deploy, artifact)
+    assert restored["hardware_acceptance"] == "VERIFIED"
+    assert restored["present_as_hardware_accepted"] is True
+    conflict = delivery_artifact_quality_preflight(
+        deploy, {**artifact, "version_id": "v2"},
+    )
+    assert conflict["hardware_acceptance"] == "NOT_VERIFIED"
+    assert conflict["present_as_hardware_accepted"] is False

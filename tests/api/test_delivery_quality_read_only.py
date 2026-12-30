@@ -299,3 +299,124 @@ def test_conversion_job_read_fails_closed_without_registered_artifacts(tmp_path,
     # Archive/download of the legal but unregistered output stays allowed.
     assert quality["archive_download_allowed"] is True
     assert quality["unregistered_outputs"][0]["archive_download_allowed"] is True
+
+
+def _seed_rknn_hardware_job(root, monkeypatch, *, project_id="p1", algorithm_id="a1", version_id="v1"):
+    from tests.unit.test_artifact_retirement_guard import seed_artifact_owner
+
+    _wire_app(root, monkeypatch)
+    seed_artifact_owner(root, project_id, algorithm_id, version_id)
+    job_id = "job-hardware"
+    job_dir = _project_dir(root, project_id) / "deployment" / "jobs" / job_id
+    artifacts = job_dir / "artifacts"
+    artifacts.mkdir(parents=True)
+    model = artifacts / "model_rk3568.rknn"
+    model.write_bytes(b"rknn-artifact-bytes")
+    digest = hashlib.sha256(model.read_bytes()).hexdigest()
+    verification = {
+        "task_id": "board-task-1", "execution_generation": 1,
+        "verified_at": "2026-12-30T00:00:00+00:00", "node_id": "rk3568-board-1",
+        "chip": "rk3568", "engine": "rknn-lite2", "rknn_lite_version": "2.3.2",
+        "model_sha256": digest, "model_size_bytes": model.stat().st_size,
+        "input": {"file_name": "verify.jpg", "size_bytes": 10, "sha256": "c" * 64},
+        "inference_ms": 5.0, "output_count": 1,
+    }
+    manifest_path = artifacts / "manifest.json"
+    manifest_path.write_text(json.dumps({
+        "job_id": job_id, "target": "rockchip", "hardware_verified": True,
+        "hardware_verification": verification,
+        "outputs": [{"name": model.name, "sha256": digest, "size_bytes": model.stat().st_size}],
+    }), encoding="utf-8")
+    job = {
+        "id": job_id, "project_id": project_id, "status": "done", "target": "rockchip",
+        "source_trace": {"algorithm_id": algorithm_id, "version_id": version_id, "sha256": "d" * 64},
+        "params": {"chip": "rk3568", "precision": "fp16"},
+        "manifest_path": str(manifest_path), "manifest_digest": "",
+        "outputs": [{
+            "name": model.name, "path": str(model), "rel": "artifacts/" + model.name,
+            "sha256": digest, "size_bytes": model.stat().st_size,
+        }],
+        "hardware_verified": True, "hardware_verification": verification,
+    }
+    job_path = job_dir / "job.json"
+    job_path.write_text(json.dumps(job), encoding="utf-8")
+    artifact = {
+        "artifact_id": "rknn-artifact", "project_id": project_id,
+        "algorithm_id": algorithm_id, "version_id": version_id,
+        "artifact_kind": "conversion", "target": "rockchip",
+        "conversion_job_id": job_id, "chip_code": "rk3568",
+        "file_name": model.name, "source_path": str(model),
+        "sha256": digest, "size_bytes": model.stat().st_size,
+        "metadata": {"hardware_verified": False},
+    }
+    service = api._conversion_management_service()
+    service._delivery_model_artifact_service().repository.upsert(artifact)
+    return job_dir, job_path, manifest_path, model, artifact
+
+
+def test_conversion_delivery_quality_hardware_row_and_summary_follow_current_artifact(tmp_path, monkeypatch):
+    _job_dir, job_path, manifest_path, model, _artifact = _seed_rknn_hardware_job(tmp_path, monkeypatch)
+    original_job = job_path.read_bytes()
+    original_manifest = manifest_path.read_bytes()
+
+    response = api.v39_get_deploy_job("p1", "job-hardware")
+    quality = response["delivery_quality"]
+    assert quality["artifacts"][0]["hardware_acceptance"] == "VERIFIED"
+    assert quality["artifacts"][0]["present_as_hardware_accepted"] is True
+    assert quality["hardware_verified"] is True
+    assert quality["hardware_acceptance"] == "VERIFIED"
+    assert quality["present_as_hardware_accepted"] is True
+    assert response["hardware_verified"] is True
+    assert response["hardware_verification"]["task_id"] == "board-task-1"
+
+    original_bytes = model.read_bytes()
+    model.write_bytes(b"X" + original_bytes[1:])
+    changed = api.v39_get_deploy_job("p1", "job-hardware")["delivery_quality"]
+    assert changed["artifacts"][0]["quality_preflight"]["code"] == "MODEL_SHA_MISMATCH"
+    assert changed["artifacts"][0]["hardware_acceptance"] == "NOT_VERIFIED"
+    assert changed["artifacts"][0]["present_as_hardware_accepted"] is False
+    assert changed["artifacts"][0]["attachment_delivery_allowed"] is False
+    assert changed["hardware_verified"] is False
+    assert changed["hardware_acceptance"] == "NOT_VERIFIED"
+    assert changed["present_as_hardware_accepted"] is False
+    assert job_path.read_bytes() == original_job
+    assert manifest_path.read_bytes() == original_manifest
+
+    model.unlink()
+    missing = api.v39_get_deploy_job("p1", "job-hardware")["delivery_quality"]
+    assert missing["artifacts"][0]["hardware_acceptance"] == "NOT_VERIFIED"
+    assert missing["artifacts"][0]["present_as_hardware_accepted"] is False
+    assert missing["hardware_verified"] is False
+    assert missing["hardware_acceptance"] == "NOT_VERIFIED"
+    assert job_path.read_bytes() == original_job
+
+    model.write_bytes(original_bytes)
+    restored = api.v39_get_deploy_job("p1", "job-hardware")["delivery_quality"]
+    assert restored["artifacts"][0]["hardware_acceptance"] == "VERIFIED"
+    assert restored["hardware_verified"] is True
+
+
+def test_conversion_delivery_quality_hardware_summary_isolates_multiple_artifacts(tmp_path, monkeypatch):
+    job_dir, _job_path, _manifest_path, _model, artifact = _seed_rknn_hardware_job(tmp_path, monkeypatch)
+    other = job_dir / "artifacts" / "model.onnx"
+    other.write_bytes(b"other-onnx-artifact")
+    other_digest = hashlib.sha256(other.read_bytes()).hexdigest()
+    second = {
+        **artifact,
+        "artifact_id": "onnx-artifact-other", "target": "onnx", "chip_code": "",
+        "file_name": other.name, "source_path": str(other),
+        "sha256": other_digest, "size_bytes": other.stat().st_size,
+    }
+    service = api._conversion_management_service()
+    service._delivery_model_artifact_service().repository.upsert(second)
+    quality = api.v39_get_deploy_job("p1", "job-hardware")["delivery_quality"]
+    rows = {row["artifact_id"]: row for row in quality["artifacts"]}
+    assert set(rows) == {"rknn-artifact", "onnx-artifact-other"}
+    assert rows["rknn-artifact"]["hardware_acceptance"] == "VERIFIED"
+    assert rows["rknn-artifact"]["present_as_hardware_accepted"] is True
+    assert rows["onnx-artifact-other"]["hardware_acceptance"] == "NOT_VERIFIED"
+    assert rows["onnx-artifact-other"]["present_as_hardware_accepted"] is False
+    assert "CONVERSION_RECORD_IDENTITY_MISMATCH" in rows["onnx-artifact-other"]["reasons"]
+    assert quality["hardware_verified"] is False
+    assert quality["hardware_acceptance"] == "NOT_VERIFIED"
+    assert quality["present_as_hardware_accepted"] is False

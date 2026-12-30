@@ -3016,6 +3016,11 @@ class ConversionManagementService:
         if not artifacts:
             reasons.append("MODEL_ARTIFACT_NOT_REGISTERED")
         formal_activation_eligible = bool(artifacts) and len(formal) == len(artifacts)
+        hardware_verified = bool(artifacts) and all(
+            row.get("hardware_acceptance") == "VERIFIED"
+            and row.get("present_as_hardware_accepted") is True
+            for row in artifacts
+        )
         return {
             "schema": "conversion-delivery-quality-v1",
             "conversion_job_id": job_id,
@@ -3024,9 +3029,9 @@ class ConversionManagementService:
             "device_calls": False,
             "external_platform_calls": False,
             "numeric_status_alone_is_sufficient": False,
-            "hardware_verified": job.get("hardware_verified") is True,
-            "hardware_acceptance": "VERIFIED" if job.get("hardware_verified") is True else "NOT_VERIFIED",
-            "present_as_hardware_accepted": job.get("hardware_verified") is True,
+            "hardware_verified": hardware_verified,
+            "hardware_acceptance": "VERIFIED" if hardware_verified else "NOT_VERIFIED",
+            "present_as_hardware_accepted": hardware_verified,
             "archive_download_allowed": any(row["archive_download_allowed"] for row in raw_outputs),
             "attachment_delivery_allowed": bool(attachments),
             "formal_activation_eligible": formal_activation_eligible,
