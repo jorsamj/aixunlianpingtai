@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2026-12-30 · X02 硬件有效性、上传入口存储来源与 row-action 核对
+- **实现提交** `66909f69a8de18a1aed0478c11fadfcd592088ef`（X02 硬件行/汇总）、`e70296bdddb45b0c37e4918d39f26f4dceeacead`（上传入口夹具与关闭后迟到挂载）；基线 `800713bb3`，唯一分支 `feature/external-algorithm-publishing`，VERSION `42.24.615` 未改；四份受保护文档哈希未变。
+- **X02**：`platform_core/model_artifacts.py` 只有当前文件存在、实际字节 SHA 匹配、权威 job/manifest 存在且无身份冲突时才显示 `hardware_acceptance=VERIFIED`；文件缺失、同大小篡改、版本/身份冲突或板端证据不足退为 `NOT_VERIFIED`，历史 job/manifest 板端回执保留审计。`platform_core/conversion_management_service.py` 的转换交付质量汇总改为聚合已登记制品行，仅全部产物行均 VERIFIED 才显示硬件已验收，多产物逐行隔离。定向测试覆盖制品行+汇总的合法/篡改/缺失/恢复/冲突与同任务 RKNN+ONNX：`test_conversion_numeric_consistency.py` + `test_delivery_quality_endpoints.py` + `test_delivery_quality_read_only.py` **60 passed**；model 定向 **6 passed**、external 定向 **3 passed**；原附件/下载/外发/正式启用/诊断准入未改。
+- **主 Job 163015697773**：失败根因是 `frontend/tests/native-zip-import-ownership.spec.ts` 夹具未提供现行 `/api/v61/storage-sources` 合法响应，兜底 `items:[]` 触发 `efdff290d` 后的显式保存位置阻断，故 `.uppy-Dashboard` 不挂载；补齐夹具并保留原入口/挂载断言。另修 `Materials.vue`：关闭上传弹窗且无活动上传时卸载上传宿主，避免迟到存储来源读取回填隐藏 Dashboard；活动上传保留后台继续语义。新增读取失败显式阻断、迟到初始化不回填并重新打开可挂载用例。定向 `native-zip-import-ownership.spec.ts` + `native-material-selection.spec.ts` **14 passed**；`vue-tsc --noEmit` 0；`npm run build:app` 0（静态构建 `66909f69a; local-check`，存量 chunk 警告）。
+- **浏览器分片 3 row-action-menu:122**：CI Job `163015697948` 失败 `176.6 ms` 的 Playwright artifact/trace 未认证不可下载，CI 视口/分段 UNKNOWN；本机同条件首用例 `--repeat-each=3` **3 passed**（12 样本 20.7–27.6 ms，挂载 1.7–8.4 ms，无长任务，布局 0.27–1.05 ms、样式 1.67–3.39 ms），全文件 **3 passed**（首用例 23.7–27.8 ms）。未复现且不支持菜单 Owner 稳定延迟；根因未确定，未改菜单 Owner/测试/门槛，保留真实 pointerup 与两 rAF 采样语义及定位/键盘/焦点/Esc/单 Owner 断言。详见 `artifacts/test-runs/deepseek-ui-night/e70296bdd/row_action_menu_review.md`。
+- **边界**：`LOCALLY_VERIFIED`；证据 `artifacts/test-runs/deepseek-ui-night/e70296bdd/`；未操作生产/A800/板端/真实转换/外发/数据库迁移/删除，真实硬件 `HARDWARE_PENDING`；推送后对最终准确 SHA 单次查询 CI，结果补记 `delivery.md`。
+
 ## 2026-12-30 · 数值验证引用、素材全选修订、X01/X02 与 X11 收口
 - **实现提交** `52f9cbf76`（数值验证辅助任务历史引用）、`b810c63c5`（素材全选绑定列表修订）、`3fbda1856`（最终精度后 INT8 门禁）、`063982de0`（X01/X02 制品身份/附件/硬件/下载）。基线 `8a3e36d93`；唯一分支 `feature/external-algorithm-publishing`，VERSION `42.24.615` 未改；四份受保护文档哈希未变。
 - **P0-02**：`conversion_catalog_references.py` 按 `execution_mode` 识别 `numeric_verification`，由权威项目+`conversion_job_id` 解析 `deployment`/`deploy` 父转换记录，核对项目、算法、版本、芯片及不可变请求证据/路径/摘要，历史子 payload 缺字段时由父记录补足，冲突/越界 fail-closed；不按 `nv_` 名称/终态跳过，不改旧 payload/摘要/结果。`test_conversion_catalog_crud.py` 55 passed。

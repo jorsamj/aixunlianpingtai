@@ -694,6 +694,13 @@ VERSION 42.24.592；未启用正式 PG Picker，未操作生产或 4070/A800。
 - 本地验证 Node v22.23.4：类型检查与正式 SPA 离线构建通过；训练 9 项、图片 3 项、ZIP 2 项定向 passed。证据 `artifacts/test-runs/deepseek-ui-night/22c087cc1/index.html`。
 - 仍开放：固定 ZIP 正式用途样例、受信训练资源二次确认、现场上传线索、完整逐页异常/权限矩阵；其余 25 步沿用 `1b402b53c` 真隔离前后图，本轮未改其代码；当前候选 CI/制品与真实硬件（`HARDWARE_PENDING`）仍待独立核验。
 
+## 2026-12-30 · X02 硬件有效性、上传入口存储来源与 row-action 核对
+
+- 实现提交 `66909f69a`（X02）、`e70296bdd`（上传入口）；基线 `800713bb3`；VERSION `42.24.615`，唯一分支与受保护文档未改。
+- X02：制品预检仅在当前文件存在、实际 SHA 匹配、权威 job/manifest 无身份冲突且板端证据匹配时显示 VERIFIED；交付质量汇总改为基于已登记制品行统一判断，多产物逐行隔离；缺失/同大小篡改/版本冲突均 NOT_VERIFIED，历史板端回执保留。定向测试 numeric+quality endpoints+API **60 passed**，model/external 定向 **6+3 passed**；附件/下载/外发/正式启用/诊断路径保持。
+- 上传：主 Job 失败为 ZIP 入口夹具缺少 `/api/v61/storage-sources` 合法响应导致显式阻断；补齐夹具并保留入口/Dashboard 断言。修关闭无活动上传弹窗时卸载宿主，阻止迟到存储来源响应回填隐藏 Uppy，活动上传继续保留；新增读取失败阻断、迟到不回填/重开挂载用例。定向两 spec **14 passed**；`vue-tsc`/`build:app` 通过。
+- row-action-menu:122：本机同条件重复运行（首用例 repeat 3 次 + 全文件）四视口 20.7–27.8 ms，挂载 1.7–8.4 ms、无长任务，未复现 CI 176.6 ms；CI trace 未认证不可得，根因未确定，未改 Owner/门槛/采样语义，详见 `artifacts/test-runs/deepseek-ui-night/e70296bdd/row_action_menu_review.md`。真实硬件/生产保持 `HARDWARE_PENDING`/未验证。
+
 ## 2026-12-30 · 前端 CI / P0 / 上传与训练向导收口及转换只读审查
 
 - 实现提交 `c4e278575`、`9073d6efb`、`efdff290d`、`241583462`；唯一分支 `feature/external-algorithm-publishing`，VERSION `42.24.615` 未改；四份受保护文档哈希未改。
