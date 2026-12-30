@@ -172,6 +172,124 @@ def _content_identity_verified(value) -> bool:
                     for item in value["files"].values()))
 
 
+def content_identity_problem(record) -> dict | None:
+    """Cheap structural check of stored content proof (no file reads)."""
+    content = record.get("content_identity")
+    if (not isinstance(content, dict) or content.get("schema") != CONTENT_IDENTITY_SCHEMA
+            or not isinstance(content.get("files"), dict)):
+        return {
+            "code": "quality_evidence_unverified",
+            "slots": [],
+            "reason": "原失败记录缺少可核验的内容证据，请重新核验原失败证据",
+        }
+    slots = _evidence_slot_records(record)
+    files = content["files"]
+    bad = set()
+    if content.get("verified") is not True:
+        bad.update(slots or {"content_identity"})
+    if not slots:
+        bad.add("evidence")
+    if set(files) != set(slots):
+        bad.update(set(slots) - set(files))
+        bad.update(set(files) - set(slots))
+    for slot, raw_record in slots.items():
+        if not isinstance(raw_record, dict):
+            bad.add(slot)
+            continue
+        name = raw_record.get("name")
+        descriptor = files.get(slot)
+        if (not _safe_evidence_name(name) or not is_digest(raw_record.get("sha256"))
+                or type(raw_record.get("size_bytes")) is not int
+                or raw_record.get("size_bytes") <= 0):
+            bad.add(slot)
+            continue
+        if not isinstance(descriptor, dict) or descriptor.get("verified") is not True:
+            bad.add(slot)
+            continue
+        if descriptor.get("name") != name:
+            bad.add(slot)
+            continue
+        if slot in _NPZ_SLOTS or str(name).lower().endswith(".npz"):
+            if (descriptor.get("kind") != "npz"
+                    or not is_digest(descriptor.get("content_sha256"))
+                    or type(descriptor.get("tensor_count")) is not int
+                    or descriptor.get("tensor_count") < 1):
+                bad.add(slot)
+        else:
+            if (descriptor.get("kind") != "raw"
+                    or descriptor.get("sha256") != raw_record.get("sha256")
+                    or descriptor.get("size_bytes") != raw_record.get("size_bytes")):
+                bad.add(slot)
+    if bad:
+        slots_text = "、".join(sorted(bad))
+        return {
+            "code": "quality_evidence_unverified",
+            "slots": sorted(bad),
+            "reason": f"原失败证据内容未验证或缺失（{slots_text}），请重新核验原失败证据",
+        }
+    return None
+
+
+def evidence_metadata_problem(record, evidence_root) -> dict | None:
+    """Cheap list/detail hint check: stored proof + stat/size only.
+
+    Large NPZ files are never opened, decompressed or hashed here; full content
+    verification happens at first-confirmation submission.
+    """
+    issue = content_identity_problem(record)
+    if issue is not None:
+        return issue
+    root = Path(evidence_root).resolve()
+    slots = _evidence_slot_records(record)
+    unavailable = set()
+    for slot, raw_record in slots.items():
+        try:
+            name = str(raw_record.get("name") or "")
+            if not _safe_evidence_name(name):
+                raise ValueError("unsafe")
+            path = root / name
+            if path.is_symlink() or not path.is_file():
+                raise ValueError("missing")
+            info = path.stat()
+            if info.st_size <= 0 or info.st_size != raw_record.get("size_bytes"):
+                raise ValueError("size")
+            if not os.access(path, os.R_OK):
+                raise ValueError("unreadable")
+        except (OSError, ValueError):
+            unavailable.add(slot)
+    if unavailable:
+        slots_text = "、".join(sorted(unavailable))
+        return {
+            "code": "quality_evidence_unavailable",
+            "slots": sorted(unavailable),
+            "reason": f"原失败证据文件缺失、不可读或大小不符（{slots_text}），请重新核验原失败证据",
+        }
+    return None
+
+
+def content_identity_verification_problem(value) -> dict | None:
+    """Report why a freshly recomputed content identity is not verified."""
+    if _content_identity_verified(value):
+        return None
+    files = value.get("files") if isinstance(value, dict) and isinstance(value.get("files"), dict) else {}
+    details = []
+    for slot, item in sorted(files.items()):
+        if not isinstance(item, dict) or item.get("verified") is not True:
+            reason = item.get("reason") if isinstance(item, dict) else "未验证"
+            details.append(f"{slot}: {reason or '未验证'}")
+    reason = "原失败证据内容复核未通过"
+    if details:
+        reason += "：" + "；".join(details)
+    elif not files:
+        reason += "：缺少必要证据文件"
+    return {
+        "code": "quality_evidence_unverified",
+        "slots": sorted(slot for slot, item in files.items()
+                        if not isinstance(item, dict) or item.get("verified") is not True),
+        "reason": reason[:500],
+    }
+
+
 def build_exception(*, category, stage, sample_id, output_name, metric, details,
                     original_error_code, original_message, original_job_id, attempt,
                     checkpoint_identity, identity, sdk_version, contract,

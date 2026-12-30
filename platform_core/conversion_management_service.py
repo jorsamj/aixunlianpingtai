@@ -1406,7 +1406,7 @@ class ConversionManagementService:
             "decision_id": decision_id,
         }
 
-    def _prepare_sophon_quality_confirmation(self, project_id: str, payload: DeployJobReq) -> dict:
+    def _sophon_quality_confirmation_request(self, project_id: str, payload: DeployJobReq) -> dict:
         from platform_core.deployment import sophon_quality as quality
 
         confirmation = payload.sophon_quality_confirmation
@@ -1424,6 +1424,192 @@ class ConversionManagementService:
                 or params.get("sophon_diagnostic_sha256") is not None
                 or params.get("sophon_resume_onnx_from") != original_job_id):
             raise HTTPException(status_code=422, detail="人工确认续转只允许复用原任务的 ONNX 检查点")
+        attempt = confirmation.get("attempt")
+        failure_digest = confirmation.get("failure_digest")
+        checkpoint_sha256 = confirmation.get("checkpoint_sha256")
+        if (type(attempt) is not int or attempt < 1
+                or not quality.is_digest(failure_digest)
+                or not quality.is_digest(checkpoint_sha256)):
+            raise HTTPException(status_code=409, detail="人工确认与当前原任务失败证据或检查点身份不一致")
+        try:
+            quality.validate_confirmation_payload(
+                confirmation, original_job_id=original_job_id, attempt=attempt,
+                failure_digest=failure_digest, checkpoint_sha256=checkpoint_sha256,
+            )
+            decision = quality.decision_id(project_id, original_job_id, attempt,
+                                           failure_digest, checkpoint_sha256)
+        except (TypeError, ValueError) as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        return {
+            "confirmation": confirmation, "params": params,
+            "original_job_id": original_job_id, "attempt": attempt,
+            "failure_digest": failure_digest,
+            "checkpoint_sha256": checkpoint_sha256, "decision_id": decision,
+        }
+
+    def _existing_sophon_quality_continuation_locked(
+        self, project_id: str, payload: DeployJobReq, request: dict,
+        job_dir: Path, decision: str, *, reconcile: bool = True,
+    ) -> dict | None:
+        from platform_core.deployment import sophon_quality as quality
+
+        existing = quality.read_decision(job_dir, decision)
+        if existing is None:
+            return None
+        if (existing.get("project_id") != project_id
+                or existing.get("original_job_id") != request["original_job_id"]
+                or int(existing.get("original_attempt") or 0) != request["attempt"]
+                or existing.get("failure_digest") != request["failure_digest"]
+                or existing.get("checkpoint_sha256") != request["checkpoint_sha256"]):
+            raise HTTPException(status_code=409, detail="人工续转决策记录与原任务身份不一致")
+        if existing.get("request_identity") != self._deploy_request_identity(payload):
+            raise HTTPException(status_code=409, detail="人工续转决策记录与请求身份不一致")
+        stored_job_id = str(existing.get("job_id") or "")
+        stored_request_id = str(existing.get("request_id") or "")
+        status = existing.get("status")
+        if status == "creating":
+            if not stored_job_id and stored_request_id:
+                stored_job_id = self._deploy_request_job_id(project_id, stored_request_id)
+            target_dir = self._deploy_job_dir(project_id, stored_job_id) if stored_job_id else None
+            if target_dir is not None and (target_dir / "job.json").is_file():
+                job = self._read_deploy_job(project_id, stored_job_id)
+                if (job.get("project_id") != project_id
+                        or (stored_request_id and job.get("request_id") != stored_request_id)
+                        or (existing.get("request_identity") and job.get("request_identity")
+                            and job.get("request_identity") != existing.get("request_identity"))):
+                    raise HTTPException(status_code=409, detail="人工续转任务受理回执与决策身份不一致")
+                if reconcile:
+                    existing.update(status="created", job_id=stored_job_id,
+                                    request_id=job.get("request_id") or stored_request_id,
+                                    updated_at=self.dependencies.now_iso())
+                    quality.write_decision(job_dir, decision, existing)
+                return {
+                    "ok": True, "job": job, "idempotent": True,
+                    "quality_continuation": {
+                        "decision_id": decision, "action": quality.ACTION, "reused": True,
+                    },
+                }
+            raise HTTPException(
+                status_code=409,
+                detail="人工续转受理结果未知，请按原任务、决策与原请求 ID 只读回查，不能重复提交创建",
+            )
+        if status != "created" or not stored_job_id:
+            raise HTTPException(status_code=409, detail="人工续转决策尚未完成，不能重复创建任务")
+        target_dir = self._deploy_job_dir(project_id, stored_job_id)
+        if not (target_dir / "job.json").is_file():
+            raise HTTPException(status_code=409, detail="人工续转已登记但目标任务回执缺失，请核对原任务记录")
+        job = self._read_deploy_job(project_id, stored_job_id)
+        if (job.get("project_id") != project_id
+                or (stored_request_id and job.get("request_id") != stored_request_id)
+                or (existing.get("request_identity") and job.get("request_identity")
+                    and job.get("request_identity") != existing.get("request_identity"))):
+            raise HTTPException(status_code=409, detail="人工续转任务受理回执与决策身份不一致")
+        return {
+            "ok": True, "job": job, "idempotent": True,
+            "quality_continuation": {
+                "decision_id": decision, "action": quality.ACTION, "reused": True,
+            },
+        }
+
+    def _existing_sophon_quality_decision(self, project_id: str, job: dict, task, receipt: dict | None) -> dict | None:
+        from platform_core.deployment import sophon_quality as quality
+
+        job = job if isinstance(job, dict) else {}
+        job_id = str(job.get("id") or "")
+        raw_exception = job.get("quality_exception")
+        if (not job_id or task is None or task.project_id != project_id
+                or task.kind is not TaskKind.MODEL_CONVERSION
+                or task.status is not TaskStatus.FAILED or task.attempt < 1 or not task.result_ref):
+            return None
+        try:
+            exception = quality.validate_exception(raw_exception)
+        except ValueError:
+            return None
+        if (exception.get("original_job_id") != job_id
+                or int(exception.get("attempt") or 0) != int(task.attempt)):
+            return None
+        receipt = receipt if isinstance(receipt, dict) else {}
+        record = receipt.get("sophon_onnx_checkpoint") or {}
+        checkpoint_sha = str(record.get("sha256") or "")
+        if (receipt.get("job_id") != job_id or record.get("attempt") != task.attempt
+                or not quality.is_digest(checkpoint_sha)):
+            return None
+        try:
+            decision_id = quality.decision_id(
+                project_id, job_id, task.attempt, exception["failure_digest"], checkpoint_sha,
+            )
+            decision = quality.read_decision(self._deploy_job_dir(project_id, job_id), decision_id)
+        except (HTTPException, OSError, ValueError):
+            return None
+        if decision is None:
+            return None
+        if (decision.get("project_id") != project_id
+                or decision.get("original_job_id") != job_id
+                or int(decision.get("original_attempt") or 0) != int(task.attempt)
+                or decision.get("failure_digest") != exception["failure_digest"]
+                or decision.get("checkpoint_sha256") != checkpoint_sha):
+            return None
+        existing_job_id = None
+        candidate = str(decision.get("job_id") or "")
+        if decision.get("status") in {"created", "creating"} and candidate:
+            try:
+                target_dir = self._deploy_job_dir(project_id, candidate)
+                if (target_dir / "job.json").is_file():
+                    target = self.dependencies.read_json(target_dir / "job.json", {})
+                    if (target.get("project_id") == project_id
+                            and str(target.get("id") or "") == candidate
+                            and (not decision.get("request_id")
+                                 or target.get("request_id") == decision.get("request_id"))):
+                        existing_job_id = candidate
+            except Exception:
+                existing_job_id = None
+        return {
+            "decision": decision, "decision_id": decision_id,
+            "decision_status": decision.get("status"),
+            "existing_job_id": existing_job_id,
+            "exception": exception, "checkpoint_record": record,
+        }
+
+    def _sophon_quality_visible_exception(self, exception: dict) -> dict:
+        return {key: exception.get(key) for key in (
+            "schema", "category", "stage", "sample_id", "output_name", "metric", "details",
+            "failed_tensor", "official_transform_status", "official_tolerance", "sdk_version",
+            "original_error_code", "original_message", "failure_digest", "preserved_failure",
+            "hardware_verified", "formal_activation_eligible", "identity",
+        )}
+
+    def _sophon_quality_accepted_projection(self, base: dict, existing: dict) -> dict:
+        from platform_core.deployment import sophon_quality as quality
+
+        exception = existing["exception"]
+        decision = existing["decision"]
+        record = existing.get("checkpoint_record") or {}
+        return {
+            **base, "available": True,
+            "reason_code": "quality_continuation_already_accepted",
+            "reason": "该确认已受理并存在续转任务；原失败证据当前离线或未验证时仅可查看既有任务，不会重复创建。",
+            "decision_id": existing["decision_id"],
+            "decision_status": existing.get("decision_status"),
+            "existing_job_id": existing.get("existing_job_id"),
+            "exception": self._sophon_quality_visible_exception(exception),
+            "checkpoint": {
+                "kind": "onnx", "sha256": decision.get("checkpoint_sha256"),
+                "size_bytes": record.get("size_bytes"),
+                "attempt": int(exception.get("attempt") or 0),
+                "identity_sha256": exception.get("checkpoint_identity_sha256"),
+                "onnx": record.get("name"),
+            },
+            "scope": "continue_compile_candidate_only",
+            "risk_notice": "人工确认仅授权继续编译候选；原失败证据、阈值、指标和终态保留，不代表检测结果未变化或验证通过，不改变正式启用、硬件验收或外发资格。",
+        }
+
+    def _prepare_sophon_quality_confirmation(self, project_id: str, payload: DeployJobReq) -> dict:
+        from platform_core.deployment import sophon_quality as quality
+
+        request = self._sophon_quality_confirmation_request(project_id, payload)
+        confirmation = request["confirmation"]
+        params = request["params"]
+        original_job_id = request["original_job_id"]
         job = self._read_deploy_job(project_id, original_job_id)
         if (payload.source_id != job.get("source_id") or payload.resource_id != job.get("resource_id")):
             raise HTTPException(status_code=409, detail="人工确认续转的源模型或转换资源与原任务不一致")
@@ -1438,26 +1624,27 @@ class ConversionManagementService:
             )
         except ValueError as error:
             raise HTTPException(status_code=409, detail=str(error)) from error
+        stored_problem = quality.content_identity_problem(context["exception"])
+        if stored_problem is not None:
+            raise HTTPException(status_code=409, detail=stored_problem["reason"])
         recomputed_content = quality.evidence_content_identity(
             context["exception"], context["directory"] / "work",
         )
+        recomputed_problem = quality.content_identity_verification_problem(recomputed_content)
+        if recomputed_problem is not None:
+            raise HTTPException(status_code=409, detail=recomputed_problem["reason"])
         original_content = context["exception"].get("content_identity")
-        if isinstance(original_content, dict):
-            try:
-                stored_matches = (quality.canonical_json(original_content)
-                                  == quality.canonical_json(recomputed_content))
-            except (TypeError, ValueError):
-                stored_matches = False
-            if not stored_matches:
-                raise HTTPException(
-                    status_code=409,
-                    detail="原失败证据内容与结构化记录不一致，请重新核验原失败证据",
-                )
-        else:
-            # Legacy record without content proof: bind the verified content
-            # only when generated evidence slots exist; otherwise the legacy
-            # exact raw identity comparison remains the fail-closed contract.
-            original_content = recomputed_content if recomputed_content.get("files") else None
+        try:
+            stored_matches = (isinstance(original_content, dict)
+                              and quality.canonical_json(original_content)
+                              == quality.canonical_json(recomputed_content))
+        except (TypeError, ValueError):
+            stored_matches = False
+        if not stored_matches:
+            raise HTTPException(
+                status_code=409,
+                detail="原失败证据内容与结构化记录不一致，请重新核验原失败证据",
+            )
         continuation = quality.build_continuation(
             project_id=project_id, original_job_id=context["job"]["id"],
             attempt=context["task"].attempt,
@@ -1474,45 +1661,30 @@ class ConversionManagementService:
         from platform_core.deployment import sophon_quality as quality
         from filelock import FileLock
 
-        prepared = self._prepare_sophon_quality_confirmation(project_id, payload)
-        job_dir = prepared["directory"]
-        decision = prepared["decision_id"]
+        request = self._sophon_quality_confirmation_request(project_id, payload)
+        job_dir = self._deploy_job_dir(project_id, request["original_job_id"])
+        decision = request["decision_id"]
         lock_path = quality.decision_lock_path(job_dir, decision)
         lock_path.parent.mkdir(parents=True, exist_ok=True)
         try:
+            # Existing accepted/creating decision lookup never depends on the
+            # original evidence files still being online.  Only a first
+            # confirmation runs the full authoritative evidence recheck.
             with FileLock(str(lock_path), timeout=60):
-                existing = quality.read_decision(job_dir, decision)
+                existing = self._existing_sophon_quality_continuation_locked(
+                    project_id, payload, request, job_dir, decision,
+                )
                 if existing is not None:
-                    if (existing.get("original_job_id") != prepared["job"].get("id")
-                            or int(existing.get("original_attempt") or 0) != int(prepared["task"].attempt)
-                            or existing.get("failure_digest") != prepared["exception"]["failure_digest"]
-                            or existing.get("checkpoint_sha256") != prepared["checkpoint_sha256"]):
-                        raise HTTPException(status_code=409, detail="人工续转决策记录与原任务身份不一致")
-                    stored_job_id = str(existing.get("job_id") or "")
-                    if existing.get("status") == "creating":
-                        stored_payload = DeployJobReq(**dict(existing.get("payload") or {}))
-                        try:
-                            created = self._create_deploy_job_idempotent(project_id, stored_payload)
-                        except Exception:
-                            raise
-                        stored_job_id = str(created["job"].get("id") or stored_job_id)
-                        existing.update(status="created", job_id=stored_job_id,
-                                        request_id=created["job"].get("request_id"),
-                                        request_identity=existing.get("request_identity"),
-                                        updated_at=self.dependencies.now_iso())
-                        quality.write_decision(job_dir, decision, existing)
-                        return {"ok": True, "job": created["job"], "idempotent": True,
-                                "quality_continuation": {"decision_id": decision, "action": "continue_compile",
-                                                         "reused": True}}
-                    if existing.get("status") != "created" or not stored_job_id:
-                        raise HTTPException(status_code=409, detail="人工续转决策尚未完成，不能重复创建任务")
-                    target_dir = self._deploy_job_dir(project_id, stored_job_id)
-                    if not (target_dir / "job.json").is_file():
-                        raise HTTPException(status_code=409, detail="人工续转已登记但目标任务回执缺失，请核对原任务记录")
-                    return {"ok": True, "job": self._read_deploy_job(project_id, stored_job_id),
-                            "idempotent": True,
-                            "quality_continuation": {"decision_id": decision, "action": "continue_compile",
-                                                     "reused": True}}
+                    return existing
+            prepared = self._prepare_sophon_quality_confirmation(project_id, payload)
+            if prepared["decision_id"] != decision:
+                raise HTTPException(status_code=409, detail="人工续转决策身份不一致")
+            with FileLock(str(lock_path), timeout=60):
+                existing = self._existing_sophon_quality_continuation_locked(
+                    project_id, payload, request, job_dir, decision,
+                )
+                if existing is not None:
+                    return existing
                 stored_payload = payload.model_dump(mode="json")
                 job_id = self._deploy_request_job_id(project_id, payload.request_id)
                 record = {
@@ -1572,6 +1744,21 @@ class ConversionManagementService:
             return {**base, "reason_code": "not_quality_tolerance_failure",
                     "reason": "只有算能 TOP 纯质量对照数值容差失败支持人工确认续转",
                     "solution": "请按原失败分类处理；结构、身份、证据或编译失败仍直接阻断。"}
+        existing = self._existing_sophon_quality_decision(project_id, job, task, receipt)
+        if existing and existing.get("existing_job_id"):
+            return self._sophon_quality_accepted_projection(base, existing)
+        try:
+            preview = quality.validate_exception(job.get("quality_exception"))
+        except ValueError as error:
+            return {**base, "reason_code": "quality_continuation_unavailable",
+                    "reason": f"原任务质量异常证据无效：{error}",
+                    "solution": "核对原失败回执、证据文件和 ONNX 检查点身份后重试。"}
+        evidence_root = self._deploy_job_dir(project_id, str(job.get("id") or "")) / "work"
+        metadata_issue = quality.evidence_metadata_problem(preview, evidence_root)
+        if metadata_issue is not None:
+            return {**base, "reason_code": metadata_issue["code"],
+                    "reason": metadata_issue["reason"],
+                    "solution": "原失败证据缺失、不可读、大小不符或未验证时不能创建续转任务；请先重新核验原失败证据。"}
         try:
             context = self._sophon_quality_context(project_id, str(job.get("id") or ""))
         except HTTPException as error:
@@ -1586,14 +1773,23 @@ class ConversionManagementService:
             if candidate_job and (self._deploy_job_dir(project_id, candidate_job) / "job.json").is_file():
                 existing_job_id = candidate_job
                 decision_status = "created"
+            else:
+                return {
+                    **base, "reason_code": "quality_continuation_unavailable",
+                    "reason": "人工续转已登记但目标任务回执缺失，请核对原任务记录",
+                    "solution": "按既有决策与原请求 ID 只读回查，不会重复创建任务。",
+                    "decision_id": context["decision_id"], "decision_status": "created",
+                }
         elif decision is not None:
             decision_status = decision.get("status")
-        visible_exception = {key: exception.get(key) for key in (
-            "schema", "category", "stage", "sample_id", "output_name", "metric", "details",
-            "failed_tensor", "official_transform_status", "official_tolerance", "sdk_version",
-            "original_error_code", "original_message", "failure_digest", "preserved_failure",
-            "hardware_verified", "formal_activation_eligible", "identity",
-        )}
+            if decision_status == "creating":
+                return {
+                    **base, "reason_code": "quality_continuation_unavailable",
+                    "reason": "人工续转受理结果待核对，请按原任务、决策与原请求 ID 只读回查",
+                    "solution": "请保留原请求 ID，只查询原受理回执，不重复提交创建。",
+                    "decision_id": context["decision_id"], "decision_status": decision_status,
+                }
+        visible_exception = self._sophon_quality_visible_exception(exception)
         return {
             **base, "available": True, "decision_id": context["decision_id"],
             "decision_status": decision_status, "existing_job_id": existing_job_id,

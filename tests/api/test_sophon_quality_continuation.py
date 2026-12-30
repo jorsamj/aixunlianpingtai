@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 import app as api
@@ -36,6 +37,25 @@ def _make_original(tmp_path, monkeypatch):
         "job_id": old_id, "attempt": 2, "identity": identity,
         "onnx": file_record(source),
     }), encoding="utf-8")
+    top_output = work / "sophon_top_outputs.npz"
+    np.savez(top_output, output_Concat=np.ones((1, 5, 2), dtype=np.float32))
+    mlir = work / "model.mlir"
+    mlir.write_text('module.weight_file = "weights.npz"', encoding="utf-8")
+    weights = work / "weights.npz"
+    np.savez(weights, weights=np.ones(1, dtype=np.float32))
+    report = work / "sophon_top_official_replay.csv"
+    report.write_text(
+        "name, op, quant, pass, sim_cos, sim_euc, sqnr\n"
+        "output_Concat, -, -, False, 0.99, 0.89, 19\n", encoding="utf-8")
+    sample_input = work / "sophon_top_bright_input.npz"
+    sample_output = work / "sophon_top_bright_output.npz"
+    np.savez(sample_input, images=np.ones((1, 3, 4, 4), dtype=np.float32))
+    np.savez(sample_output, output_Concat=np.ones((1, 5, 2), dtype=np.float32))
+    generated_identity = {
+        "top_output": file_record(top_output), "mlir": file_record(mlir),
+        "weights": file_record(weights), "report": file_record(report),
+        "sample_input": file_record(sample_input), "sample_output": file_record(sample_output),
+    }
     exception = quality.build_exception(
         category="numeric_tolerance", stage="TOP_MLIR_SUPPLEMENTAL_SAMPLE",
         sample_id="bright", output_name="output_Concat",
@@ -46,8 +66,10 @@ def _make_original(tmp_path, monkeypatch):
         original_error_code="SOPHON_TRANSFORM_NUMERIC_FAILED",
         original_message="TOP 坐标绝对误差超过输入像素尺度预算",
         original_job_id=old_id, attempt=2, checkpoint_identity=identity,
-        identity={"onnx": file_record(source)}, sdk_version="1.30.2",
+        identity={"onnx": file_record(source), **generated_identity}, sdk_version="1.30.2",
         contract={"input_shape": [1, 3, 640, 640]}, failed_tensor="score_Sigmoid",
+        input_record=file_record(sample_input), output_record=file_record(sample_output),
+        evidence_root=work,
     )
     job = {
         "id": old_id, "project_id": "p1", "source_id": "version::algo::version",
@@ -212,6 +234,158 @@ def test_concurrent_confirmation_creates_one_task_even_after_job_receipt_crash(t
     decision = json.loads((old_dir / "quality-continuations" / f"{decision_id}.json").read_text(encoding="utf-8"))
     assert decision["status"] == "created"
     assert all(result["ok"] for result in results)
+
+
+def _no_create(monkeypatch):
+    monkeypatch.setattr(
+        ConversionManagementService, "_v39_create_deploy_job_with_version_fence",
+        staticmethod(lambda *args, **kwargs: pytest.fail("must not create a continuation task")),
+    )
+
+
+def test_first_quality_confirmation_rejects_missing_npz_before_creation(tmp_path, monkeypatch):
+    _, old_dir, exception, checkpoint, _ = _make_original(tmp_path, monkeypatch)
+    _no_create(monkeypatch)
+    (old_dir / "work" / "sophon_top_outputs.npz").unlink()
+    projection = api.v39_get_deploy_job("p1", exception["original_job_id"])
+    quality_view = projection["sophon_quality_continuation"]
+    assert quality_view["available"] is False
+    assert quality_view["reason_code"] == "quality_evidence_unavailable"
+    assert "top_output" in quality_view["reason"]
+    with pytest.raises(api.HTTPException) as rejected:
+        api.v39_create_deploy_job(
+            "p1", _payload(exception, checkpoint, request_id="quality-request-missing01"),
+        )
+    assert rejected.value.status_code == 409
+    assert "证据" in str(rejected.value.detail)
+    assert list((old_dir / "quality-continuations").glob("*.json")) == []
+
+
+def test_first_quality_confirmation_rejects_changed_npz_content_and_unverified_proof(tmp_path, monkeypatch):
+    _, old_dir, exception, checkpoint, _ = _make_original(tmp_path, monkeypatch)
+    _no_create(monkeypatch)
+    npz_path = old_dir / "work" / "sophon_top_outputs.npz"
+    original = npz_path.read_bytes()
+    changed = bytearray(original)
+    changed[-1] ^= 0x01
+    npz_path.write_bytes(bytes(changed))
+    assert len(changed) == len(original)
+    with pytest.raises(api.HTTPException) as changed_error:
+        api.v39_create_deploy_job(
+            "p1", _payload(exception, checkpoint, request_id="quality-request-digest01"),
+        )
+    assert changed_error.value.status_code == 409
+    assert "复核未通过" in str(changed_error.value.detail)
+    assert list((old_dir / "quality-continuations").glob("*.json")) == []
+
+    npz_path.write_bytes(original)
+    job_path = old_dir / "job.json"
+    base_job = json.loads(job_path.read_text(encoding="utf-8"))
+    variants = [
+        lambda exception: exception["content_identity"].update(verified=False),
+        lambda exception: exception["content_identity"]["files"]["top_output"].update(verified=False),
+    ]
+    for index, mutate in enumerate(variants):
+        job = json.loads(json.dumps(base_job))
+        mutate(job["quality_exception"])
+        job_path.write_text(json.dumps(job), encoding="utf-8")
+        projection = api.v39_get_deploy_job("p1", exception["original_job_id"])
+        quality_view = projection["sophon_quality_continuation"]
+        assert quality_view["available"] is False
+        assert quality_view["reason_code"] == "quality_evidence_unverified"
+        with pytest.raises(api.HTTPException) as rejected:
+            api.v39_create_deploy_job(
+                "p1", _payload(exception, checkpoint, request_id=f"quality-request-unverified{index:02d}"),
+            )
+        assert rejected.value.status_code == 409
+        assert list((old_dir / "quality-continuations").glob("*.json")) == []
+
+
+def test_accepted_quality_continuation_queries_existing_job_after_evidence_offline(tmp_path, monkeypatch):
+    _, old_dir, exception, checkpoint, _ = _make_original(tmp_path, monkeypatch)
+    created = []
+    service = api._conversion_management_service()
+
+    def fake_create(project_id, payload):
+        created.append(payload)
+        job_id = api._deploy_request_job_id(project_id, payload.request_id)
+        job = {
+            "id": job_id, "project_id": project_id, "source_id": payload.source_id,
+            "target": payload.target, "resource_id": payload.resource_id,
+            "request_id": payload.request_id,
+            "request_identity": api._deploy_request_identity(payload),
+            "status": "queued", "requested_params": dict(payload.params),
+            "quality_continuation": {"decision_id": quality.decision_id(
+                project_id, exception["original_job_id"], exception["attempt"],
+                exception["failure_digest"], file_record(checkpoint)["sha256"])},
+        }
+        api._write_deploy_job(project_id, job)
+        return {"ok": True, "job": job}
+
+    monkeypatch.setattr(
+        ConversionManagementService, "_v39_create_deploy_job_with_version_fence",
+        staticmethod(fake_create),
+    )
+    payload = _payload(exception, checkpoint, request_id="quality-request-offline01")
+    first = api.v39_create_deploy_job("p1", payload)
+    created_id = first["job"]["id"]
+    assert len(created) == 1
+
+    work = old_dir / "work"
+    for name in ("sophon_top_outputs.npz", "model.mlir", "weights.npz",
+                 "sophon_top_official_replay.csv", "sophon_top_bright_input.npz",
+                 "sophon_top_bright_output.npz", "sophon_onnx_checkpoint.json", "model.onnx"):
+        (work / name).unlink(missing_ok=True)
+
+    repeated = api.v39_create_deploy_job("p1", payload)
+    assert repeated["job"]["id"] == created_id
+    assert repeated["idempotent"] is True
+    assert repeated["quality_continuation"]["reused"] is True
+    assert len(created) == 1
+    queried = api.v39_conversion_job_by_request("p1", payload.request_id)
+    assert queried["found"] is True and queried["job"]["id"] == created_id
+    projection = api.v39_get_deploy_job("p1", exception["original_job_id"])
+    accepted = projection["sophon_quality_continuation"]
+    assert accepted["available"] is True
+    assert accepted["existing_job_id"] == created_id
+    assert accepted["reason_code"] == "quality_continuation_already_accepted"
+    assert accepted["formal_activation_eligible"] is False
+
+
+def test_creating_quality_decision_without_job_is_read_only_unknown(tmp_path, monkeypatch):
+    _, old_dir, exception, checkpoint, _ = _make_original(tmp_path, monkeypatch)
+    service = api._conversion_management_service()
+    payload = _payload(exception, checkpoint, request_id="quality-request-unknown01")
+    checkpoint_sha = file_record(checkpoint)["sha256"]
+    decision_id = quality.decision_id(
+        "p1", exception["original_job_id"], exception["attempt"],
+        exception["failure_digest"], checkpoint_sha,
+    )
+    job_id = service._deploy_request_job_id("p1", payload.request_id)
+    record = {
+        "schema": quality.DECISION_SCHEMA, "decision_id": decision_id,
+        "action": quality.ACTION, "status": "creating", "project_id": "p1",
+        "original_job_id": exception["original_job_id"],
+        "original_attempt": exception["attempt"],
+        "failure_digest": exception["failure_digest"],
+        "checkpoint_sha256": checkpoint_sha,
+        "checkpoint_identity_sha256": exception["checkpoint_identity_sha256"],
+        "request_id": payload.request_id, "job_id": job_id,
+        "request_identity": api._deploy_request_identity(payload),
+        "payload": payload.model_dump(mode="json"),
+        "created_at": api._conversion_management_service().dependencies.now_iso(),
+        "updated_at": api._conversion_management_service().dependencies.now_iso(),
+    }
+    quality.write_decision(old_dir, decision_id, record)
+    checkpoint.unlink()
+    (old_dir / "work" / "sophon_top_outputs.npz").unlink()
+    _no_create(monkeypatch)
+    with pytest.raises(api.HTTPException) as unknown:
+        api.v39_create_deploy_job("p1", payload)
+    assert unknown.value.status_code == 409
+    assert "未知" in str(unknown.value.detail)
+    assert "只读回查" in str(unknown.value.detail)
+    assert not (service._deploy_job_dir("p1", job_id) / "job.json").exists()
 
 
 def test_quality_continuation_rejects_mismatched_or_non_quality_failures(tmp_path, monkeypatch):
