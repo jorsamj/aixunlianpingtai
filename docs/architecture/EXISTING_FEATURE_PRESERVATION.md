@@ -1,5 +1,11 @@
 # 既有功能保护与 Vue 试点边界
 
+## 2026-12-30 · 算能人工确认稳定匹配与寒武纪镜像/端点执行闭环（`48a14d4a6` / `1541ad3cf`）
+
+- **保持一致**：菜单名称/分组/顺序、算法库卡片、转换记录行内/独立详情路由、算能普通续跑与诊断入口、原失败任务/指标/终态/检查点与正式启用/硬件/外发资格边界；Vue 保留当前同弹窗行内详情；寒武纪原生 `MC_MAGICMIND_PYTHON`、固定 MagicMind 1.14.2/MLU370-S4/FP16 合同、既有 UID 白名单/SO_PEERCRED、Worker 执行锚点、路径隔离、无 privileged/任意挂载/平台密钥；未改 Task 安全核心、数据库 Schema、部署空闲门禁、正式外发准入、VERSION、PR 或 CI workflow。
+- **发现差异（已修复）**：算能 `continuation_matches` 以完整 `failure_digest`（含重跑生成的 NPZ/MLIR 容器字节）比较，导致同语义重跑也可能失配；现保持原始 `failure_digest` 不变，改用稳定匹配摘要（仅归档文件字节可变，源/阶段/样本/输出/数值细节/SDK/合同/检查点精确），并用 640 异常回归；Vue/Legacy 风险确认一级动作统一为「确认风险并继续」，补 Chrome 证据/取消焦点与无写入断言。寒武纪原把 Image ID 拼成 `repo@ImageID`、依赖默认 Docker/PATH/env、固定 30 秒读超时、未持续读取输出、清理不可核验且输出目录非 root 不可写；现解析同 daemon 本地 Image ID、登记独立 Docker 二进制/Unix Socket、显式 `--pull=never`、持续有界读取/按任务预算等待、取消/超时按请求标签清理并读回确认、输出目录按容器用户准备，交付部署模板/预检/撤销说明。
+- **尚未核实/待批准**：生产算能真实失败 job ID/attempt/日志材料缺失，生产“重复失败”具体步骤未核实；A3 候选合法登记与 A4 单权重风险外发涉及状态机/正式外发准入/API，未改并待批准；真实 Linux Unix Socket、真实 MagicMind 1.14.2 镜像与 MLU370-S4 板端仍 `NOT_VERIFIED`/`HARDWARE_PENDING`；未操作 A800/生产服务/正式数据。
+
 ## 2026-12-30 · 寒武纪 runner 强制 Worker 锚点（`f44704f94`）
 
 - **保持一致**：菜单/页面/按钮/既有操作入口未改；原生 `MC_MAGICMIND_PYTHON` 路径、算能续转、既有 MagicMind 1.14.2/MLU370-S4/FP16 合同、受控容器固定命令白名单、镜像/SDK 身份、路径限制、外发门禁、项目隔离、Task 安全核心、数据库 Schema、VERSION、部署门禁、PR 与 CI workflow 均保持；probe UID 白名单/可信对端身份与不访问任务目录合同保持。

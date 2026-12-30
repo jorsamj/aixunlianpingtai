@@ -1,6 +1,11 @@
 # 转换治理专项｜第一批实施与后续待审定方案（2026-12-30）
 
-> 状态：任务 A（Sophon 输出映射与错误归类）已实施并完成本地定向验证；任务 B（寒武纪容器受控执行）与任务 C（质量异常用户决策框架）仅为只读审计与待审定方案/合同，**未实施**。不改变 TaskRepository/Scheduler/Node Agent/Supervisor 安全核心、数据库 Schema、部署空闲门禁、VERSION 或受保护文档。
+> 状态：任务 A（Sophon 输出映射与错误归类）已实施并完成本地定向验证；任务 B（寒武纪容器受控执行）已按后续登记/执行/清理合同部分落地（见 AI_DEVELOPMENT_HANDOFF），但真实镜像/SDK/板端未验；任务 C 的质量候选登记与单权重外发仍需批准，**未实施**。不改变 TaskRepository/Scheduler/Node Agent/Supervisor 安全核心、数据库 Schema、部署空闲门禁、VERSION 或受保护文档。
+
+## 2026-12-30 待批准实施项（算能候选登记与单权重外发）
+
+- **A3 合法候选登记最小差异**：当前 `SOPHON_QUALITY_EXCEPTION_CANDIDATE` 走 job `failed`，`ModelArtifactService` 仅把 `SUCCESSFUL_CONVERSION_STATUSES` 的 job 输出纳入登记，`refresh_conversion_artifact_registration` 不为失败任务登记。批准后拟新增独立 job/投影状态 `quality_candidate`（不得加入 `SUCCESSFUL_CONVERSION_STATUSES`），由 Worker 校验候选 BModel 实际字节/来源/芯片/输出合同/部署结构并复制到既有 `artifacts/` 与 manifest，`conversion_tasks` 通过既有 `ModelArtifactService/ModelArtifactRepository` 以 `candidate_only=true`、`formal_activation_eligible=false` 登记；需要同步转换历史状态筛选、资产列表/下载、交付质量投影、版本退休引用及外发发现（候选不得自动发布/正式启用）。不改数据库 Schema；回退时停止新登记并保留既有候选行审计，不自动删除文件或历史。
+- **A4 单权重风险发送最小差异**：现有 `external_algorithm_publish` 以整版本/发布计划为单位，尚无单产物确认发送 API。批准后拟新增动作 `external_publish_single_weight` 的不可变确认记录与显式 API/权限：绑定 project/version/artifact_id/sha256/chip/target mapping/request_id，复用现有 publisher 幂等、未知回执按原 ID 读回，不改变数值/正式启用/硬件状态；损坏、身份冲突、缺可靠输出合同/芯片映射一律拒绝。失败/回滚边界：远端写前 intent 落盘，UNKNOWN 只读回查不自动重发，回滚只停新入口/保留历史记录，不删除远端权重或本地证据；涉及正式外发准入/权限/API，等待指挥官批准后实施并用隔离端点验收。
 
 ## A. 任务 A：Sophon 输出映射与错误归类（已实施）
 

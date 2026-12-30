@@ -1,5 +1,23 @@
 # AI 开发接续入口
 
+## 2026-12-30 · 算能人工确认闭环补强与寒武纪镜像/端点执行闭环（两项独立提交）
+
+- **实现提交** `48a14d4a616d74370beb02e3caa5798bbef28116`（算能）、`1541ad3cf9e46f62ab73276a63876ea70bb08215`（寒武纪）；基线 `ba706bc6452336e6556761c6ab253949f8aeaefb`；分支 `feature/external-algorithm-publishing`，VERSION `42.24.615` 未改；四份受保护未跟踪文档哈希匹配；未改 TaskRepository/Scheduler/Node Agent/Supervisor/Worker 安全核心、数据库 Schema、部署空闲门禁、正式外发准入、VERSION、PR 或 CI workflow。
+- **算能（人工确认与稳定匹配）**：
+  - **生产定位边界**：未提供生产失败 job ID、attempt 与完整日志，生产“重复失败”具体落在确认受理/续转匹配/编译哪一步**未核实**，未重跑真实转换。隔离夹具覆盖两条路径：普通续跑无风险确认仍以 `SOPHON_TRANSFORM_NUMERIC_FAILED` 终止；人工确认命中同一异常后进入 `model_deploy`/结构检查并保留 `SOPHON_QUALITY_EXCEPTION_CANDIDATE`，不写验证通过。
+  - `platform_core/deployment/sophon_quality.py` 保留不可变 `failure_digest`（继续覆盖完整原始证据）；新增 `match_digest`/`matching_identity` 供 `continuation_matches` 使用：仅排除重跑时生成的 NPZ/MLIR/报告文件容器字节摘要（`identity` 中 `original_input/sdk_input/sdk_onnx_reference/top_output/mlir/weights/report/sample_input/sample_output` 的 sha/size，以及顶层 `input/output` 文件字节），但保留这些文件的名字；源 ONNX 与工具、阶段、样本、输出名、指标、完整 `details`（含 0.00381469726562 / 0.00244140625 / 640 与阈值检查标志）、SDK、合同和检查点身份全部精确匹配，任何改动 fail-closed，不做近似放行。
+  - `tests/unit/test_sophon_quality_continuation.py` 增加 640 场景回归：同语义重跑但生成归档字节变化可通过匹配；数值细节、阶段/样本/输出/指标/失败张量、源 ONNX、工具、SDK、合同或检查点变化全部拒绝；原 `failure_digest` 与原始异常不变。
+  - Vue `ConversionDetailPanel.vue` 与 Legacy `static/app.js` 的风险确认一级动作统一为「确认风险并继续」，保留服务端 `available` 门槛、原证据/误差/预算/失败原因/检查点展示、原请求回查与取消焦点返回；新增 Chrome 用例 `frontend/tests/native-sophon-quality-continuation.spec.ts`（模拟 HTTP）并留截图。
+  - **待批准（未改代码）**：A3 合法候选登记需要新增可区分的 job/候选状态并由既有 `ModelArtifactService`/产物 Owner 登记，同时保持 `formal_activation_eligible=false`、不进入正式启用/外发，影响转换历史/资产目录/交付质量/版本退休引用；A4 单权重风险外发需要新动作/确认记录与 API、权限、幂等/未知读回和 UI，现有正式外发只按整版本发布。两项涉及状态机/正式准入/外发 API 合同，已列最小改动和失败/回退边界，等待确认后再实施。
+- **寒武纪（镜像、Docker 端点、编译运行与清理）**：
+  - `platform_core/cambricon_container.py`：Profile 新增管理员登记 `docker_binary`/`docker_socket`；`UnixSocketRunnerTransport` 将连接超时与回执等待分离，回执等待绑定请求 `timeout_seconds` + 有界清理宽限，不再被固定 30 秒读超时中断。
+  - `platform_core/cambricon_runner.py`：`resolve_image` 在指定 `--host unix://<docker_socket>` 的同一 daemon 读取 `.Id`/`.RepoDigests`/`.RepoTags`；本地完整 Image ID + RepoDigests=[] 直接以 Image ID 运行，RepoDigest 仅在同 daemon 验证并解析到本地 Image ID，Tag 只作 `image inspect` 查找线索，禁止拼接 `repository@ImageID`；所有 run 显式 `--pull=never`，所有 Docker 调用清理继承 `DOCKER_*` 环境。默认执行器持续有界读取 stdout/stderr（1 MiB 上限），取消/超时清理仅检查并删除带当前 `magicmind.request`/`magicmind.profile` 标签的容器，同 daemon inspect 复核；未知/身份不符如实返回 `cleanup` 状态，不以客户端退出冒充已停止。非 root 容器用户输出目录在 root 时 chown，非特权时退化为每请求隔离可写目录。
+  - 交付 `deploy/cambricon/profile.example.json`、`magicmind-runner.service`、`README.md`（登记、systemd、只读预检、撤销说明）及 `tools/cambricon_runner_preflight.py`（检查管理员所有权/权限、入口脚本、Docker CLI/Socket、Profile、模块；不写入不启动服务）。未安装、未改 Socket/生产权限、未加 Docker 组。
+  - 保留既有 UID 白名单/SO_PEERCRED、Worker 执行锚点、路径隔离、镜像/SDK 身份、无 privileged/任意挂载/平台密钥合同。
+- **验证**：算能定向 `pytest tests/unit/test_sophon_quality_continuation.py tests/api/test_sophon_quality_continuation.py` **7 passed**；前端正式构建（Node v22.24.0、checkout `ba706bc64`、137 资源）通过，`conversion-governance-ui-contract.test.mjs` **1 passed**，Chrome `native-sophon-quality-continuation.spec.ts` **1 passed**（截图在 `artifacts/test-runs/20261230-sophon-quality-closure/`）；寒武纪 `pytest tests/unit/test_cambricon_container.py tests/api/test_cambricon_conversion.py` **84 passed, 1 skipped**（Windows 替身），preflight Windows 烟雾通过，`py_compile`/`git diff --check` 通过。未运行全仓 pytest、完整 Playwright 或真实硬件/SDK 测试。
+- **未验/待边界**：生产算能失败材料/真实 job ID/attempt 日志缺失，根因未核实；A3/A4 待批准；真实 Linux `AF_UNIX`+`SO_PEERCRED` 握手 Windows 跳过 `NOT_VERIFIED`；真实 MagicMind 1.14.2 固定镜像/现有镜像 probe/离线编译/独立反序列化与 MLU370-S4 板端保持 `SDK_REAL_NOT_VERIFIED`/`HARDWARE_PENDING`；未操作 A800/生产服务/正式数据；未改 VERSION/PR/CI workflow/保护文件。
+- **CI/推送**：待文档提交后集中正常快进推送；按最终准确 SHA 单次查询 CI，当前状态 `CI_PENDING`。
+
 ## 2026-12-30 · 寒武纪 runner 强制 Worker 锚点收口（最后一处授权）
 
 - **实现提交** `f44704f94bea5fcb0c2ced2696e9717773362329`；基线 `1f2a7a4d713a64d9461cdfecab9b5f720e07b4fe`；唯一分支 `feature/external-algorithm-publishing`，VERSION `42.24.615` 未改；四份受保护未跟踪文档哈希匹配；未改 TaskRepository/Scheduler/Node Agent/Supervisor/Worker 安全核心、数据库 Schema、部署空闲门禁、外发准入、PR 状态或 CI workflow。
