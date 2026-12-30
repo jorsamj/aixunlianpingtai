@@ -694,6 +694,11 @@ VERSION 42.24.592；未启用正式 PG Picker，未操作生产或 4070/A800。
 - 本地验证 Node v22.23.4：类型检查与正式 SPA 离线构建通过；训练 9 项、图片 3 项、ZIP 2 项定向 passed。证据 `artifacts/test-runs/deepseek-ui-night/22c087cc1/index.html`。
 - 仍开放：固定 ZIP 正式用途样例、受信训练资源二次确认、现场上传线索、完整逐页异常/权限矩阵；其余 25 步沿用 `1b402b53c` 真隔离前后图，本轮未改其代码；当前候选 CI/制品与真实硬件（`HARDWARE_PENDING`）仍待独立核验。
 
+## 2026-12-30 · Vue 异步资源加载反馈与前端构建身份
+
+- 实现：Vite 编入实际 checkout SHA/GITHUB_SHA/build_origin；新增可复用异步视图边界与反馈组件，覆盖 Algorithms.vue 六个转换/交付/报告弹窗及 main.ts 全部动态路由；监听 `vite:preloadError`、异步组件错误和路由错误，区分加载中/模块加载失败/API 错误/空数据；构建身份与当前 `offline-assets.json` 比对，缺失资产按清单识别；提供有界 3 次用户重试与刷新按钮，无自动刷新/自动提交重放。
+- 本地验证：`tests/native-async-load.spec.ts` **8 passed**，相关回归 24+16 passed，`vue-offline-chunks.test.mjs` 2 passed，`vue-tsc` 与离线构建通过；真实 FastAPI 缺失 `/app/assets/*.js` 返回 404 JSON。生产现场证据不可得，发布链路改造仅为待确认方案，未改生产升级/Nginx/缓存/清理。真实硬件/生产未验证。
+
 ## 2026-12-30 · 版本操作历史弹窗首次 Esc 用例竞态
 
 - 修复提交 `ae8bf3ce6`（基线 `bd44de441`）。根因是空历史测试在加载中（空表文案已显示、`busy=true` 禁用 Esc）发送按键，撞上既有忙碌保护；生产 `AlgorithmCatalogOperations.vue` 行为无需修改。

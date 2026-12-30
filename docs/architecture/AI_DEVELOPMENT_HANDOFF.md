@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-30 · Vue 异步资源加载反馈与前端构建身份
+- **实现提交** `110ee41e52f2f0f1967cfef98b3f73090206aecd`；基线 `a1214fae0`；唯一分支 `feature/external-algorithm-publishing`，VERSION `42.24.615` 未改；四份受保护文档哈希未变。
+- **范围**：新增 `frontend/src/app/build-identity.ts`（由 Vite 将 checkout SHA/GITHUB_SHA/build_origin 编入入口）、`async-load.ts`（`vite:preloadError`、路由/组件错误、offline-assets 构建身份与缺件判断、全局反馈）、`AsyncView.vue`/`async-view.ts`（可复用异步视图边界：加载中、组件加载失败、最多 3 次用户主动重试、刷新页面、不自动刷新/不自动重放）、`components/AsyncLoadFeedback.vue`；`Algorithms.vue` 的转换记录、新建转换、转换详情、模型交付、外部发布、训练报告及 `main.ts` 全部 32 个动态路由接入；`App.vue` 展示未由局部边界接管的 preload 全局失败。现有业务 API 错误/空数据仍由原组件展示，不混为模块加载失败。
+- **验证**：`tests/native-async-load.spec.ts` 覆盖实际 Vite 构建的正常加载/API 错误/空数据、路由懒加载、JS 404、用户重试恢复、3 次上限、旧页面构建身份变化（含两构建 SHA 对比且不宣称服务器升级）、`vite:preloadError` 保留未保存算法编辑草稿且不自动刷新、缺失 JS 真实 404；**8 passed**。相关回归 `native-algorithm-operations`/`native-conversion-history`/`lazy-pages` 合计 **24 passed**；其他 Algorithms 弹窗相关 `native-model-delivery`/`native-external-publish`/`native-training-report`/`native-conversion-create-resource-evidence` 合计 **16 passed**；`tests/frontend/vue-offline-chunks.test.mjs` **2 passed**；`vue-tsc --noEmit` 与 `npm run build` 离线构建通过（CI/本地构建身份分别写入 JS 与 `offline-assets.json`）。真实 FastAPI StaticFiles 对缺失 `/app/assets/*.js` 返回 `404 application/json`，不回退 index。
+- **未验证/待确认**：生产 `Algorithms-rSQXpl3C.js` 对应现场 index/offline-assets/异步 JS/响应头/nginx 映射未取得，无法确认缺失文件属于哪个构建或是否旧页面缓存；未操作生产。发布链路防断版方案（停机前同 SHA 离线制品验证、完整制品切换、有限保留上一版不可变哈希资产、失败恢复）仅建议，未改 `tools/production_upgrade.py`/Nginx/缓存/清理，调整前需确认。
+
 ## 2026-12-30 · 版本操作历史弹窗首次 Esc 用例竞态
 - **修复提交** `ae8bf3ce6d4a2e2c27770fefc8d7912821f6496a`；基线 `bd44de441`；唯一分支 `feature/external-algorithm-publishing`，VERSION `42.24.615` 未改；四份保护文档哈希未变。
 - **根因**：`AlgorithmCatalogOperations.vue` 弹窗空表文案在 `busy=true` 加载中即可渲染，而 `:close-on-press-escape="!busy"` 在请求未完成时按既有忙碌保护禁用 Esc。`native-algorithm-operations.spec.ts` 空历史用例仅等待「暂无版本操作记录」就发送 Esc，CI 慢请求时按键落在忙碌态，子窗按设计不关闭；本地临时延迟响应探针确认当时 loading 遮罩存在、焦点在子弹窗内、Esc 后子窗保持可见，响应完成后再单次 Esc 正常关闭且父窗可见、焦点返回触发按钮。
