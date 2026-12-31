@@ -1,5 +1,16 @@
 # AI 开发接续入口
 
+## 2026-12-31 · 9c8671eca CI 失败收口（旧版告警作用域、候选删除断言）
+
+- **实现提交** `1b7448a91`；基线 `9c8671eca2a6785b3dff01ed6cbb33e3c4dd1ecb`；分支 `feature/external-algorithm-publishing`，VERSION `42.24.615` 与四份保护文档未改。
+- **Chrome `sophonWarningSummary428 is not defined` 根因/修复**：`sophonWarningSummary428`/`sophonWarningDetails428` 原定义在后续 `428` IIFE 内，但 v39 `jobRow()` 与 `openDeployLog()` 在更早 IIFE 中直接调用，真实 Chrome 执行旧版转换日志/行渲染时抛 ReferenceError。现将两函数移到 `static/app.js` 共享顶层（两个调用方均可词法访问，保持唯一实现），并加前端静态作用域回归断言；真实 Chrome `tests/browser/model-and-conversion.spec.mjs -g "Legacy Sophon log"` **1 passed**。
+- **`deletable` 断言与服务端合同**：`v39_delete_deploy_job` 仅拒绝运行中状态、`SUCCESSFUL_CONVERSION_STATUSES` 正式成功状态和 `conversion_job_artifact_references` 命中的正式归档引用；`candidate_ready` 不属于成功集合且候选未登记正式产物，实际允许删除（保留项目隔离与目录删除失败 fail-closed）。前端改为保留原有 guard 表达式并显式追加 `||status==='candidate_ready'`，更新 `conversion-unified-task-truth.test.mjs`，新增 API 回归 `test_candidate_ready_unreferenced_conversion_record_can_be_deleted` 通过。
+- **control-plane 第一个失败守卫**：`Permanent Remote Conversion guards` 中 `grep -Fq "deletable=['failed','stopped','cancelled','blocked_by_environment'].includes(status)" static/app.js` 因上一轮把 `candidate_ready` 合入数组而失败；现保留该精确子串并通过。
+- **`static/vue-catalog/` 缺失结论**：非独立构建/上传问题。前端单元测试（旧 `deletable` 断言）失败使 `npm run build --prefix frontend` 未执行，随后 `if: always()` 上传步骤因没有构建产物触发 `if-no-files-found: error`，下游 P1Z 下载/`test -s static/vue-catalog/...` 因此缺失；修复单测后本地 `npm run build --prefix frontend` 双离线校验通过并生成 `static/vue-catalog/catalog-preview.js/css` 与 `static/vue-app/index.html`。
+- **物理回收 `UNKNOWN_INPROCESS_CONSUMER`**：对照旧 SHA `d9f8f7068`，`platform_core/local_material_reclamation.py`、`tests/unit/test_local_material_reclamation.py` 及相关删除声明测试均无差异；本轮未修改；本地定向 **16 passed, 1 skipped**，保留原 fail-closed 非主线程/进程安全检查，不弱化。
+- **验证**：`pytest tests/api/test_deployment_artifact_visibility.py` **9 passed**；`node --test tests/frontend/conversion-unified-task-truth.test.mjs tests/frontend/conversion-governance-ui-contract.test.mjs` **11 passed**；`node --check static/app.js` 通过；真实 Chrome 旧版算能日志用例 **1 passed**；`tests/unit/test_local_material_reclamation.py` **16 passed, 1 skipped**。本轮未重做寒武纪 NaN/Inf 修复，未操作 A800。
+- **未验/阻断**：真实 MagicMind SDK/固定镜像/板端维持未验；单权重外发待确认；本机 `gh` 未认证，推送后按新 SHA 单次核对前端主 Job、Remote Conversion、P1Z、Portable 与完整制品，若仍无法认证则如实记录阻断。
+
 ## 2026-12-31 · 寒武纪 ONNX 回退条件与对照样本数收口
 
 - **实现提交** `38ab9215c`；分支 `feature/external-algorithm-publishing`，VERSION `42.24.615` 与四份保护文档未改。
