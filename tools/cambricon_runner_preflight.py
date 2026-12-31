@@ -404,8 +404,13 @@ def _manifest_digest(files: dict) -> str:
     ).hexdigest()
 
 
-def expected_candidate_files_digest(candidate_root: str, entry_script: str) -> dict:
-    """Generate the expected files digest from a verified release candidate checkout."""
+def expected_candidate_files_digest(candidate_root: str, entry_script: str = "",
+                                    *, trusted_entry_sha256: str = "") -> dict:
+    """Generate the expected files digest from a verified candidate copy/manifest.
+
+    The entry script digest must come from a verified candidate copy (not the
+    currently installed entry file) or from an independent trusted manifest hash.
+    """
     root = Path(candidate_root).resolve()
     result = {"candidate_root": str(root), "files": {}, "reasons": []}
     package = root / "platform_core"
@@ -415,11 +420,22 @@ def expected_candidate_files_digest(candidate_root: str, entry_script: str) -> d
             result["reasons"].append(f"CANDIDATE_MODULE_MISSING:{name}")
             continue
         result["files"][f"platform_core/{name}"] = _sha256_file(path)
-    entry = Path(entry_script)
-    if not entry.is_file() or entry.is_symlink():
-        result["reasons"].append(f"CANDIDATE_ENTRY_SCRIPT_MISSING:{entry}")
+    trusted = str(trusted_entry_sha256 or "").strip()
+    if trusted:
+        if len(trusted) != 64 or any(ch not in "0123456789abcdef" for ch in trusted):
+            result["reasons"].append("TRUSTED_ENTRY_SHA256_INVALID")
+        else:
+            result["files"]["entry_script"] = trusted
+            result["entry_source"] = "trusted_manifest_sha256"
     else:
-        result["files"]["entry_script"] = _sha256_file(entry)
+        entry = Path(entry_script)
+        if not entry.is_absolute():
+            entry = (root / entry).resolve() if str(entry_script) else entry
+        if not str(entry_script) or not entry.is_file() or entry.is_symlink():
+            result["reasons"].append(f"CANDIDATE_ENTRY_SCRIPT_MISSING:{entry}")
+        else:
+            result["files"]["entry_script"] = _sha256_file(entry)
+            result["entry_source"] = "verified_candidate_copy"
     result["files_digest"] = _manifest_digest(result["files"])
     result["ok"] = not result["reasons"]
     return result
@@ -623,7 +639,11 @@ def main(argv=None) -> int:
     parser.add_argument("--print-expected-digest", action="store_true",
                         help="Print the expected files digest generated from a verified release candidate.")
     parser.add_argument("--candidate-root", default="")
-    parser.add_argument("--entry-script", default="")
+    parser.add_argument("--candidate-entry", default="",
+                        help="Entry script inside the verified release candidate copy (not the installed path).")
+    parser.add_argument("--trusted-entry-sha256", default="",
+                        help="Entry script sha256 from an independent trusted manifest.")
+    parser.add_argument("--entry-script", default="", help="Alias for --candidate-entry.")
     parser.add_argument("--runner-script",
                         default=str(Path(__file__).resolve().parent.parent / "platform_core" / "cambricon_runner.py"))
     parser.add_argument("--runner-python", default=sys.executable)
@@ -636,9 +656,13 @@ def main(argv=None) -> int:
     parser.add_argument("--expected-files-digest", default=None)
     args = parser.parse_args(argv)
     if args.print_expected_digest:
-        if not args.candidate_root or not args.entry_script:
-            parser.error("--print-expected-digest requires --candidate-root and --entry-script")
-        digest = expected_candidate_files_digest(args.candidate_root, args.entry_script)
+        candidate_entry = args.candidate_entry or args.entry_script
+        if not args.candidate_root or not (candidate_entry or args.trusted_entry_sha256):
+            parser.error("--print-expected-digest requires --candidate-root and "
+                         "--candidate-entry (verified candidate copy) or --trusted-entry-sha256")
+        digest = expected_candidate_files_digest(
+            args.candidate_root, candidate_entry,
+            trusted_entry_sha256=args.trusted_entry_sha256)
         print(json.dumps(digest, ensure_ascii=False, indent=2, sort_keys=True))
         return 0 if digest["ok"] else 1
     if not args.profile:

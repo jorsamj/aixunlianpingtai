@@ -451,7 +451,7 @@ def _run_preflight(worker_uid: int, worker_gid: int, runner_uid: int, caller_gid
         digest_completed = subprocess.run([
             sys.executable, "-s", str(REPO / "tools" / "cambricon_runner_preflight.py"),
             "--print-expected-digest", "--candidate-root", str(app),
-            "--entry-script", str(entry),
+            "--candidate-entry", str(entry),
         ], capture_output=True, text=True)
         try:
             files_digest = json.loads(digest_completed.stdout)["files_digest"]

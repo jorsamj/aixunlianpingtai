@@ -1355,6 +1355,14 @@ def test_preflight_rejects_old_runner_files_with_new_deployment_sha_marker(tmp_p
         (fixture["script"].parent / name).write_text(f"# new candidate {name}\n", encoding="utf-8")
     candidate = pf.expected_candidate_files_digest(str(installed_root), str(entry))
     assert candidate["ok"] is True and len(candidate["files_digest"]) == 64
+    assert candidate["entry_source"] == "verified_candidate_copy"
+    trusted = pf.expected_candidate_files_digest(
+        str(installed_root), trusted_entry_sha256="b" * 64)
+    assert trusted["ok"] is True and trusted["entry_source"] == "trusted_manifest_sha256"
+    assert trusted["files"]["entry_script"] == "b" * 64
+    missing_entry = pf.expected_candidate_files_digest(str(installed_root))
+    assert missing_entry["ok"] is False
+    assert "CANDIDATE_ENTRY_SCRIPT_MISSING" in " ".join(missing_entry["reasons"])
     # Installed tree still has old runner files, but the SHA marker claims the new one.
     (fixture["script"].parent / "cambricon_runner.py").write_text(
         "# old runner file\n", encoding="utf-8")

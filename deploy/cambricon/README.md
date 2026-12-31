@@ -226,41 +226,55 @@ ps -o pid,user,group,args -C python3 | grep -E 'cambricon_runner|deployment_work
 stat -c '%U:%G %a %n' /data/platform-data /opt/magicmind-runner/app
 cat /etc/magicmind-runner/profile.json
 
-# 2) Generate the expected files digest from the verified release candidate
-#    (run on the platform checkout whose exact SHA is being deployed; the
-#    entry script path is the actual root-owned entry file used by the profile).
-git rev-parse HEAD; sha256sum /opt/magicmind-runner/entry/magicmind-entry.py
+# 2) Generate the expected files digest from the VERIFIED RELEASE CANDIDATE COPY
+#    (never from the currently installed /opt files). CANDIDATE_DIR is the
+#    reviewed candidate bundle containing platform_core/ and the candidate copy
+#    of the fixed entry script. If the entry comes from an independent trusted
+#    manifest instead, pass --trusted-entry-sha256 <sha256> and do not point at
+#    any installed file.
+CANDIDATE_DIR="/path/to/verified-release-candidate"
+git rev-parse HEAD; sha256sum "$CANDIDATE_DIR/magicmind-entry.py"
 python3 -s tools/cambricon_runner_preflight.py --print-expected-digest \
-  --candidate-root . --entry-script /opt/magicmind-runner/entry/magicmind-entry.py \
+  --candidate-root "$CANDIDATE_DIR" \
+  --candidate-entry "$CANDIDATE_DIR/magicmind-entry.py" \
   | tee /tmp/magicmind-expected-files.json
+# Alternative (independent trusted manifest):
+#   --candidate-root "$CANDIDATE_DIR" --trusted-entry-sha256 <entry_sha256_from_manifest>
 EXPECTED_FILES_DIGEST="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["files_digest"])' \
   /tmp/magicmind-expected-files.json)"
 
 # 3) Back up the current runner install, marker, unit/drop-ins, profile and
-#    original service state before syncing anything.
+#    original service state before syncing anything. BACKUP_DIR is root-only,
+#    0700, so service-state writes/reads run inside `sudo sh -c`.
 BACKUP_DIR="/var/backups/magicmind-runner/$(date +%Y%m%d%H%M%S)"
 sudo install -d -o root -g root -m 0700 "$BACKUP_DIR"
-sudo systemctl is-enabled magicmind-runner.service >"$BACKUP_DIR/service.enabled" 2>&1 || true
-sudo systemctl is-active magicmind-runner.service >"$BACKUP_DIR/service.active" 2>&1 || true
+sudo sh -c "systemctl is-enabled magicmind-runner.service >'$BACKUP_DIR/service.enabled' 2>&1 || true"
+sudo sh -c "systemctl is-active magicmind-runner.service >'$BACKUP_DIR/service.active' 2>&1 || true"
 sudo cp -a /opt/magicmind-runner/app "$BACKUP_DIR/app"
+sudo cp -a /opt/magicmind-runner/entry/magicmind-entry.py "$BACKUP_DIR/magicmind-entry.py"
 sudo cp -a /etc/magicmind-runner/profile.json "$BACKUP_DIR/profile.json"
 sudo cp -a /etc/systemd/system/magicmind-runner.service "$BACKUP_DIR/magicmind-runner.service"
 sudo cp -a /etc/systemd/system/magicmind-runner.service.d "$BACKUP_DIR/unit-dropins" 2>/dev/null || true
-[ -f /opt/magicmind-runner/app/DEPLOYMENT_CANDIDATE_SHA ] && \
+if sudo test -f /opt/magicmind-runner/app/DEPLOYMENT_CANDIDATE_SHA; then
   sudo cp -a /opt/magicmind-runner/app/DEPLOYMENT_CANDIDATE_SHA "$BACKUP_DIR/DEPLOYMENT_CANDIDATE_SHA"
+fi
 
-# 4) Sync the independent runner install from the reviewed candidate
-#    (root-owned; never point ExecStart at a vipuser-writable checkout) and
-#    write the provenance marker only after every file is installed.
+# 4) Sync the independent runner install from the verified candidate
+#    (root-owned; never point ExecStart at a vipuser-writable checkout), install
+#    the candidate entry script and preflight tool, then write the provenance
+#    marker only after every file is installed. Preflight below compares the
+#    installed files and entry against the precomputed EXPECTED_FILES_DIGEST.
 for f in cambricon_runner.py cambricon_container.py cambricon_runtime.py \
          cambricon_permissions.py; do
-  sudo install -o root -g root -m 0644 "$PWD/platform_core/$f" \
+  sudo install -o root -g root -m 0644 "$CANDIDATE_DIR/platform_core/$f" \
     "/opt/magicmind-runner/app/platform_core/$f"
 done
-sudo install -o root -g root -m 0644 "$PWD/tools/cambricon_runner_preflight.py" \
+sudo install -o root -g root -m 0644 "$CANDIDATE_DIR/tools/cambricon_runner_preflight.py" \
   /opt/magicmind-runner/app/tools/cambricon_runner_preflight.py
-sudo install -o root -g root -m 0644 "$PWD/tools/cambricon_prepare_public_root.py" \
+sudo install -o root -g root -m 0644 "$CANDIDATE_DIR/tools/cambricon_prepare_public_root.py" \
   /opt/magicmind-runner/app/tools/cambricon_prepare_public_root.py
+sudo install -o root -g root -m 0644 "$CANDIDATE_DIR/magicmind-entry.py" \
+  /opt/magicmind-runner/entry/magicmind-entry.py
 sudo install -o root -g root -m 0644 /dev/stdin \
   /opt/magicmind-runner/app/DEPLOYMENT_CANDIDATE_SHA <<<"$(git rev-parse HEAD)"
 
@@ -295,9 +309,12 @@ sudo systemctl restart magicmind-runner.service
 systemctl status magicmind-runner.service --no-pager
 
 # 8) Rollback of this change / service
-#    Before rollback, record the current service state:
-sudo systemctl is-active magicmind-runner.service >/tmp/magicmind-current.active 2>&1 || true
-sudo systemctl is-enabled magicmind-runner.service >/tmp/magicmind-current.enabled 2>&1 || true
+#    Before rollback, record the current service state (captured by command
+#    substitution, no non-root redirection into root-owned directories):
+CURRENT_ACTIVE="$(systemctl is-active magicmind-runner.service 2>&1 || true)"
+CURRENT_ENABLED="$(systemctl is-enabled magicmind-runner.service 2>&1 || true)"
+echo "$CURRENT_ACTIVE" >/tmp/magicmind-current.active
+echo "$CURRENT_ENABLED" >/tmp/magicmind-current.enabled
 #    a. stop magicmind-runner.service only (never the shared Docker daemon)
 sudo systemctl stop magicmind-runner.service
 #    b. restore the old runner files and the old marker (or remove the marker if
@@ -315,6 +332,11 @@ for f in cambricon_runner.py cambricon_container.py cambricon_runtime.py \
     sudo rm -f "/opt/magicmind-runner/app/platform_core/$f"
   fi
 done
+if [ -f "$BACKUP_DIR/magicmind-entry.py" ]; then
+  sudo cp -a "$BACKUP_DIR/magicmind-entry.py" /opt/magicmind-runner/entry/magicmind-entry.py
+else
+  sudo rm -f /opt/magicmind-runner/entry/magicmind-entry.py
+fi
 sudo cp -a "$BACKUP_DIR/magicmind-runner.service" /etc/systemd/system/magicmind-runner.service
 if [ -d "$BACKUP_DIR/unit-dropins" ]; then
   sudo rm -rf /etc/systemd/system/magicmind-runner.service.d
@@ -325,12 +347,12 @@ if [ -f "$BACKUP_DIR/profile.json" ]; then
 fi
 sudo systemctl daemon-reload
 #    c. restore the original service enabled/active state recorded in BACKUP_DIR
-if [ "$(cat "$BACKUP_DIR/service.enabled")" = "enabled" ]; then
+if [ "$(sudo cat "$BACKUP_DIR/service.enabled")" = "enabled" ]; then
   sudo systemctl enable magicmind-runner.service
 else
   sudo systemctl disable magicmind-runner.service
 fi
-if [ "$(cat "$BACKUP_DIR/service.active")" = "active" ]; then
+if [ "$(sudo cat "$BACKUP_DIR/service.active")" = "active" ]; then
   sudo systemctl start magicmind-runner.service
 fi
 systemctl status magicmind-runner.service --no-pager
@@ -354,6 +376,19 @@ database schema or profile schema change is required; existing profile fields
 (`runner_socket_gid`, `docker_socket_gid`, `container_user`, `work_root`) are
 reused. Prod permission changes, installs, image pulls and real conversions
 are outside this repository change and must be arranged separately.
+
+Minimal real-Linux verification proposal (NOT applied; requires separate workflow
+authorization because existing workflows have no entry for this script): add a
+single GitHub-hosted `ubuntu-24.04` job that checks out the exact candidate SHA,
+installs only the `acl` package (`sudo apt-get update && sudo apt-get install -y acl`),
+and runs
+`sudo python3 tools/verify_cambricon_linux_handoff.py --provision-test-accounts --with-preflight --report artifacts/cambricon-linux-handoff-report.json`.
+The script needs root only for isolated ephemeral UID/GID accounts/directories,
+cleans them up afterwards, never starts Docker or a real MagicMind SDK, and
+emits the identities, fixture modes, ACL readbacks and preflight/stub-image
+limitations. Until that job is authorized and green, real Linux UID/GID/ACL
+acceptance stays `BLOCKED/NOT_VERIFIED` (Windows tests and in-memory ACL doubles
+prove only the contract).
 
 Diagnostics (Chinese stage/reason and admin action, credentials never shown):
 - `MAGICMIND_ACL_TOOL_UNAVAILABLE` / `MAGICMIND_ACL_UNSUPPORTED`: install/repair

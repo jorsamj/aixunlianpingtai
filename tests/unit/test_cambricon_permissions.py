@@ -379,6 +379,80 @@ def test_request_directory_cleanup_uses_recorded_request_identity_only(tmp_path,
     assert (runner_root / id_two).is_dir()
 
 
+def test_old_attempt_check_then_new_attempt_prepare_is_serialized_before_old_revoke(tmp_path, monkeypatch):
+    import threading
+
+    fake = FakeAcl()
+    fake.install(monkeypatch, tmp_path)
+    work_root, job_dir, work, job_file, anchor1 = _prepare_tree(tmp_path)
+    _seed_public_root(fake, work_root)
+    profile = _profile(tmp_path, work_root=work_root)
+    receipt1 = cp.prepare_attempt_access(profile, work_root=work_root, project_id="p1",
+                                         job_id="job12345", task_id="job12345", attempt=1,
+                                         anchor_path=anchor1)
+    real_higher = cp._higher_attempt_exists
+    checked = threading.Event()
+    release_old = threading.Event()
+    calls = []
+
+    def hooked(anchor_dir, attempt):
+        result = real_higher(anchor_dir, attempt)  # old attempt checked: no newer attempt yet
+        calls.append(("check", attempt, result))
+        checked.set()
+        release_old.wait(timeout=5)
+        return result
+
+    monkeypatch.setattr(cp, "_higher_attempt_exists", hooked)
+    old_result = {}
+
+    def run_old_revoke():
+        old_result["value"] = cp.revoke_attempt_access(
+            profile, exclusive=receipt1["exclusive"], attempt=1,
+            anchor_dir=receipt1["anchor_dir"], work_dir=work)
+
+    old_thread = threading.Thread(target=run_old_revoke)
+    old_thread.start()
+    assert checked.wait(timeout=5)
+    # New attempt starts preparing AFTER the old attempt's check, while the old
+    # attempt still holds the job-scoped lock and has not revoked yet.
+    anchor2 = anchor1.with_name("attempt-2.json")
+    anchor_data = json.loads(anchor1.read_text(encoding="utf-8"))
+    anchor_data["attempt"] = 2
+    anchor2.write_text(json.dumps(anchor_data), encoding="utf-8")
+    new_result = {}
+
+    def run_new_prepare():
+        try:
+            new_result["value"] = cp.prepare_attempt_access(
+                profile, work_root=work_root, project_id="p1", job_id="job12345",
+                task_id="job12345", attempt=2, anchor_path=anchor2)
+        except Exception as error:  # stored to surface thread failures in the assertion below
+            new_result["error"] = f"{type(error).__name__}: {error}"
+
+    new_thread = threading.Thread(target=run_new_prepare)
+    new_thread.start()
+    new_thread.join(timeout=0.3)
+    assert new_thread.is_alive(), (
+        "new attempt preparation must wait for old attempt revocation lock: "
+        f"{new_result}")
+    release_old.set()
+    old_thread.join(timeout=5)
+    new_thread.join(timeout=5)
+    assert not old_thread.is_alive() and not new_thread.is_alive()
+    assert old_result["value"]["newer_attempt_present"] is False
+    assert new_result["value"]["status"] == "PREPARED"
+    # Old revoke completed first, then new prepare re-established every ACL
+    # the new attempt needs; the new attempt is complete and revocable.
+    assert fake.store[str(job_file.resolve())]["group:2002"] == 4
+    assert fake.store[str(work.resolve())]["group:2002"] == 1
+    assert fake.store[str(anchor2.resolve())]["group:2002"] == 4
+    cp.revoke_attempt_access(profile, exclusive=new_result["value"]["exclusive"],
+                             attempt=2, anchor_dir=new_result["value"]["anchor_dir"],
+                             work_dir=work)
+    assert "group:2002" not in fake.entries(job_file.resolve())
+    assert "group:2002" not in fake.entries(anchor2.resolve())
+
+
 def test_job_record_permission_hook_skips_terminal_other_targets_and_outside_paths(tmp_path, monkeypatch):
     fake = FakeAcl()
     fake.install(monkeypatch, tmp_path)

@@ -406,6 +406,18 @@ def _inside_without_symlinks(root: Path, path: Path) -> Path:
     return resolved
 
 
+def attempt_access_lock(work_dir: Path):
+    """Existing conversion-side job synchronization (filelock) for ACL state.
+
+    Same job attempts serialize ACL preparation, revocation and request-dir
+    cleanup on one job-scoped lock file so an old attempt cannot revoke grants
+    while a new attempt is preparing or actively using them.
+    """
+    from filelock import FileLock
+
+    return FileLock(str(Path(work_dir) / ".magicmind-acl.lock"), timeout=60, thread_local=False)
+
+
 def _acl_ledger_path(work_dir: Path) -> Path:
     return Path(work_dir) / ".magicmind-acl-ledger.json"
 
@@ -461,13 +473,21 @@ def _read_json(path: Path) -> dict:
 
 
 def prepare_attempt_access(profile: dict, *, work_root: Path, project_id: str, job_id: str,
-                           task_id: str, attempt: int, anchor_path: Path) -> dict:
+                           task_id: str, attempt: int, anchor_path: Path,
+                           _locked: bool = False) -> dict:
     """Grant minimal traverse/read access for one current cambricon attempt.
 
     Shared ancestors (public projects/task_runtime chain) keep their grant so
     sibling tasks in the same project can proceed.  Job/attempt exclusive paths
     are returned in ``exclusive`` for later revocation by this same attempt.
+    Same-job attempts serialize through the conversion-side file lock.
     """
+    lock_dir = (Path(work_root) / "projects" / project_id / "deployment" / "jobs" / job_id / "work")
+    if _is_posix() and not _locked and lock_dir.is_dir() and not lock_dir.is_symlink():
+        with attempt_access_lock(lock_dir):
+            return prepare_attempt_access(
+                profile, work_root=work_root, project_id=project_id, job_id=job_id,
+                task_id=task_id, attempt=attempt, anchor_path=anchor_path, _locked=True)
     work_root = Path(work_root).resolve()
     gid = int(profile["runner_socket_gid"])
     if not _is_posix():
@@ -610,13 +630,18 @@ def prepare_attempt_access(profile: dict, *, work_root: Path, project_id: str, j
             "public_root": public, "grants": grants, "exclusive": exclusive}
 
 
-def prepare_input_access(profile: dict, *, work_dir: Path, input_path: Path) -> dict:
+def prepare_input_access(profile: dict, *, work_dir: Path, input_path: Path,
+                         _locked: bool = False) -> dict:
     """Expose only this attempt's derivative ONNX read-only to the mapped identity."""
     gid = int(profile["runner_socket_gid"])
     work_dir = Path(work_dir)
     input_path = Path(input_path)
     if not _is_posix():
         return {"status": "NOT_APPLICABLE_NON_POSIX"}
+    if not _locked and work_dir.is_dir() and not work_dir.is_symlink():
+        with attempt_access_lock(work_dir):
+            return prepare_input_access(profile, work_dir=work_dir, input_path=input_path,
+                                        _locked=True)
     resolved_work = work_dir.resolve()
     resolved_input = _inside_without_symlinks(resolved_work, input_path)
     if resolved_input.parent != resolved_work or not resolved_input.is_file():
@@ -648,7 +673,7 @@ def _higher_attempt_exists(anchor_dir: Path, attempt: int) -> bool:
 
 def revoke_attempt_access(profile: dict, *, exclusive: list[dict], attempt: int | None = None,
                           anchor_dir: Path | None = None, work_dir: Path | None = None,
-                          job_dir: Path | None = None) -> dict:
+                          job_dir: Path | None = None, _locked: bool = False) -> dict:
     """Revoke only ACL entries this attempt changed, preserving pre-existing ACLs.
 
     If a newer attempt for the same job exists, job-wide entries (job dir,
@@ -658,6 +683,12 @@ def revoke_attempt_access(profile: dict, *, exclusive: list[dict], attempt: int 
     gid = int(profile["runner_socket_gid"])
     if not _is_posix():
         return {"status": "NOT_APPLICABLE_NON_POSIX", "revoked": []}
+    if (not _locked and work_dir is not None and Path(work_dir).is_dir()
+            and not Path(work_dir).is_symlink()):
+        with attempt_access_lock(Path(work_dir)):
+            return revoke_attempt_access(
+                profile, exclusive=exclusive, attempt=attempt, anchor_dir=anchor_dir,
+                work_dir=work_dir, job_dir=job_dir, _locked=True)
     if attempt is None:
         for record in exclusive or []:
             if record.get("role") == "attempt_anchor_read":
