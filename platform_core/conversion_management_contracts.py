@@ -87,3 +87,4 @@ class DeployJobReq(BaseModel):
     calibration_split: str = "train"
     calibration_count: int = 100
     request_id: str = ""  # Optional client idempotency identity; legacy callers unchanged.
+    sophon_quality_confirmation: Optional[Dict[str, Any]] = None

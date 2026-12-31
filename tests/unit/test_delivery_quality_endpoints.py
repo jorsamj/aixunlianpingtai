@@ -66,6 +66,9 @@ def _artifact_rows(root: Path, project_id: str = "p1"):
 
 
 def test_model_artifact_list_projects_delivery_quality_without_writes(tmp_path, monkeypatch):
+    from tests.unit.test_artifact_retirement_guard import seed_artifact_owner
+
+    seed_artifact_owner(tmp_path, "p1", "a1", "v1")
     memory = MemorySecretStore()
     sources = StorageSourceRepository(tmp_path / "storage" / "storage_sources.sqlite3")
     credentials = SecretCredentialStore(memory)

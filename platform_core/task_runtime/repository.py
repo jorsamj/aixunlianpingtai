@@ -93,6 +93,8 @@ CREATE INDEX IF NOT EXISTS idx_task_resource
     ON tasks(resource_key, status, lease_expires_at);
 CREATE INDEX IF NOT EXISTS idx_task_project_list
     ON tasks(project_id, created_at DESC, task_id DESC);
+CREATE INDEX IF NOT EXISTS idx_task_v19_finalize_awaiting
+    ON tasks(kind, status, updated_at, task_id);
 CREATE TABLE IF NOT EXISTS annotation_task_statistics (
     task_id TEXT PRIMARY KEY REFERENCES tasks(task_id),
     project_id TEXT NOT NULL,
@@ -148,6 +150,11 @@ def _iso(value: datetime | str | None = None) -> str:
     if value.tzinfo is None:
         value = value.replace(tzinfo=timezone.utc)
     return value.astimezone(timezone.utc).isoformat()
+
+
+def v19_finalize_task_identity(project_id: str, upload_id: str) -> str:
+    digest = sha256((str(project_id) + "\0" + str(upload_id)).encode("utf-8")).hexdigest()[:32]
+    return "v19-finalize-" + digest
 
 
 def _to_values(record: TaskRecord) -> dict:
@@ -270,7 +277,13 @@ class TaskRepository(InferenceResourceMethods):
                 sqlite3.connect(self.path, timeout=0.25, isolation_level=None)
             ) as database:
                 database.execute("PRAGMA busy_timeout=250")
-                return int(database.execute("PRAGMA user_version").fetchone()[0])
+                version = int(database.execute("PRAGMA user_version").fetchone()[0])
+                if version == _SCHEMA_VERSION and database.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='index' AND name=?",
+                    ("idx_task_v19_finalize_awaiting",),
+                ).fetchone() is None:
+                    return None
+                return version
         except sqlite3.Error:
             return None
 
@@ -284,7 +297,11 @@ class TaskRepository(InferenceResourceMethods):
         with lock:
             with closing(self._connect()) as database:
                 version = int(database.execute("PRAGMA user_version").fetchone()[0])
-                if version == _SCHEMA_VERSION:
+                has_finalize_index = database.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='index' AND name=?",
+                    ("idx_task_v19_finalize_awaiting",),
+                ).fetchone() is not None
+                if version == _SCHEMA_VERSION and has_finalize_index:
                     return
                 if version > _SCHEMA_VERSION:
                     raise RuntimeError(
@@ -1836,6 +1853,223 @@ class TaskRepository(InferenceResourceMethods):
                 ).rowcount
             database.commit()
         return settled
+
+    def sync_v19_material_import_outcome(
+        self,
+        task_id: str,
+        *,
+        project_id: str,
+        upload_id: str,
+        status: TaskStatus,
+        error: str | None = None,
+        result_ref: str | None = None,
+    ) -> tuple[TaskRecord, bool]:
+        """Apply one evidence-backed terminal outcome to a v19 finalize task.
+
+        This is deliberately narrower than finish(): it never acquires or
+        replaces a worker lease, only accepts the deterministic v19 finalize
+        identity, only moves AWAITING_CONFIRMATION (without any worker/lease)
+        to a terminal state, and is exact-idempotent or fail-closed on terminal
+        conflicts. Callers must validate the immutable job/payload evidence
+        under the job stop fence before calling this method.
+        """
+        if status not in {
+            TaskStatus.SUCCEEDED, TaskStatus.PARTIAL_SUCCESS,
+            TaskStatus.FAILED, TaskStatus.CANCELLED,
+        }:
+            raise ValueError("invalid v19 material import terminal outcome")
+        expected_task_id = v19_finalize_task_identity(project_id, upload_id)
+        if str(task_id) != expected_task_id:
+            raise ValueError("v19 material import task identity mismatch")
+        error_value = (
+            str(error)[:8000] if error is not None and str(error) != "" else None
+        )
+        if status in {TaskStatus.SUCCEEDED, TaskStatus.CANCELLED}:
+            error_value = None
+        accepted_value = 1 if status in {
+            TaskStatus.SUCCEEDED, TaskStatus.PARTIAL_SUCCESS,
+        } else 0
+        stage = status.value.lower()
+        now = utc_now()
+        with closing(self._connect()) as database:
+            database.execute("BEGIN IMMEDIATE")
+            row = database.execute(
+                "SELECT * FROM tasks WHERE task_id=?", (str(task_id),)
+            ).fetchone()
+            if row is None:
+                database.rollback()
+                raise KeyError(task_id)
+            capabilities = json.loads(str(row["required_capabilities"] or "[]"))
+            if (
+                str(row["kind"]) != TaskKind.MATERIAL_IMPORT.value
+                or str(row["project_id"]) != str(project_id)
+                or str(row["resource_key"]) != f"v19-finalize:{project_id}"
+                or capabilities != ["storage.import"]
+            ):
+                database.rollback()
+                raise ValueError("v19 material import task identity mismatch")
+            current = _from_row(row)
+            effective_ref = (
+                row["result_ref"] if result_ref is None else str(result_ref)
+            )
+            if current.status in TERMINAL_STATUSES:
+                if (
+                    current.status is status
+                    and (current.error or None) == error_value
+                    and (current.result_ref or None) == (effective_ref or None)
+                    and row["accepted"] == accepted_value
+                ):
+                    database.commit()
+                    return current, False
+                database.rollback()
+                raise ValueError("conflicting terminal v19 material import state")
+            if (
+                current.status is not TaskStatus.AWAITING_CONFIRMATION
+                or row["worker_id"] is not None
+                or row["lease_token"] is not None
+                or row["lease_expires_at"] is not None
+                or row["finished_at"] is not None
+            ):
+                database.rollback()
+                raise PermissionError("v19 material import task is not safely confirmable")
+            changed = database.execute(
+                """
+                UPDATE tasks SET status=?, result_ref=?, error=?, accepted=?,
+                    stage=?,
+                    progress=CASE WHEN ? IN ('SUCCEEDED','PARTIAL_SUCCESS') THEN 100.0
+                                  ELSE progress END,
+                    finished_at=?, updated_at=?,
+                    worker_id=NULL, lease_token=NULL, lease_expires_at=NULL
+                 WHERE task_id=? AND project_id=? AND kind='MATERIAL_IMPORT'
+                   AND resource_key=? AND required_capabilities=?
+                   AND status='AWAITING_CONFIRMATION'
+                   AND worker_id IS NULL AND lease_token IS NULL
+                   AND lease_expires_at IS NULL AND finished_at IS NULL
+                """,
+                (
+                    status.value, effective_ref, error_value, accepted_value,
+                    stage, status.value, now, now, str(task_id), str(project_id),
+                    f"v19-finalize:{project_id}",
+                    json.dumps(capabilities, ensure_ascii=False, separators=(",", ":")),
+                ),
+            ).rowcount
+            if changed != 1:
+                database.rollback()
+                raise PermissionError("v19 material import task state changed concurrently")
+            updated = database.execute(
+                "SELECT * FROM tasks WHERE task_id=?", (str(task_id),)
+            ).fetchone()
+            database.commit()
+        return _from_row(updated), True
+
+    def rearm_v19_material_import_failed_task(
+        self,
+        task_id: str,
+        *,
+        project_id: str,
+        upload_id: str,
+    ) -> tuple[TaskRecord, bool]:
+        """Explicitly re-arm an evidence-backed failed v19 retry attempt.
+
+        Only the failed terminal state may return to AWAITING_CONFIRMATION,
+        without claiming an execution lease. SUCCEEDED/CANCELLED terminal
+        states are never reopened here.
+        """
+        expected_task_id = v19_finalize_task_identity(project_id, upload_id)
+        if str(task_id) != expected_task_id:
+            raise ValueError("v19 material import task identity mismatch")
+        now = utc_now()
+        with closing(self._connect()) as database:
+            database.execute("BEGIN IMMEDIATE")
+            row = database.execute(
+                "SELECT * FROM tasks WHERE task_id=?", (str(task_id),)
+            ).fetchone()
+            if row is None:
+                database.rollback()
+                raise KeyError(task_id)
+            capabilities = json.loads(str(row["required_capabilities"] or "[]"))
+            if (
+                str(row["kind"]) != TaskKind.MATERIAL_IMPORT.value
+                or str(row["project_id"]) != str(project_id)
+                or str(row["resource_key"]) != f"v19-finalize:{project_id}"
+                or capabilities != ["storage.import"]
+            ):
+                database.rollback()
+                raise ValueError("v19 material import task identity mismatch")
+            current = _from_row(row)
+            if current.status is TaskStatus.AWAITING_CONFIRMATION:
+                database.commit()
+                return current, False
+            if current.status is not TaskStatus.FAILED:
+                database.rollback()
+                raise ValueError("conflicting terminal v19 material import state")
+            if (
+                row["worker_id"] is not None
+                or row["lease_token"] is not None
+                or row["lease_expires_at"] is not None
+            ):
+                database.rollback()
+                raise PermissionError("v19 material import task still owns execution")
+            changed = database.execute(
+                """
+                UPDATE tasks SET status='AWAITING_CONFIRMATION',
+                    stage='awaiting_confirmation',
+                    progress=MAX(progress, 50.0), error=NULL, accepted=NULL,
+                    finished_at=NULL, updated_at=?,
+                    worker_id=NULL, lease_token=NULL, lease_expires_at=NULL
+                 WHERE task_id=? AND status='FAILED'
+                   AND worker_id IS NULL AND lease_token IS NULL
+                   AND lease_expires_at IS NULL
+                """,
+                (now, str(task_id)),
+            ).rowcount
+            if changed != 1:
+                database.rollback()
+                raise PermissionError("v19 material import task state changed concurrently")
+            updated = database.execute(
+                "SELECT * FROM tasks WHERE task_id=?", (str(task_id),)
+            ).fetchone()
+            database.commit()
+        return _from_row(updated), True
+
+    def list_v19_finalize_awaiting_tasks(
+        self,
+        *,
+        limit: int = 20,
+        cursor: str | None = None,
+    ) -> TaskPage:
+        """Bounded, indexed, keyset-paginated stale v19 finalize candidates."""
+        bounded_limit = max(1, min(100, int(limit)))
+        clauses = [
+            "kind='MATERIAL_IMPORT'",
+            "status='AWAITING_CONFIRMATION'",
+            "task_id LIKE 'v19-finalize-%'",
+            "worker_id IS NULL",
+            "lease_token IS NULL",
+            "lease_expires_at IS NULL",
+            "finished_at IS NULL",
+        ]
+        parameters: list[object] = []
+        if cursor:
+            updated_at, task_id = _decode_cursor(cursor)
+            clauses.append(
+                "(updated_at > ? OR (updated_at = ? AND task_id > ?))"
+            )
+            parameters.extend([updated_at, updated_at, task_id])
+        with closing(self._connect()) as database:
+            rows = database.execute(
+                "SELECT * FROM tasks WHERE " + " AND ".join(clauses)
+                + " ORDER BY updated_at ASC, task_id ASC LIMIT ?",
+                (*parameters, bounded_limit + 1),
+            ).fetchall()
+        has_more = len(rows) > bounded_limit
+        visible = rows[:bounded_limit]
+        next_cursor = None
+        if has_more and visible:
+            next_cursor = _encode_cursor(
+                str(visible[-1]["updated_at"]), str(visible[-1]["task_id"])
+            )
+        return TaskPage(tuple(_from_row(row) for row in visible), next_cursor)
 
     def fail_queued_precondition(
         self,

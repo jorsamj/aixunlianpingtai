@@ -1,9 +1,65 @@
 import {test,expect} from '@playwright/test';
 import {resolve} from 'node:path';
 import {uxSample} from './ux-sample-evidence';
-for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','union-retry','fixed-zip','sel01b','transfer-preview-race','provider-scope','advanced-output-labels','device-gated','device-retry','device-unavailable','device-draft','device-stale-algorithm','device-stale-project','device-scheduler']) test('native training: '+variant,async({page},info)=>{
+
+test('linked training creation uses the shared dialog and returns to its filtered algorithm page',async({page},info)=>{
+ const algorithm={id:'a',name:'高空安全带检测',algorithm_type:'yolo_ultralytics',versions:[]};
+ await page.route('**/app/**',route=>{
+  const path=new URL(route.request().url()).pathname.slice(5)||'index.html';
+  return route.fulfill({path:resolve('../static/vue-app',path),
+   contentType:path.endsWith('.js')?'text/javascript':path.endsWith('.css')?'text/css':'text/html'});
+ });
+ await page.route('**/api/**',route=>{
+  const path=new URL(route.request().url()).pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'operator'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离项目'}]});
+  if(path==='/api/v12/projects/p/algorithms/a')return route.fulfill({json:{algorithm}});
+  if(path==='/api/v12/projects/p/algorithms')return route.fulfill({json:{ok:true,project_id:'p',items:[],total:0,page:1,page_size:12}});
+  if(path.endsWith('/base-resolution'))return route.fulfill({json:{creation_base:{allowed:true,version_id:''}}});
+  if(path.endsWith('/pretrained-bases'))return route.fulfill({json:{items:[]}});
+  if(path==='/api/training_options')return route.fulfill({json:{targets:[]}});
+  if(path==='/api/v62/training-devices')return route.fulfill({json:{ok:true,options:[]}});
+  return route.fulfill({status:404,json:{detail:'unexpected '+path}});
+ });
+ const back='/projects/p/algorithms?query=fixture';
+ const query=new URLSearchParams({algorithm:'a',dialog:'1',back});
+ await page.goto('/app/#/projects/p/training/create?'+query);
+ const dialog=page.getByRole('dialog',{name:'创建训练任务',exact:true});
+ await expect(dialog.getByRole('region',{name:'模型与训练资源'})).toBeVisible();
+ for(const [width,height] of [[1366,768],[1440,900],[1920,1080]]){
+  await page.setViewportSize({width,height});
+  const body=dialog.locator('.el-dialog').boundingBox();
+  const bounds=await body;
+  expect(bounds).not.toBeNull();
+  expect(Math.abs(bounds!.x-(width-bounds!.width)/2)).toBeLessThan(2);
+  await expect(dialog.getByRole('button',{name:'下一步',exact:true})).toBeInViewport();
+  await page.screenshot({path:info.outputPath(`training-linked-${width}x${height}.png`),animations:'disabled'});
+ }
+ await dialog.getByRole('button',{name:'2 训练方案',exact:true}).click();
+ await expect(dialog.getByRole('button',{name:'2 训练方案',exact:true})).toHaveAttribute('aria-pressed','true');
+ await dialog.getByRole('button',{name:'1 数据与模型',exact:true}).click();
+ await expect(dialog.getByRole('region',{name:'模型与训练资源'})).toBeVisible();
+ await dialog.getByRole('button',{name:'取消',exact:true}).click();
+ await expect(page).toHaveURL(/algorithms\?query=fixture$/);
+});
+
+for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','union-retry','picker-cancel-race','test-picker-explicit-train','test-picker-frozen-train','fixed-zip','sel01b','transfer-preview-race','provider-scope','advanced-output-labels','device-gated','device-retry','device-unavailable','device-draft','device-stale-algorithm','device-stale-project','device-scheduler','creation-receipt-unknown','creation-rejected']) test('native training: '+variant,async({page},info)=>{
  const overlay=variant==='overlay';
+ const unknownCreation=variant==='creation-receipt-unknown';
+ const rejectedCreation=variant==='creation-rejected';
+ const receiptReads:string[]=[];
+ let releaseCreation!:()=>void;
+ const creationGate=new Promise<void>(resolve=>{releaseCreation=resolve});
  const previewRace=variant==='transfer-preview-race';
+ const pickerCancelRace=variant==='picker-cancel-race';
+ const testPickerWithFrozenTrain=variant==='test-picker-frozen-train';
+ const testPicker=testPickerWithFrozenTrain||variant==='test-picker-explicit-train';
+ const testMembershipChecks:string[][]=[];
+ const testSummaryIds:string[][]=[];
+ const testUnionCalls:any[]=[];
+ const revisedTrainChecks:any[]=[];
+ let releasePickerMerge=()=>{};
+ const pickerMergeGate=new Promise<void>(resolve=>{releasePickerMerge=resolve});
  const providerScope=variant==='provider-scope';
  const advancedOutputs=variant==='advanced-output-labels';
  const gatedDevice=variant==='device-gated';
@@ -53,6 +109,12 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
    return route.fulfill({json:{id:createdId,project_id:'p',runtime_metrics:{epochs:[]}}});
   }
   if(path.endsWith('/recovery')||path.endsWith('/model-initialization')||path.endsWith('/report')||path.includes('/api/projects/p/jobs/'))return route.fulfill({status:404,json:{detail:'无历史记录'}});
+  if(unknownCreation&&createdId&&path===`/api/v62/projects/p/tasks/${createdId}`){
+   receiptReads.push(createdId);
+   expect(url.searchParams.get('reader_view')).toBe('true');
+   if(receiptReads.length===1)return route.fulfill({status:503,json:{detail:'暂时无法查询创建回执'}});
+   return route.fulfill({json:{task:{task_id:createdId,project_id:'p',algorithm_asset_id:'a',kind:'TRAINING',task_type:'TRAINING',status:'QUEUED'}}});
+  }
   if(createdId&&path==='/api/v62/projects/p/tasks/'+createdId)return route.fulfill({json:{ok:true,project_id:'p',task:{
     project_id:'p',task_id:createdId,kind:'TRAINING',status:'QUEUED',queue_priority:submittedPriority,algorithm_name:'原生训练算法'}}});
   if(path==='/api/v62/projects/p/tasks')return route.fulfill({json:{ok:true,project_id:'p',items:overlay?priorTasks:[],next_cursor:null,filter_options:{}}});
@@ -146,12 +208,77 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
    expect(selectionMembers.get(data.test_selection_ref)).toEqual(fixtureIds('test').filter(id=>id!=='test-5'));
    return route.fulfill({json:{ok:true,task:{task_id:data.task_id,kind:'TRAINING',task_type:'TRAINING',status:'QUEUED',project_id:'p'}}});
   }
+  if(testPicker&&path.endsWith('/page')&&data.role==='test'){
+   const items=[
+    {id:'one',annotation_state:'annotated',training_usage:{state:'unused'}},
+    {id:'used',annotation_state:'annotated',training_usage:{state:'used',excluded:true}},
+    {id:'unknown',annotation_state:'annotated',training_usage:{state:'unknown'}},
+    {id:'unannotated',annotation_state:'unannotated',training_usage:{state:'unused'}},
+    {id:'eligible',annotation_state:'confirmed_empty',training_usage:{state:'unused'}},
+   ].map(row=>({...row,filename:row.id+'.jpg'}));
+   return route.fulfill({json:{...revision,items,page:1,page_size:40,has_next:false,total:items.length}});
+  }
+  if(testPicker&&path.endsWith('/page')&&testSummaryIds.length){
+   const items=['one','eligible','safe-train'].map(id=>({id,filename:id+'.jpg',annotation_state:'annotated',box_count:1}));
+   return route.fulfill({json:{...revision,items,page:1,page_size:40,has_next:false,total:items.length}});
+  }
   if(path.endsWith('/page')){expect(r.method()).toBe('POST');expect(data.page_size).toBeLessThanOrEqual(50);const id=data.page===1?'one':'two';return route.fulfill({json:{...revision,items:[{id,filename:id+'.jpg',annotation_state:'annotated',box_count:1,selectable:true}],page:data.page,page_size:40,has_next:data.page===1,total:null,total_pages:null}})}
+  if(testPicker&&path.endsWith('/selection-reference')&&data.role==='test'){
+   return route.fulfill({json:{selection_ref:'overlapping-test-ref',count:2,role:'test'}});
+  }
+  if(testPicker&&path.endsWith('/selection-derive')&&data.role==='test'){
+   expect(data.parent_ref).toBe('overlapping-test-ref');
+   const separated=data.excluded_image_ids.includes('one');
+   return route.fulfill({json:{selection_ref:separated?'separated-test-ref':'overlapping-test-derived',
+    parent_ref:data.parent_ref,count:separated?1:2,role:'test'}});
+  }
+  if(testPicker&&path.endsWith('/selection-reference')&&data.role==='train'){
+   return route.fulfill({json:{selection_ref:'revised-train-parent',count:2,role:'train'}});
+  }
+  if(testPicker&&path.endsWith('/selection-derive')&&data.role==='train'){
+   expect(data.parent_ref).toBe('revised-train-parent');
+   const separated=data.excluded_image_ids.includes('eligible');
+   return route.fulfill({json:{selection_ref:separated?'revised-train-separated':'revised-train-overlap',
+    parent_ref:data.parent_ref,count:separated?1:2,role:'train'}});
+  }
   if(path.endsWith('/selection-reference')){
    expect(data.request_id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
    freezeIds.push(data.request_id);
    if(freezeIds.length===1)return route.fulfill({status:503,json:{detail:'暂时无法冻结'}});
    return route.fulfill({json:{selection_ref:'isolated-ref',count:22015}});
+  }
+  if(testPickerWithFrozenTrain&&path.endsWith('/selection-union')&&data.role==='test'){
+   if(String(data.train_selection_ref).startsWith('revised-train-')){
+    revisedTrainChecks.push(data);
+    expect(data.source_refs).toEqual([{kind:'ordinary',selection_ref:'rechecked-test-ref'}]);
+    expect(data.train_image_ids).toBeUndefined();
+    if(['revised-train-parent','revised-train-overlap'].includes(data.train_selection_ref)){
+     return route.fulfill({status:422,json:{detail:'独立 Test 与训练素材不能重叠'}});
+    }
+    expect(data.train_selection_ref).toBe('revised-train-separated');
+    return route.fulfill({json:{selection_ref:'rechecked-train-test-pair',count:1}});
+   }
+   testUnionCalls.push(data);
+   expect(data.train_selection_ref).toBe('test-train-ref');
+   expect(data.train_image_ids).toBeUndefined();
+   const source=data.source_refs[0];
+   expect(data.source_refs).toHaveLength(1);
+   expect(source.kind).toBe('ordinary');
+   expect(source.image_ids).toBeUndefined();
+   if(source.selection_ref==='overlapping-test-derived'){
+    return route.fulfill({status:422,json:{detail:'独立 Test 与训练素材不能重叠'}});
+   }
+   expect(['separated-test-ref','verified-test-ref']).toContain(source.selection_ref);
+   const accepted=source.selection_ref==='verified-test-ref'?'rechecked-test-ref':'verified-test-ref';
+   return route.fulfill({json:{selection_ref:accepted,count:1,sources:[source],requested_count:1,deduplicated_count:0}});
+  }
+  if(derived&&path.endsWith('/selection-union')&&data.role==='test'){
+   expect(selectionMembers.get(data.train_selection_ref)).toEqual(fixtureIds('train'));
+   expect(data.source_refs).toHaveLength(1);
+   const source=data.source_refs[0],ref='child-'+data.request_id;
+   const ids=selectionMembers.get(source.selection_ref)!;
+   selectionMembers.set(ref,ids);
+   return route.fulfill({json:{selection_ref:ref,count:ids.length,sources:[source],requested_count:ids.length,deduplicated_count:0}});
   }
   if(path.endsWith('/selection-union')){
    expect(data.request_id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
@@ -161,8 +288,23 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
    unionIds.push(data.request_id);
    const prior=unions.get(data.request_id),ref=prior||'union-'+data.request_id;
    unions.set(data.request_id,ref);
-   if(unionIds.length===1)return route.abort('connectionreset');
+   if(unionIds.length===1||unionIds.length===3)return route.abort('connectionreset');
    return route.fulfill({json:{selection_ref:ref,count:22015+data.negative_ids.length}});
+  }
+  if(testPicker&&path.endsWith('/selection-membership')){
+   if(data.role==='test'){
+    expect(['overlapping-test-ref','overlapping-test-derived','separated-test-ref','verified-test-ref','rechecked-test-ref']).toContain(data.selection_ref);
+    const ids=data.selection_ref.startsWith('overlapping-')?['one','eligible']:['eligible'];
+    return route.fulfill({json:{items:data.image_ids.filter((id:string)=>ids.includes(id))}});
+   }
+   expect(data.role).toBe('train');
+   if(String(data.selection_ref).startsWith('revised-train-')){
+    const ids=data.selection_ref==='revised-train-separated'?['safe-train']:['eligible','safe-train'];
+    return route.fulfill({json:{items:data.image_ids.filter((id:string)=>ids.includes(id))}});
+   }
+   expect(data.selection_ref).toBe('test-train-ref');
+   testMembershipChecks.push(data.image_ids);
+   return route.fulfill({json:{items:data.image_ids.filter((id:string)=>id==='one')}});
   }
   if(path.endsWith('/selection-membership'))return route.fulfill({json:{items:['one']}});
   if(path.endsWith('/selection-summary')&&frozen){
@@ -176,8 +318,21 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
    expect(data.image_ids||[]).toEqual([]);
    return route.fulfill({json:{...revision,requested_count:22015,matched_count:22015,selection_reference:true,positive_label_codes:['smoke']}});
   }
+  if(testPickerWithFrozenTrain&&path.endsWith('/selection-summary')&&data.test_selection_ref){
+   const count=data.test_selection_ref==='overlapping-test-derived'?2:1;
+   return route.fulfill({json:{...revision,requested_count:count,matched_count:count,selection_reference:true}});
+  }
+  if(testPicker&&path.endsWith('/selection-summary')&&String(data.train_selection_ref).startsWith('revised-train-')){
+   const count=data.train_selection_ref==='revised-train-separated'?1:2;
+   return route.fulfill({json:{...revision,requested_count:count,matched_count:count,selection_reference:true,positive_label_codes:['smoke']}});
+  }
   if(path.endsWith('/selection-summary')){
    const count=data.image_ids.length;
+   if(testPicker&&data.role==='test')testSummaryIds.push(data.image_ids);
+   if(pickerCancelRace&&data.summary_only&&data.image_ids.includes('background')){
+    await pickerMergeGate;
+    return route.fulfill({json:{...revision,requested_count:count,matched_count:count,positive_label_codes:[]}}).catch(()=>{});
+   }
    return route.fulfill({json:{...revision,requested_count:count,matched_count:count,eligible_count:count,positive_label_codes:count===1&&data.image_ids[0]==='background'?[]:['smoke'],label_counts:{smoke:2},selection_validation:{...revision,requested_count:count,eligible_count:count,excluded_count:0,unknown_count:0}}});
   }
   if(path.endsWith('/base-resolution')){
@@ -207,7 +362,14 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
    if(retryDevice)expect(data.queue_priority).toBe(43);
    if(unavailableDevice)expect(data.queue_priority).toBe(44);
    if(schedulerDevice){expect(data.target).toBe('remote');expect(data.device).toBe('auto');}
-   expect(data.epochs).toBe(250);expect(data.training_mode).toBe('full');expect(data.train_image_ids).toEqual(frozen?[]:mixed?['one','two','background']:['one','two']);if(frozen)expect(data.train_selection_ref).toBe('isolated-ref');expect(data.train_labels).toEqual(['smoke']);expect(data.validation_percent).toBe(20);expect(data.experiment_percent).toBe(20);expect(data.gpu_policy).toBe('exclusive');expect(data.expected_material_revision).toBe(1);return route.fulfill({json:{ok:true,task:{task_id:data.task_id,kind:'TRAINING',task_type:'TRAINING',status:'QUEUED',project_id:'p'}}});
+   expect(data.epochs).toBe(250);expect(data.training_mode).toBe('full');expect(data.train_image_ids).toEqual(frozen?[]:mixed?['one','two','background']:['one','two']);if(frozen)expect(data.train_selection_ref).toBe('isolated-ref');expect(data.train_labels).toEqual(['smoke']);expect(data.validation_percent).toBe(20);expect(data.experiment_percent).toBe(20);expect(data.gpu_policy).toBe('exclusive');expect(data.expected_material_revision).toBe(1);
+   if(unknownCreation){
+    createdId=data.task_id;
+    await creationGate;
+    return route.fulfill({status:503,json:{detail:'创建回执传输中断'}});
+   }
+   if(rejectedCreation)return route.fulfill({status:422,json:{detail:'素材资格已变更，请重新检查草稿'}});
+   return route.fulfill({json:{ok:true,task:{task_id:data.task_id,kind:'TRAINING',task_type:'TRAINING',status:'QUEUED',project_id:'p'}}});
   }
   if(path.endsWith('/transfer-plan')){
    if(previewRace&&data.model==='long-model-a.pt'){
@@ -239,6 +401,15 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
   const draftKey='native-training:'+JSON.stringify([receiptScope,'']);
   await page.addInitScript(([key,value])=>sessionStorage.setItem(key,value),[draftKey,
    JSON.stringify({draft:{algorithmId:'a',baseVersionId:'',trainingMode:'full',priority:41,resource:{device:'cpu'}},train:{ids:[],count:0}}),
+  ]);
+ }
+ if(testPickerWithFrozenTrain){
+  const scope=JSON.stringify(['training-v2',JSON.stringify(['local','测试']),'p','a','','','','']);
+  const selection={ids:[],reference:'test-train-ref',count:22015};
+  await page.addInitScript(([key,value])=>{if(!sessionStorage.getItem(key))sessionStorage.setItem(key,value)},[
+   'native-training:'+JSON.stringify([scope,'']),
+   JSON.stringify({draft:{algorithmId:'a',baseVersionId:'',trainingMode:'full',trainSelectionRef:selection.reference,
+    trainSelectionCount:selection.count,splitMode:'independent_test_set'},train:selection,positive:selection}),
   ]);
  }
  const listURL='/app/#/projects/p/training/tasks?query=原列表';
@@ -471,6 +642,168 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
   return;
  }
  const picker=page.locator('.training-materials');
+ if(testPicker){
+  const testButton=page.getByRole('button',{name:/选择独立 Test/});
+  if(!testPickerWithFrozenTrain){
+   await page.locator('.el-form-item').filter({hasText:'划分模式'}).locator('.el-select__wrapper').click();
+   await page.getByRole('option',{name:'独立 Test',exact:true}).click();
+   await testButton.click();
+   const draftedTest=picker.getByRole('checkbox',{name:'选择 one.jpg',exact:true});
+   await expect(draftedTest).toBeEnabled();
+   await draftedTest.press('Space');
+   await expect(draftedTest).toBeChecked();
+   await picker.getByRole('button',{name:'取消',exact:true}).click();
+   await expect(picker).toBeHidden();
+   await page.getByRole('button',{name:/选择训练素材.*正样本组/}).click();
+   await picker.getByRole('button',{name:'选择本页',exact:true}).click();
+   await picker.getByRole('button',{name:'确认选择',exact:true}).click();
+   await expect(picker).toBeHidden();
+  }
+  await testButton.click();
+  await expect(picker.getByRole('checkbox',{name:'选择 eligible.jpg',exact:true})).toBeEnabled();
+  for(const [filename,reason] of [['one','已在本次 Train 范围'],['used','当前范围受训练历史限制'],
+   ['unknown','独立 Test 需要可核验的训练历史'],['unannotated','独立 Test 需要正式标注']]){
+   await expect(picker.getByRole('checkbox',{name:`选择 ${filename}.jpg`,exact:true})).toBeDisabled();
+   await expect(picker.getByRole('row').filter({hasText:`${filename}.jpg`})).toContainText(reason);
+  }
+  if(!testPickerWithFrozenTrain){
+   await expect(picker.getByRole('checkbox',{name:'选择 one.jpg',exact:true})).toBeChecked();
+   await picker.getByRole('button',{name:'确认选择',exact:true}).click();
+   await expect(picker.getByRole('alert')).toContainText('独立 Test 与训练素材不能重叠');
+   expect(testSummaryIds).toEqual([]);
+   await picker.getByRole('button',{name:'清除选择',exact:true}).click();
+  }
+  await picker.getByRole('button',{name:'选择本页',exact:true}).click();
+  await picker.getByRole('button',{name:'确认选择',exact:true}).click();
+  await expect(picker).toBeHidden();
+  await expect(testButton).toContainText('1 张');
+  expect(testSummaryIds).toEqual([['eligible']]);
+  expect(testMembershipChecks).toEqual(testPickerWithFrozenTrain?[['one','used','unknown','unannotated','eligible'],['eligible']]:[]);
+  if(!testPickerWithFrozenTrain){
+   await testButton.click();
+   await picker.getByRole('button',{name:'清除选择',exact:true}).click();
+   await picker.getByRole('button',{name:'冻结全部筛选结果',exact:true}).click();
+   await expect(picker.locator('.frozen-range')).toContainText('已冻结 2 张');
+   await picker.getByRole('button',{name:'确认选择',exact:true}).click();
+   await expect(picker.getByRole('alert')).toContainText('独立 Test 与训练素材不能重叠');
+   await expect(testButton).toContainText('1 张');
+   expect(testSummaryIds).toEqual([['eligible']]);
+   await picker.getByRole('button',{name:'取消',exact:true}).click();
+   const trainButton=page.getByRole('button',{name:/选择训练素材.*正样本组/});
+   await trainButton.click();
+   const testMember=picker.getByRole('checkbox',{name:'选择 eligible.jpg',exact:true});
+   await expect(testMember).toBeEnabled();
+   await testMember.press('Space');
+   await picker.getByRole('button',{name:'确认选择',exact:true}).click();
+   await expect(picker.getByRole('alert')).toContainText('独立 Test 与训练素材不能重叠');
+   await expect(trainButton).toContainText('1 张');
+   await expect(testButton).toContainText('1 张');
+   await testMember.press('Space');
+   await picker.getByRole('checkbox',{name:'选择 safe-train.jpg',exact:true}).press('Space');
+   await picker.getByRole('button',{name:'确认选择',exact:true}).click();
+   await expect(picker).toBeHidden();
+   await expect(trainButton).toContainText('2 张');
+   await expect(testButton).toContainText('1 张');
+   await trainButton.click();
+   await picker.getByRole('button',{name:'清除选择',exact:true}).click();
+   await picker.getByRole('button',{name:'冻结全部筛选结果',exact:true}).click();
+   await expect(picker.locator('.frozen-range')).toContainText('已冻结 2 张');
+   await picker.getByRole('button',{name:'确认选择',exact:true}).click();
+   await expect(picker.getByRole('alert')).toContainText('独立 Test 与训练素材不能重叠');
+   await expect(trainButton).toContainText('2 张');
+  }else{
+   await testButton.click();
+   await picker.getByRole('button',{name:'清除选择',exact:true}).click();
+   await picker.getByRole('button',{name:'冻结全部筛选结果',exact:true}).click();
+   await expect(picker.locator('.frozen-range')).toContainText('已冻结 2 张');
+   await picker.getByRole('button',{name:'确认选择',exact:true}).click();
+   await expect(picker.getByRole('alert')).toContainText('独立 Test 与训练素材不能重叠');
+   await expect(testButton).toContainText('1 张');
+   const overlap=picker.getByRole('checkbox',{name:'选择 one.jpg',exact:true});
+   await overlap.press('Space');
+   await expect(picker.locator('.frozen-range')).toContainText('已排除 1 张');
+   await picker.getByRole('button',{name:'确认选择',exact:true}).click();
+   await expect(picker).toBeHidden();
+   await expect(testButton).toContainText('1 张');
+   expect(testUnionCalls).toHaveLength(2);
+   expect(testUnionCalls[1].request_id).not.toBe(testUnionCalls[0].request_id);
+   await testButton.click();
+   await picker.getByRole('button',{name:'确认选择',exact:true}).click();
+   await expect(picker).toBeHidden();
+   expect(testUnionCalls).toHaveLength(2);
+   // A previously accepted Test reference stays verifiable without its browser edit journal.
+   await page.evaluate(()=>{
+    for(const key of Object.keys(sessionStorage)){
+     if(key.startsWith('training-frozen-edit:')&&JSON.parse(key.slice('training-frozen-edit:'.length))[6]==='test')sessionStorage.removeItem(key);
+     if(key.startsWith('training-union:')&&JSON.parse(key.slice('training-union:'.length))[2]==='test')sessionStorage.removeItem(key);
+    }
+   });
+   await page.reload();
+   await testButton.click();
+   await picker.getByRole('button',{name:'确认选择',exact:true}).click();
+   await expect(picker).toBeHidden();
+   expect(testUnionCalls).toHaveLength(3);
+   expect(testUnionCalls[2].source_refs).toEqual([{kind:'ordinary',selection_ref:'verified-test-ref'}]);
+   await testButton.click();
+   await picker.getByRole('button',{name:'确认选择',exact:true}).click();
+   await expect(picker).toBeHidden();
+   expect(testUnionCalls).toHaveLength(3);
+   const trainButton=page.getByRole('button',{name:/选择训练素材.*正样本组/});
+   await trainButton.click();
+   await picker.getByRole('button',{name:'清除选择',exact:true}).click();
+   await picker.getByRole('button',{name:'冻结全部筛选结果',exact:true}).click();
+   await expect(picker.locator('.frozen-range')).toContainText('已冻结 2 张');
+   await picker.getByRole('button',{name:'确认选择',exact:true}).click();
+   await expect(picker.getByRole('alert')).toContainText('独立 Test 与训练素材不能重叠');
+   await expect(trainButton).toContainText('22015 张');
+   const overlapTrain=picker.getByRole('checkbox',{name:'选择 eligible.jpg',exact:true});
+   await expect(overlapTrain).toBeChecked();
+   await overlapTrain.press('Space');
+   await picker.getByRole('button',{name:'确认选择',exact:true}).click();
+   await expect(picker).toBeHidden();
+   await expect(trainButton).toContainText('1 张');
+   await expect(testButton).toContainText('1 张');
+   expect(revisedTrainChecks).toHaveLength(2);
+   expect(revisedTrainChecks[1].request_id).not.toBe(revisedTrainChecks[0].request_id);
+   await trainButton.click();
+   await picker.getByRole('button',{name:'清除选择',exact:true}).click();
+   const selectedTestImage=picker.getByRole('checkbox',{name:'选择 eligible.jpg',exact:true});
+   await selectedTestImage.press('Space');
+   await picker.getByRole('button',{name:'确认选择',exact:true}).click();
+   await expect(picker.getByRole('alert')).toContainText('独立 Test 与训练素材不能重叠');
+   await expect(trainButton).toContainText('1 张');
+   await expect(testButton).toContainText('1 张');
+  }
+  expect(posts).toBe(0);
+  return;
+ }
+ if(pickerCancelRace){
+  const openNegatives=page.getByRole('button',{name:/从公共池添加负样本/});
+  await openNegatives.click();
+  await expect(picker).toContainText('background.jpg');
+  await picker.getByRole('button',{name:'选择本页',exact:true}).click();
+  const pending=page.waitForRequest(request=>request.url().endsWith('/selection-summary')&&request.postDataJSON().summary_only);
+  await picker.getByRole('button',{name:'应用负样本选择'}).click();
+  const original=await pending;
+  const stopped=page.waitForEvent('requestfailed',{predicate:request=>request===original,timeout:3000}).then(()=>true,()=>false);
+  try{
+   await page.keyboard.press('Escape');
+   await expect(picker).toBeHidden();
+   const openPositives=page.getByRole('button',{name:/选择训练素材.*正样本组/});
+   await expect(openPositives).toBeEnabled({timeout:2000});
+   await openPositives.click();
+   await expect(picker).toContainText('one.jpg');
+  } finally{releasePickerMerge()}
+  expect(await stopped).toBe(true);
+  await expect(picker).toBeVisible();
+  await expect(openNegatives).toContainText('0 张');
+  await picker.getByRole('button',{name:'选择本页',exact:true}).click();
+  await picker.getByRole('button',{name:'确认选择',exact:true}).click();
+  await expect(picker).toBeHidden();
+  await expect(page.getByText(/合并后 1 张/)).toBeVisible();
+  expect(posts).toBe(0);
+  return;
+ }
  const backgroundLabel=page.locator('label.el-checkbox').filter({hasText:'我确认审核本次训练范围内全部背景素材'});
  if(derived){
   const freeze=picker.getByRole('button',{name:'冻结全部筛选结果',exact:true});
@@ -633,9 +966,13 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
    await page.screenshot({path:'../test-results/vue-catalog/training-picker-selected-review-1440x900.png',fullPage:true,animations:'disabled'});
    await apply.click();
    await expect.poll(()=>unionIds.length).toBe(1);
+   await expect(picker.getByRole('alert')).toBeVisible();
    await page.reload();
    await openPool();
-   await picker.locator('.el-checkbox').filter({has:page.getByRole('checkbox',{name:'选择 background.jpg',exact:true})}).click();
+   const background=picker.getByRole('checkbox',{name:'选择 background.jpg',exact:true});
+   const otherBackground=picker.getByRole('checkbox',{name:'选择 other-background.jpg',exact:true});
+   await expect(background).toBeChecked();
+   expect(unionIds).toHaveLength(1);
    await apply.click();
    await expect(picker).toBeHidden();
    await expect(page.getByText(/合并后 22016 张/)).toBeVisible();
@@ -644,10 +981,44 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
    await openPool();
    await picker.getByRole('button',{name:'选择本页',exact:true}).click();
    await apply.click();
+   await expect(picker.getByRole('alert')).toBeVisible();
+   expect(unionIds[2]).not.toBe(unionIds[1]);
+   await expect(page.getByText(/合并后 22016 张/)).toBeVisible();
+   await page.reload();
+   await openPool();
+   await expect(background).toBeChecked();
+   await expect(otherBackground).toBeChecked();
+   expect(unionIds).toHaveLength(3);
+   await apply.click();
    await expect(picker).toBeHidden();
    await expect(page.getByText(/合并后 22017 张/)).toBeVisible();
-   expect(unionIds[2]).not.toBe(unionIds[1]);
+   expect(unionIds[3]).toBe(unionIds[2]);
    expect(unions.size).toBe(2);
+   await openPool();
+   await expect(background).toBeChecked();
+   await expect(otherBackground).toBeChecked();
+   await picker.getByRole('button',{name:'清除选择',exact:true}).click();
+   await page.reload();
+   await openPool();
+   await expect(background).not.toBeChecked();
+   await expect(otherBackground).not.toBeChecked();
+   await expect(page.getByText(/合并后 22017 张/)).toBeVisible();
+   expect(unionIds).toHaveLength(4);
+   // A staged clear for a different accepted pool scope cannot replace the current scope.
+   const staleDraftWritten=await page.evaluate(()=>{
+    const key=Object.keys(sessionStorage).find(value=>value.startsWith('training-explicit:')&&value.endsWith('"negative"]'));
+    if(!key)return false;
+    const journal=JSON.parse(sessionStorage.getItem(key)!);
+    journal.poolBase=JSON.stringify(['different-accepted-scope',0,[]]);
+    sessionStorage.setItem(key,JSON.stringify(journal));
+    return true;
+   });
+   expect(staleDraftWritten).toBe(true);
+   await page.reload();
+   await openPool();
+   await expect(background).toBeChecked();
+   await expect(otherBackground).toBeChecked();
+   expect(unionIds).toHaveLength(4);
    expect(posts).toBe(0);
    return;
   }
@@ -766,10 +1137,44 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
   expect(Math.abs(geometry.footerBottom-geometry.bodyBottom)).toBeLessThan(2);
   await page.screenshot({path:info.outputPath('vue-creation-confirm-390x844.png'),animations:'disabled'});
  }
+ if(rejectedCreation)await page.setViewportSize({width:390,height:844});
  await page.getByRole('button',{name:'核验并创建训练',exact:true}).click();
  expect(posts).toBe(0);
- await page.getByRole('button',{name:'确认核验并创建',exact:true}).click();
+ const confirmation=page.getByRole('dialog',{name:'确认本次训练',exact:true});
+ if(rejectedCreation)await expect(confirmation.getByRole('button',{name:'复制素材冻结引用',exact:true})).toHaveCount(0);
+ if(frozen)await expect(confirmation.getByRole('button',{name:'复制素材冻结引用',exact:true})).toBeVisible();
+ await confirmation.getByRole('button',{name:'确认核验并创建',exact:true}).click();
  await expect.poll(()=>posts).toBe(1);
+ if(unknownCreation||rejectedCreation){
+  if(unknownCreation){
+   try{
+    await expect(confirmation.getByRole('button',{name:'确认核验并创建',exact:true})).toBeDisabled();
+    await expect(confirmation.getByRole('button',{name:'返回修改',exact:true})).toBeDisabled();
+    await expect(confirmation.locator('.el-dialog__headerbtn')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(confirmation).toBeVisible();
+   }finally{releaseCreation();}
+   await expect.poll(()=>receiptReads).toEqual([createdId]);
+   await expect(confirmation).toBeHidden();
+   await expect(page.getByRole('button',{name:'核验并创建训练',exact:true})).toBeDisabled();
+   const recovery=page.getByRole('button',{name:'核验原任务结果',exact:true});
+   await expect(recovery).toBeFocused();
+   await recovery.press('Enter');
+   await expect(page.getByRole('link',{name:'查看训练任务',exact:true})).toHaveAttribute('href',new RegExp(`task=${createdId}$`));
+   await expect(page.getByText('训练创建结果待核验，请查询任务 '+createdId,{exact:true})).toHaveCount(0);
+   expect(receiptReads).toEqual([createdId,createdId]);
+  }else{
+   await expect(confirmation.getByRole('alert')).toContainText('素材资格已变更，请重新检查草稿');
+   await expect(confirmation.getByRole('button',{name:'返回修改',exact:true})).toBeInViewport();
+   await page.screenshot({path:info.outputPath('training-creation-rejected-390x844.png'),animations:'disabled'});
+   await expect(page.getByRole('button',{name:'核验原任务结果',exact:true})).toHaveCount(0);
+   await confirmation.getByRole('button',{name:'返回修改',exact:true}).click();
+   await expect(confirmation).toBeHidden();
+   await expect(page.getByRole('button',{name:'核验并创建训练',exact:true})).toBeEnabled();
+  }
+  expect(posts).toBe(1);
+  return;
+ }
  if(schedulerDevice){
   expect(deviceRequestCount).toBe(1);
   await expect(page.locator('[data-device-state="loading"]')).toBeVisible();
@@ -804,6 +1209,55 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
  }else await expect(page.getByRole('button',{name:'核验并创建训练',exact:true})).toBeDisabled();
  expect(paths).not.toContain('/static/app.js');expect(paths).not.toContain('/static/main.mjs');
  if(advancedOutputs)expect(compatibilityOutputLabels).toContainEqual(expectedOutputLabels);
+});
+
+test('native training: algorithm pagination uses the submitted query', async ({page}, info) => {
+ const reads: Array<[string, string]> = [];
+ let failSearch = true;
+ await page.route('**/app/**', route => {
+  const name = new URL(route.request().url()).pathname.slice(5) || 'index.html';
+  return route.fulfill({path:resolve('../static/vue-app', name), contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'});
+ });
+ await page.route('**/api/**', route => {
+  const url = new URL(route.request().url());
+  if (url.pathname === '/api/auth/session') return route.fulfill({json:{authenticated:true, provider:'local', user:{username:'测试'}}});
+  if (url.pathname === '/api/projects') return route.fulfill({json:[{id:'p', name:'隔离项目'}]});
+  if (url.pathname === '/api/v12/projects/p/algorithms') {
+   expect(route.request().method()).toBe('GET');
+   expect(url.searchParams.get('page_size')).toBe('20');
+   expect(url.searchParams.get('summary_only')).toBe('true');
+   expect(url.searchParams.get('asset_view')).toBe('true');
+   const query = url.searchParams.get('query') ?? '';
+   const pageNumber = url.searchParams.get('page') ?? '';
+   reads.push([query, pageNumber]);
+   if (query && failSearch) {
+    failSearch = false;
+    return route.fulfill({status:503, json:{detail:'算法搜索暂不可用'}});
+   }
+   return route.fulfill({json:{items:[{id:`asset-${pageNumber}`, name:query || `算法第 ${pageNumber} 页`}], total:query ? 1 : 21}});
+  }
+  return route.fulfill({json:{ok:true}});
+ });
+ await page.goto('/app/#/projects/p/training/create');
+ const picker = page.getByRole('region', {name:'选择训练算法'});
+ const search = picker.getByRole('textbox', {name:'搜索算法'});
+ await expect(picker.getByRole('button', {name:/算法第 1 页/})).toBeEnabled();
+ await search.fill('检查焊缝');
+ await picker.locator('.btn-next').click();
+ await expect.poll(() => reads.slice(-1)).toEqual([['', '2']]);
+ await expect(picker.getByRole('button', {name:/算法第 2 页/})).toBeEnabled();
+ await expect(picker.getByText('共 21 项')).toBeVisible();
+ await expect(search).toHaveValue('检查焊缝');
+ await page.setViewportSize({width:390, height:844});
+ await picker.screenshot({path:info.outputPath('algorithm-picker-pagination-390x844.png'), animations:'disabled'});
+
+ await search.press('Enter');
+ await expect(picker.getByRole('alert')).toContainText('算法搜索暂不可用');
+ await expect(picker.getByRole('button', {name:/算法第 2 页/})).toBeDisabled();
+ await search.press('Enter');
+ await expect(picker.getByRole('button', {name:/检查焊缝/})).toBeEnabled();
+ await expect(picker.locator('.algorithm-pages')).toBeHidden();
+ expect(reads).toEqual([['', '1'], ['', '2'], ['检查焊缝', '1'], ['检查焊缝', '1']]);
 });
 
 test('native training: exact historical Train is rechecked and submitted by frozen reference', async ({page}) => {
@@ -995,6 +1449,10 @@ test('native multi-source freeze combines ordinary and the project public pool c
   if(path.endsWith('/train/start'))return route.fulfill({json:{ok:true,task:{task_id:data.task_id,kind:'TRAINING',status:'QUEUED',project_id:'p'}}});
   if(path.endsWith('/page')||path.endsWith('/role-page')){
    pageBodies.push(data);
+   if(data.query==='failed read')return route.fulfill({status:503,json:{detail:'隔离素材读取失败'}});
+   if(data?.negative_pool_only&&data.annotation_state==='annotated'){
+    return route.fulfill({json:{...revision,items:[],page:1,page_size:40,has_next:false,total:0}});
+   }
    if(data?.negative_pool_only&&data.query==='warehouse'){
     const number=Number(data.page)||1;
     const items=Array.from({length:12},(_,index)=>{
@@ -1005,7 +1463,7 @@ test('native multi-source freeze combines ordinary and the project public pool c
     return route.fulfill({json:{...revision,items,page:number,page_size:12,has_next:number<4,total:48}});
    }
    const ids=data?.negative_pool_only?['bg1','bg2','bg3']:['m1','m2','m3','m4'];
-   return route.fulfill({json:{...revision,items:ids.map(id=>({id,filename:id+'.jpg',width:300,height:180,thumbnail_url:`/api/v61/projects/p/materials/${id}/content/thumbnail`,annotation_state:data?.negative_pool_only?'confirmed_empty':'annotated',sample_role:data?.negative_pool_only?'confirmed_negative':undefined,box_count:1,selectable:true})),page:1,page_size:40,has_next:false,total:ids.length}});
+   return route.fulfill({json:{...revision,items:ids.map(id=>({id,filename:id+'.jpg',width:300,height:180,thumbnail_url:`/api/v61/projects/p/materials/${id}/content/thumbnail`,annotation_state:data?.negative_pool_only?'confirmed_empty':'annotated',sample_role:data?.negative_pool_only?'confirmed_negative':undefined,box_count:data?.negative_pool_only?0:1,selectable:true})),page:1,page_size:40,has_next:false,total:ids.length}});
   }
   if(path.endsWith('/transfer-plan'))return route.fulfill({json:{ok:true,preview:{resolved_strategy:'mapped_transfer',requested_strategy:'auto',explanation:'',mapped_class_count:0,new_class_count:1,plan_digest:'vue-fixture-plan',source:{label:'母模型',asset_id:'pt-fixture',nc:2},target:{nc:1},classes:[{target_class_id:0,target_code:'smoke',target_output_name:'smoke',source_class_id:null,source_name:null,status:'newly_initialized',decision:'unmatched'}],source_classes:[{class_id:0,name:'smoke'}]}}});
   if(path==='/api/system/version')return route.fulfill({json:{version:'42.24.592'}});
@@ -1020,12 +1478,17 @@ test('native multi-source freeze combines ordinary and the project public pool c
  await page.getByRole('button',{name:'选择训练素材'}).click();
  let picker=page.locator('.training-materials');
  const sourceSelect=picker.locator('.el-select__wrapper').filter({has:page.getByRole('combobox',{name:'素材来源'})});
+ await picker.getByRole('button',{name:'更多筛选',exact:true}).click();
+ await page.getByRole('textbox',{name:'标签编码'}).fill('smoke');
+ await page.getByRole('button',{name:'应用标签筛选'}).click();
+ await expect.poll(()=>pageBodies.at(-1)?.labels).toEqual(['smoke']);
  await sourceSelect.click();
  await page.getByRole('option',{name:'公共池',exact:true}).click();
  await picker.getByRole('textbox',{name:'图片名称'}).fill('warehouse');
  await picker.getByRole('button',{name:'搜索',exact:true}).click();
  const denseGallery=picker.locator('.training-pool-gallery');
  await expect(denseGallery.locator('article')).toHaveCount(12);
+ expect(pageBodies.at(-1)?.labels).toEqual([]);
  await page.setViewportSize({width:1280,height:720});
  await expect(denseGallery.locator('article').first()).toBeInViewport({ratio:1});
  await expect(denseGallery.getByRole('img',{name:'warehouse-1.jpg'})).toHaveJSProperty('naturalWidth',300);
@@ -1044,12 +1507,29 @@ test('native multi-source freeze combines ordinary and the project public pool c
  await picker.getByRole('button',{name:'清除选择',exact:true}).click();
  await sourceSelect.click();
  await page.getByRole('option',{name:'普通素材',exact:true}).click();
- await picker.getByRole('textbox',{name:'图片名称'}).fill('');
+ await expect.poll(()=>pageBodies.at(-1)?.annotation_state).toBe('annotated');
+ expect(pageBodies.at(-1)?.labels).toEqual(['smoke']);
+ expect(pageBodies.at(-1)?.browse_only).toBe(false);
+ const ordinarySearch=picker.getByRole('textbox',{name:'图片名称'});
+ await ordinarySearch.fill('not applied');
+ await expect(picker.getByRole('button',{name:'冻结全部筛选结果',exact:true})).toBeDisabled();
+ await ordinarySearch.fill('failed read');
+ await picker.getByRole('button',{name:'搜索',exact:true}).click();
+ await expect(picker.getByRole('alert')).toContainText('隔离素材读取失败');
+ await expect(picker.getByRole('button',{name:'选择本页',exact:true})).toBeDisabled();
+ await expect(picker.getByRole('button',{name:'冻结全部筛选结果',exact:true})).toBeDisabled();
+ await ordinarySearch.clear();
+ await picker.getByRole('button',{name:'搜索',exact:true}).click();
  await picker.getByRole('button',{name:'冻结全部筛选结果',exact:true}).click();
  await expect(picker.locator('.frozen-range')).toContainText('已冻结 4 张');
  await sourceSelect.click();
  await page.getByRole('option',{name:'公共池'}).click();
  await expect.poll(()=>pageBodies.at(-1)?.negative_pool_scope).toBe('project');
+ expect(pageBodies.at(-1)?.annotation_state).toBe('');
+ expect(pageBodies.at(-1)?.history_policy).toBe('new_for_algorithm');
+ expect(pageBodies.at(-1)?.browse_only).toBe(false);
+ await expect(picker.getByRole('textbox',{name:'图片名称'})).toHaveValue('warehouse');
+ await picker.getByRole('textbox',{name:'图片名称'}).clear();
  const poolCategory=picker.getByRole('combobox',{name:'负样本分类'});
  await poolCategory.click();
  await poolCategory.fill('背景');
@@ -1063,6 +1543,8 @@ test('native multi-source freeze combines ordinary and the project public pool c
  await picker.getByRole('button',{name:'冻结筛选中的正式负样本',exact:true}).click();
  await expect(picker.locator('.frozen-sources')).toContainText('项目公共负样本池 3 张');
  expect(freezeBodies.at(-1)?.negative_category_ids).toEqual(['c1','c2']);
+ expect(freezeBodies.at(-1)?.annotation_state).toBe('');
+ expect(freezeBodies.at(-1)?.history_policy).toBe('new_for_algorithm');
  await expect(picker.locator('.frozen-sources')).toContainText('合计 7 张');
  await page.setViewportSize({width:1280,height:720});
  await expect(picker.locator('.training-pool-gallery article')).toHaveCount(3);
@@ -1285,6 +1767,480 @@ test('native training: an unreadable base blocks instead of offering a mother mo
  await expect(page.locator('.base-card[aria-label="自动继承训练基座"]')).toHaveCount(0);
  await page.setViewportSize({width:1440,height:900});
  await page.screenshot({path:'../test-results/vue-catalog/training-base-blocked-1440x900.png',animations:'disabled'});
+});
+
+async function installTrainingPickerScopeFixture(page:any,options:any={}){
+ const revision={repository_revision:1,annotation_revision:1,usage_revision:1,negative_pool_revision:1,negative_confirmation_revision:1};
+ const rowsByPage:Record<number,string[]>=options.rowsByPage||{1:['m1','m2','m3','m4']};
+ const allIds=[...new Set(Object.values(rowsByPage).flat())];
+ const total=options.total??allIds.length;
+ const extraRowsByQuery:Record<string,string[]>=options.extraRowsByQuery||{};
+ const state:any={freezeBodies:[],deriveBodies:[],summaryBodies:[],membershipBodies:[],startBodies:[],unionBodies:[],
+  freezeRefs:new Map<string,string>(),deriveRequests:new Map<string,any>(),
+  selectionMembers:new Map<string,string[]>(),failNextFreeze:false,failNextPage:false};
+ await page.route('**/app/**',(route:any)=>{const name=new URL(route.request().url()).pathname.slice(5)||'index.html';return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'})});
+ await page.route('**/api/**',async(route:any)=>{
+  const request=route.request(),path=new URL(request.url()).pathname,data=request.postDataJSON?.();
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'tester'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离项目'}]});
+  if(path.endsWith('/algorithms'))return route.fulfill({json:{ok:true,project_id:'p',items:[{id:'a',name:'选材范围算法',algorithm_type:'yolo_ultralytics',source_type:'local',versions:[]}],total:1,page:1,page_size:20}});
+  if(path.endsWith('/algorithms/a'))return route.fulfill({json:{ok:true,algorithm:{id:'a',name:'选材范围算法',algorithm_type:'yolo_ultralytics',source_type:'local',versions:[]}}});
+  if(path.endsWith('/base-resolution'))return route.fulfill({json:{ok:true,project_id:'p',algorithm_id:'a',latest_version:null,latest_trainable_version:null,effective_base_version:null,blocked_reason:'NO_HISTORY',latest_block_detail:'',unorderable_version_ids:[],version_count:0,creation_base:{allowed:true,version_id:'',code:'',message:'',solution:''}}});
+  if(path.endsWith('/pretrained-bases'))return route.fulfill({json:{ok:true,items:[]}});
+  if(path.endsWith('/benchmark-reuse'))return route.fulfill({json:{available:false,reason:'首次训练无历史基准'}});
+  if(path==='/api/training_options')return route.fulfill({json:{targets:[{id:'cpu',name:'隔离CPU',type:'local',status:'ready',framework:'ultralytics',algorithms:[{key:'yolo_detect',base_model:'yolo11n.pt',default_imgsz:640}],base_models:[{value:'yolo11n.pt',model_status:'FOUND',trainable:true,public_mother_eligible:true,source:'upload'}]}]}});
+  if(path==='/api/v62/training-devices')return route.fulfill({json:{recommended:'auto',options:[{id:'auto',label:'自动',available:true}]}});
+  if(path==='/api/system/recommendation')return route.fulfill({json:{device:'cpu',batch:1,workers:0}});
+  if(path.endsWith('/labels'))return route.fulfill({json:{items:[{code:'smoke'}]}});
+  if(path.endsWith('/zip-fixed-sources'))return route.fulfill({json:{items:[{job_id:'zip-one',image_count:4}],next_offset:null}});
+  if(path.endsWith('/compatibility'))return route.fulfill({json:{compatible:true,issue_count:0,issue_counts:{},material_revision:1,annotation_revision:1}});
+  if(path.endsWith('/revision'))return route.fulfill({json:revision});
+  if(path.endsWith('/negative-pool/categories'))return route.fulfill({json:{items:[]}});
+  if(path.endsWith('/selection-reference')){
+   state.freezeBodies.push(data);
+   if(state.failNextFreeze){state.failNextFreeze=false;return route.fulfill({status:503,json:{detail:'暂时无法冻结'}});}
+   if(!state.freezeRefs.has(data.request_id))state.freezeRefs.set(data.request_id,`frozen-ref-${state.freezeRefs.size+1}`);
+   const ref=state.freezeRefs.get(data.request_id);
+   if(!state.selectionMembers.has(ref))state.selectionMembers.set(ref,[...allIds]);
+   return route.fulfill({json:{selection_ref:ref,count:state.selectionMembers.get(ref).length,role:data.role||'train',history_policy:data.history_policy||'new_for_algorithm'}});
+  }
+  if(path.endsWith('/selection-membership')){
+   state.membershipBodies.push(data);
+   const members=state.selectionMembers.get(data.selection_ref)||[];
+   return route.fulfill({json:{items:(data.image_ids||[]).filter((id:string)=>members.includes(id))}});
+  }
+  if(path.endsWith('/selection-derive')){
+   state.deriveBodies.push(data);
+   if(state.deriveRequests.has(data.request_id))return route.fulfill({json:state.deriveRequests.get(data.request_id)});
+   const parentMembers=state.selectionMembers.get(data.parent_ref)||[...allIds];
+   const excluded=new Set(data.excluded_image_ids||[]);
+   const members=parentMembers.filter((id:string)=>!excluded.has(id));
+   const ref=`child-${data.request_id}`;
+   state.selectionMembers.set(ref,members);
+   const receipt={selection_ref:ref,parent_ref:data.parent_ref,role:data.role||'train',count:members.length};
+   state.deriveRequests.set(data.request_id,receipt);
+   return route.fulfill({json:receipt});
+  }
+  if(path.endsWith('/selection-summary')){
+   state.summaryBodies.push(data);
+   const ref=data.train_selection_ref||data.test_selection_ref;
+   const frozen=Boolean(ref);
+   const count=frozen?(state.selectionMembers.get(ref)?.length??0):(data.image_ids?.length||0);
+   return route.fulfill({json:{...revision,requested_count:count,matched_count:count,eligible_count:count,pending_annotation_count:0,positive_label_codes:['smoke'],label_counts:{smoke:count},selection_reference:frozen,...(frozen?{}:{selection_validation:{...revision,requested_count:count,eligible_count:count,excluded_count:0,unknown_count:0}})}});
+  }
+  if(path.endsWith('/selection-union')){
+   state.unionBodies.push(data);
+   const source=data.source_refs||[];
+   const ids=[...new Set(source.flatMap((row:any)=>row.image_ids||state.selectionMembers.get(row.selection_ref)||[]))];
+   return route.fulfill({json:{selection_ref:`union-${data.request_id}`,count:ids.length,sources:source,requested_count:ids.length,deduplicated_count:0}});
+  }
+  if(path.endsWith('/page')||path.endsWith('/role-page')){
+   if(data?.query&&String(data.query).includes('failed'))return route.fulfill({status:503,json:{detail:'隔离素材读取失败'}});
+   if(state.failNextPage){state.failNextPage=false;return route.fulfill({status:503,json:{detail:'隔离目标页读取失败'}});}
+   const extra=data?.query?extraRowsByQuery[String(data.query)]:undefined;
+   const pageNumber=Number(data?.page)||1;
+   const ids=extra||rowsByPage[pageNumber]||[];
+   const pageTotal=extra?extra.length:total;
+   return route.fulfill({json:{...revision,items:ids.map((id:string)=>({id,filename:id+'.jpg',annotation_state:'annotated',box_count:1,selectable:true})),page:pageNumber,page_size:40,has_next:!extra&&Boolean(rowsByPage[pageNumber+1]),total:pageTotal}});
+  }
+  if(path.endsWith('/transfer-plan'))return route.fulfill({json:{ok:true,preview:{resolved_strategy:'mapped_transfer',requested_strategy:'auto',explanation:'',mapped_class_count:0,new_class_count:1,plan_digest:'vue-fixture-plan',source:{label:'母模型',asset_id:'pt-fixture',nc:2},target:{nc:1},classes:[{target_class_id:0,target_code:'smoke',target_output_name:'smoke',source_class_id:null,source_name:null,status:'newly_initialized',decision:'unmatched'}],source_classes:[{class_id:0,name:'smoke'}]}}});
+  if(path.endsWith('/train/start')){state.startBodies.push(data);return route.fulfill({json:{ok:true,task:{task_id:data.task_id,kind:'TRAINING',status:'QUEUED',project_id:'p'}}});}
+  if(path==='/api/system/version')return route.fulfill({json:{version:'42.24.592'}});
+  throw new Error('Unexpected API '+path);
+ });
+ await page.addInitScript(([key,value]:[string,string])=>{if(!sessionStorage.getItem(key))sessionStorage.setItem(key,value)},[
+  'native-training:'+JSON.stringify([JSON.stringify(['training-v2',JSON.stringify(['','tester']),'p','a','','','','']), '']),
+  JSON.stringify({draft:{algorithmId:'a',materialIds:[],testMaterialIds:[],newLabelCodes:['smoke'],config:{model:'yolo11n.pt'},trainingMode:'full',history_policy:'new_for_algorithm'},train:{ids:[],count:0}}),
+ ]);
+ return state;
+}
+
+test('native training materials: filter edits keep old rows read-only and failed search preserves reviewed cross-page selection',async({page})=>{
+ const state=await installTrainingPickerScopeFixture(page,{rowsByPage:{1:['one'],2:['two']},total:2});
+ await page.goto('/app/#/projects/p/training/create?algorithm=a');
+ await expect(page.getByRole('button',{name:'核验并创建训练',exact:true})).toBeVisible();
+ await page.getByRole('button',{name:/选择训练素材/}).click();
+ const picker=page.locator('.training-materials');
+ await expect(picker.locator('[data-testid="effective-filter-line"]')).toContainText('当前已生效筛选');
+ await expect(picker.locator('[data-testid="effective-filter-line"]')).toContainText('标注状态 已标注');
+ await expect(picker.locator('[data-testid="effective-filter-line"]')).toContainText('训练历史策略 仅本算法未训练素材');
+ const counts=picker.locator('.picker-count-facts');
+ await expect(counts).toContainText('匹配总数 2 张');
+ await expect(counts).toContainText('冻结总数 0 张');
+ await expect(counts).toContainText('排除数 0 张');
+ await expect(counts).toContainText('最终确认数 0 张');
+ await expect(counts).toContainText('多来源去重后 0 张');
+ const countRow=(name:string)=>page.locator('label.el-checkbox').filter({has:page.getByRole('checkbox',{name:`选择 ${name}.jpg`,exact:true})});
+ const first=picker.getByRole('checkbox',{name:'选择 one.jpg',exact:true});
+ await expect(first).toBeEnabled();
+ await countRow('one').click();
+ await picker.getByRole('button',{name:'下一页',exact:true}).click();
+ await expect(picker.getByText('two.jpg',{exact:true})).toBeVisible();
+ await countRow('two').click();
+ await expect(picker.getByRole('button',{name:'查看已选 2',exact:true})).toBeVisible();
+ const search=picker.getByRole('textbox',{name:'图片名称'});
+ await search.fill('not applied');
+ await expect(picker.locator('[data-testid="effective-filter-line"]')).toContainText('编辑中的筛选待应用');
+ await expect(picker.locator('.read-only-rows')).toContainText('仅供只读参考');
+ await expect(picker.getByRole('button',{name:'选择本页',exact:true})).toBeDisabled();
+ await expect(picker.getByRole('button',{name:'冻结全部筛选结果',exact:true})).toBeDisabled();
+ await expect(picker.getByRole('checkbox',{name:'选择 two.jpg',exact:true})).toBeDisabled();
+ await expect(picker.getByRole('button',{name:'查看已选 2',exact:true})).toBeVisible();
+ await search.fill('failed read');
+ await picker.getByRole('button',{name:'搜索',exact:true}).click();
+ await expect(picker.getByRole('alert').first()).toContainText('隔离素材读取失败');
+ await expect(picker.getByText('two.jpg',{exact:true})).toBeVisible();
+ await expect(picker.getByRole('checkbox',{name:'选择 two.jpg',exact:true})).toBeDisabled();
+ await expect(picker.getByRole('button',{name:'选择本页',exact:true})).toBeDisabled();
+ await expect(picker.getByRole('button',{name:'冻结全部筛选结果',exact:true})).toBeDisabled();
+ await expect(picker.getByRole('button',{name:'查看已选 2',exact:true})).toBeVisible();
+ const stale=picker.locator('.stale-selection-confirm');
+ await expect(stale).toContainText('此前跨页逐张已选 2 张');
+ const confirm=picker.getByRole('button',{name:'确认选择',exact:true});
+ await expect(confirm).toBeDisabled();
+ await stale.locator('label.el-checkbox').filter({hasText:'我确认沿用此前已有选择，不依赖当前筛选结果'}).click();
+ await expect(confirm).toBeEnabled();
+ await confirm.click();
+ await expect(picker).toBeHidden();
+ expect(state.summaryBodies.at(-1)?.image_ids).toEqual(['one','two']);
+ await expect(page.getByText(/最终确认 2 张 · 合并后 2 张/)).toBeVisible();
+ await expect(page.getByRole('button',{name:/选择训练素材.*正样本组 2 张/})).toBeVisible();
+ await expect(page.getByRole('complementary',{name:'训练摘要'})).toContainText(/已选训练素材\s*2 张/);
+});
+
+test('native training materials: failed target page keeps last successful page and retries without skipping',async({page})=>{
+ const state=await installTrainingPickerScopeFixture(page,{rowsByPage:{1:['p1'],2:['p2']},total:2});
+ await page.goto('/app/#/projects/p/training/create?algorithm=a');
+ await expect(page.getByRole('button',{name:'核验并创建训练',exact:true})).toBeVisible();
+ await page.getByRole('button',{name:/选择训练素材/}).click();
+ const picker=page.locator('.training-materials');
+ const next=picker.getByRole('button',{name:'下一页',exact:true});
+ await expect(picker.getByText('p1.jpg',{exact:true})).toBeVisible();
+ await expect(picker.locator('.picker-pagination')).toContainText('第 1 页');
+ state.failNextPage=true;
+ await next.click();
+ await expect(picker.getByRole('alert').first()).toContainText('隔离目标页读取失败');
+ await expect(picker.getByText('p1.jpg',{exact:true})).toBeVisible();
+ await expect(picker.locator('.picker-pagination')).toContainText('第 1 页（上次成功页）');
+ await expect(next).toBeEnabled();
+ await expect(picker.getByRole('button',{name:'上一页',exact:true})).toBeDisabled();
+ await next.click();
+ await expect(picker.getByText('p2.jpg',{exact:true})).toBeVisible();
+ await expect(picker.locator('.picker-pagination')).toContainText('第 2 页');
+ await expect(picker.getByRole('alert')).toHaveCount(0);
+ await expect(picker.getByText('p1.jpg',{exact:true})).toHaveCount(0);
+});
+
+test('native training materials: duplicate freeze preserves one excluded member and replacement only swaps after a verified receipt',async({page})=>{
+ const state=await installTrainingPickerScopeFixture(page,{rowsByPage:{1:['m1','m2','m3','m4']},total:4});
+ await page.goto('/app/#/projects/p/training/create?algorithm=a');
+ await expect(page.getByRole('button',{name:'核验并创建训练',exact:true})).toBeVisible();
+ const openTrain=()=>page.getByRole('button',{name:/选择训练素材/}).click();
+ const picker=page.locator('.training-materials');
+ const counts=()=>picker.locator('.picker-count-facts');
+ await openTrain();
+ const freeze=picker.getByRole('button',{name:'冻结全部筛选结果',exact:true});
+ await freeze.click();
+ await expect(picker.locator('.frozen-range')).toContainText('已冻结 4 张');
+ await expect(counts()).toContainText('冻结总数 4 张');
+ await expect(counts()).toContainText('排除数 0 张');
+ await expect(counts()).toContainText('最终确认数 4 张');
+ const firstFreezeId=state.freezeBodies[0].request_id;
+ await picker.getByRole('checkbox',{name:'选择 m2.jpg',exact:true}).press('Space');
+ await expect(picker.locator('.frozen-range')).toContainText('已选 3 张 · 已排除 1 张');
+ await expect(counts()).toContainText('冻结总数 4 张');
+ await expect(counts()).toContainText('排除数 1 张');
+ await expect(counts()).toContainText('最终确认数 3 张');
+ await freeze.click();
+ await expect.poll(()=>state.freezeBodies.length).toBe(2);
+ expect(state.freezeBodies[1].request_id).toBe(firstFreezeId);
+ await expect(picker.locator('.frozen-range')).toContainText('已选 3 张 · 已排除 1 张');
+ await expect(counts()).toContainText('最终确认数 3 张');
+ const confirm=picker.getByRole('button',{name:'确认选择',exact:true});
+ await confirm.click();
+ await expect(picker).toBeHidden();
+ expect(state.deriveBodies).toHaveLength(1);
+ expect(state.deriveBodies[0].excluded_image_ids).toEqual(['m2']);
+ const childRef=state.deriveBodies.length?`child-${state.deriveBodies[0].request_id}`:'';
+ expect(state.summaryBodies.at(-1)?.train_selection_ref).toBe(childRef);
+ expect(state.summaryBodies.at(-1)?.image_ids||[]).toEqual([]);
+ await expect(page.getByText(/最终确认 3 张 · 合并后 3 张/)).toBeVisible();
+ await expect(page.getByRole('button',{name:/选择训练素材.*正样本组 3 张/})).toBeVisible();
+ await expect(page.getByRole('complementary',{name:'训练摘要'})).toContainText(/已选训练素材\s*3 张/);
+
+ // Reopening and repeating the same freeze must keep the exclusion and confirmed receipt.
+ await openTrain();
+ await expect(picker.locator('.frozen-range')).toContainText('已选 3 张 · 已排除 1 张');
+ await freeze.click();
+ await expect.poll(()=>state.freezeBodies.length).toBe(3);
+ expect(state.freezeBodies[2].request_id).toBe(firstFreezeId);
+ await expect(picker.locator('.frozen-range')).toContainText('已选 3 张 · 已排除 1 张');
+ await confirm.click();
+ await expect(picker).toBeHidden();
+ expect(state.deriveBodies).toHaveLength(1);
+ expect(state.summaryBodies.at(-1)?.train_selection_ref).toBe(childRef);
+ await expect(page.getByText(/最终确认 3 张 · 合并后 3 张/)).toBeVisible();
+
+ // A genuinely new filter requires explicit replacement confirmation; failure keeps the old range.
+ const search=picker.getByRole('textbox',{name:'图片名称'});
+ await page.getByRole('button',{name:/选择训练素材/}).click();
+ await expect(picker.locator('.frozen-range')).toContainText('已选 3 张');
+ await search.fill('replacement');
+ await picker.getByRole('button',{name:'搜索',exact:true}).click();
+ await expect(picker.locator('[data-testid="effective-filter-line"]')).toContainText('关键词 replacement');
+ const replacementFreeze=picker.getByRole('button',{name:'冻结全部筛选结果',exact:true});
+ await replacementFreeze.click();
+ const replaceDialog=page.getByRole('dialog',{name:'替换已冻结的选材范围'});
+ await expect(replaceDialog).toContainText('冻结总数 4 张');
+ await expect(replaceDialog).toContainText('排除 1 张');
+ await expect(replaceDialog).toContainText('已确认 3 张');
+ await expect(replaceDialog).toContainText('失败或结果未知时保留原范围');
+ await replaceDialog.getByRole('button',{name:'保留原范围',exact:true}).click();
+ await expect(replaceDialog).toBeHidden();
+ expect(state.freezeBodies).toHaveLength(3);
+ await expect(picker.locator('.frozen-range')).toContainText('已选 3 张 · 已排除 1 张');
+ state.failNextFreeze=true;
+ await replacementFreeze.click();
+ await replaceDialog.getByRole('button',{name:'确认替换并重新冻结',exact:true}).click();
+ await expect(picker.getByRole('alert').first()).toContainText('暂时无法冻结');
+ expect(state.freezeBodies).toHaveLength(4);
+ await expect(picker.locator('.frozen-range')).toContainText('已选 3 张 · 已排除 1 张');
+ await expect(counts()).toContainText('最终确认数 3 张');
+ await replacementFreeze.click();
+ await replaceDialog.getByRole('button',{name:'确认替换并重新冻结',exact:true}).click();
+ await expect(picker.locator('.frozen-range')).toContainText('已冻结 4 张');
+ await expect(counts()).toContainText('排除数 0 张');
+ await expect(counts()).toContainText('最终确认数 4 张');
+ await confirm.click();
+ await expect(picker).toBeHidden();
+ await expect(page.getByText(/最终确认 4 张 · 合并后 4 张/)).toBeVisible();
+ await expect(page.getByRole('button',{name:/选择训练素材.*正样本组 4 张/})).toBeVisible();
+});
+
+test('native training: split percentages survive fixed ZIP and mode round-trips',async({page})=>{
+ const state=await installTrainingPickerScopeFixture(page);
+ await page.setViewportSize({width:1440,height:900});
+ await page.goto('/app/#/projects/p/training/create?algorithm=a');
+ await expect(page.getByRole('button',{name:'核验并创建训练',exact:true})).toBeVisible();
+ const split=()=>page.locator('.el-form-item').filter({hasText:'划分模式'}).locator('.el-select__wrapper');
+ const splitText=()=>page.locator('.el-form-item').filter({hasText:'划分模式'}).locator('.el-select__placeholder');
+ const val=()=>page.locator('.el-form-item').filter({hasText:'Val 比例 %'}).getByRole('spinbutton');
+ const testPercent=()=>page.locator('.el-form-item').filter({hasText:'Test 比例 %'}).getByRole('spinbutton');
+ await expect(splitText()).toHaveText('训练池随机 Test');
+ await expect(val()).toHaveValue('20');
+ await expect(testPercent()).toHaveValue('20');
+ const choose=async(name:string)=>{await split().click();await page.getByRole('option',{name,exact:true}).click()};
+ await choose('按 ZIP 来源固定划分');
+ await expect(val()).toHaveCount(0);
+ await expect(testPercent()).toHaveCount(0);
+ await choose('训练池随机 Test');
+ await expect(val()).toHaveValue('20');
+ await expect(testPercent()).toHaveValue('20');
+ await page.screenshot({path:'../test-results/vue-catalog/training-val-roundtrip-default-1440x900.png',animations:'disabled'});
+ await val().fill('35'); await val().press('Tab');
+ await testPercent().fill('15'); await testPercent().press('Tab');
+ await expect(val()).toHaveValue('35'); await expect(testPercent()).toHaveValue('15');
+ await choose('按 ZIP 来源固定划分');
+ await choose('训练池随机 Test');
+ await expect(val()).toHaveValue('35'); await expect(testPercent()).toHaveValue('15');
+ await choose('独立 Test');
+ await expect(val()).toHaveValue('35');
+ await expect(testPercent()).toHaveCount(0);
+ await choose('按 ZIP 来源固定划分');
+ await expect(splitText()).toHaveText('按 ZIP 来源固定划分');
+ await page.reload();
+ await expect(page.getByRole('button',{name:'核验并创建训练',exact:true})).toBeVisible();
+ await expect(splitText()).toHaveText('按 ZIP 来源固定划分');
+ await expect(val()).toHaveCount(0);
+ await choose('训练池随机 Test');
+ await expect(val()).toHaveValue('35');
+ await expect(testPercent()).toHaveValue('15');
+ await page.screenshot({path:'../test-results/vue-catalog/training-val-roundtrip-explicit-1440x900.png',animations:'disabled'});
+ await page.getByRole('button',{name:/选择训练素材/}).click();
+ const picker=page.locator('.training-materials');
+ await expect(picker).toBeVisible();
+ await picker.getByRole('button',{name:'选择本页',exact:true}).click();
+ await picker.getByRole('button',{name:'确认选择',exact:true}).click();
+ await expect(picker).toBeHidden();
+ const smoke=page.getByRole('checkbox',{name:'smoke',exact:true});
+ const smokeLabel=page.locator('label.el-checkbox').filter({has:smoke});
+ if(!(await smoke.isChecked()))await smokeLabel.click();
+ await expect(smoke).toBeChecked();
+ const background=page.locator('label.el-checkbox').filter({hasText:'允许后台正式资格核验'});
+ if(!(await background.locator('input').isChecked()))await background.click();
+ await expect(background.locator('input')).toBeChecked();
+ await page.getByRole('button',{name:'核验并创建训练',exact:true}).click();
+ const confirmation=page.getByRole('dialog',{name:'确认本次训练',exact:true});
+ await expect(confirmation).toContainText(/Val\s*35%/);
+ await expect(confirmation).toContainText(/Test\s*15%/);
+ await confirmation.getByRole('button',{name:'确认核验并创建',exact:true}).click();
+ await expect.poll(()=>state.startBodies.length).toBe(1);
+ expect(state.startBodies[0]).toMatchObject({split_mode:'random_test_from_training_pool',validation_percent:35,experiment_percent:15});
+});
+
+test('native training materials: picker dialog is viewport-centered with reachable controls and focus return',async({page})=>{
+ const rows=Array.from({length:24},(_,index)=>`m${index+1}`);
+ await installTrainingPickerScopeFixture(page,{rowsByPage:{1:rows},total:rows.length});
+ await page.setViewportSize({width:1366,height:768});
+ await page.goto('/app/#/projects/p/training/create?algorithm=a');
+ await expect(page.getByRole('button',{name:'核验并创建训练',exact:true})).toBeVisible();
+ const trigger=page.getByRole('button',{name:/选择训练素材/});
+ await trigger.click();
+ const dialog=page.getByRole('dialog',{name:'选择训练素材',exact:true});
+ await expect(dialog).toBeVisible();
+ for(const [width,height] of [[1366,768],[1440,900]] as const){
+  await page.setViewportSize({width,height});
+  await expect.poll(async()=>{
+   const box=await dialog.locator('.el-dialog').boundingBox();
+   if(!box)return Number.POSITIVE_INFINITY;
+   return Math.abs(box.y-(height-(box.y+box.height)));
+  }).toBeLessThan(2);
+  await expect(dialog.getByRole('button',{name:'取消',exact:true})).toBeInViewport();
+  await expect(dialog.getByRole('button',{name:'确认选择',exact:true})).toBeInViewport();
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(width+1);
+  await page.screenshot({path:`../test-results/vue-catalog/training-picker-centered-${width}x${height}.png`,animations:'disabled'});
+ }
+ const body=await dialog.locator('.el-dialog__body').evaluate((node:Element)=>{
+  const element=node as HTMLElement;
+  return {overflowY:getComputedStyle(element).overflowY,clientHeight:element.clientHeight,scrollHeight:element.scrollHeight};
+ });
+ expect(body.overflowY).toBe('auto');
+ await page.keyboard.press('Escape');
+ await expect(dialog).toBeHidden();
+ await expect(trigger).toBeFocused();
+});
+
+test('native training: robustness manual picker stays explicit inside the frozen main range',async({page})=>{
+ const rows=Array.from({length:100},(_,index)=>`m${index+1}`);
+ const state=await installTrainingPickerScopeFixture(page,{rowsByPage:{1:rows.slice(0,40),2:rows.slice(40,80),3:rows.slice(80,100)},total:100});
+ await page.setViewportSize({width:1440,height:900});
+ await page.goto('/app/#/projects/p/training/create?algorithm=a');
+ await expect(page.getByRole('button',{name:'核验并创建训练',exact:true})).toBeVisible();
+ await page.getByRole('button',{name:/选择训练素材/}).click();
+ const mainPicker=page.locator('.training-materials');
+ await expect(mainPicker).toBeVisible();
+ await expect(mainPicker.locator('.el-table__row').first()).toBeVisible();
+ await mainPicker.getByRole('button',{name:'冻结全部筛选结果',exact:true}).click();
+ await expect(mainPicker.getByText(/已冻结/).first()).toBeVisible();
+ await mainPicker.getByRole('button',{name:'确认选择',exact:true}).click();
+ await expect(mainPicker).toBeHidden();
+ await expect(page.getByRole('complementary',{name:'训练摘要'})).toContainText(/已选训练素材\s*100 张/);
+ expect(state.unionBodies).toHaveLength(0);
+
+ const robustness=page.locator('details.training-advanced').filter({hasText:'跨设备颜色鲁棒性'});
+ await robustness.locator('summary').click();
+ await robustness.locator('.el-select').first().locator('.el-select__wrapper').click();
+ await page.getByRole('option',{name:'本任务启用',exact:true}).click();
+ await robustness.locator('.el-select').nth(1).locator('.el-select__wrapper').click();
+ await page.getByRole('option',{name:'手动选图',exact:true}).click();
+ const choose=robustness.getByRole('button',{name:'选择训练范围内增强原图',exact:true});
+ await expect(choose).toBeEnabled();
+ await choose.click();
+ const picker=page.locator('.training-materials');
+ await expect(picker).toBeVisible();
+ await expect(picker.getByRole('combobox',{name:'素材来源'})).toHaveCount(0);
+ const pick=async(id:string)=>{
+  await picker.locator('.el-table__row').filter({hasText:`${id}.jpg`}).locator('label.el-checkbox').click();
+ };
+ await expect(picker.locator('.el-table__row').first()).toBeVisible();
+ await pick('m1'); await pick('m2');
+ await expect(picker.locator('.picker-summary')).toContainText('已选 2 张');
+ // Reopen keeps the explicit choices.
+ await picker.getByRole('button',{name:'确认选择',exact:true}).click();
+ await expect(picker).toBeHidden();
+ await expect(robustness).toContainText('已选 2 张');
+ expect(state.unionBodies).toHaveLength(0);
+ await choose.click();
+ await expect(picker).toBeVisible();
+ await expect(picker.getByRole('checkbox',{name:'选择 m1.jpg',exact:true})).toBeChecked();
+ await expect(picker.getByRole('checkbox',{name:'选择 m2.jpg',exact:true})).toBeChecked();
+ // Clearing and confirming submits an explicit empty set, never the main range.
+ await picker.getByRole('button',{name:'清除选择',exact:true}).click();
+ await expect(picker.locator('.picker-summary')).toContainText('已选 0 张');
+ await expect(picker.getByRole('button',{name:'确认选择',exact:true})).toBeEnabled();
+ await picker.getByRole('button',{name:'确认选择',exact:true}).click();
+ await expect(picker).toBeHidden();
+ await expect(robustness).toContainText('已选 0 张');
+ expect(state.startBodies).toHaveLength(0);
+ // A member removed from the frozen main range cannot be confirmed as robustness input.
+ await choose.click();
+ await expect(picker).toBeVisible();
+ await pick('m1'); await pick('m2');
+ const mainRef=[...state.selectionMembers.keys()].at(-1)!;
+ const members=state.selectionMembers.get(mainRef)!;
+ state.selectionMembers.set(mainRef,members.filter((id:string)=>id!=='m2'));
+ await picker.getByRole('button',{name:'确认选择',exact:true}).click();
+ await expect(picker.getByRole('alert').first()).toContainText('增强原图已不在训练选择范围');
+ await expect(picker).toBeVisible();
+ state.selectionMembers.set(mainRef,members);
+ await picker.getByRole('button',{name:'确认选择',exact:true}).click();
+ await expect(picker).toBeHidden();
+ await expect(robustness).toContainText('已选 2 张');
+ expect(state.unionBodies).toHaveLength(0);
+
+ const smoke=page.getByRole('checkbox',{name:'smoke',exact:true});
+ const smokeLabel=page.locator('label.el-checkbox').filter({has:smoke});
+ if(!(await smoke.isChecked()))await smokeLabel.click();
+ const background=page.locator('label.el-checkbox').filter({hasText:'允许后台正式资格核验'});
+ if(!(await background.locator('input').isChecked()))await background.click();
+ await page.getByRole('button',{name:'核验并创建训练',exact:true}).click();
+ const confirmation=page.getByRole('dialog',{name:'确认本次训练',exact:true});
+ await confirmation.getByRole('button',{name:'确认核验并创建',exact:true}).click();
+ await expect.poll(()=>state.startBodies.length).toBe(1);
+ const body=state.startBodies[0];
+ expect(body.train_selection_ref).toBe(mainRef);
+ expect(body.train_image_ids).toEqual([]);
+ expect(body.robustness_policy).toMatchObject({mode:'enabled',
+  selection:{mode:'manual',image_ids:['m1','m2']}});
+});
+
+test('native training: split validation blocks forward navigation and independent Test choice survives mode switch',async({page})=>{
+ const state=await installTrainingPickerScopeFixture(page);
+ await page.goto('/app/#/projects/p/training/create?algorithm=a&dialog=1');
+ const dialog=page.getByRole('dialog',{name:'创建训练任务',exact:true});
+ await expect(dialog.getByRole('button',{name:'1 数据与模型',exact:true})).toBeVisible();
+ await expect(dialog.getByRole('button',{name:'下一步',exact:true})).toBeEnabled();
+ const split=()=>dialog.locator('.el-form-item').filter({hasText:'划分模式'}).locator('.el-select__wrapper');
+ const val=()=>dialog.locator('.el-form-item').filter({hasText:'Val 比例 %'}).getByRole('spinbutton');
+ const testPercent=()=>dialog.locator('.el-form-item').filter({hasText:'Test 比例 %'}).getByRole('spinbutton');
+ await val().fill('80'); await testPercent().fill('30'); await testPercent().press('Tab');
+ await expect(dialog.getByRole('alert').filter({hasText:'Train 比例必须大于 0'}).first()).toBeVisible();
+ const step2=dialog.getByRole('button',{name:'2 训练方案',exact:true});
+ await step2.click();
+ await expect(dialog.getByRole('button',{name:'1 数据与模型',exact:true})).toHaveAttribute('aria-pressed','true');
+ await expect(dialog.getByRole('button',{name:'2 训练方案',exact:true})).toHaveAttribute('aria-pressed','false');
+ await dialog.getByRole('button',{name:'下一步',exact:true}).click();
+ await expect(dialog.getByRole('button',{name:'1 数据与模型',exact:true})).toHaveAttribute('aria-pressed','true');
+ await val().fill('80'); await testPercent().fill('20'); await testPercent().press('Tab');
+ await expect(dialog.getByRole('alert').filter({hasText:'Train 比例必须大于 0'}).first()).toBeVisible();
+ await val().press('Enter');
+ await expect(dialog.getByRole('button',{name:'1 数据与模型',exact:true})).toHaveAttribute('aria-pressed','true');
+ await val().fill('79'); await testPercent().fill('20'); await testPercent().press('Tab');
+ await expect(dialog.getByRole('alert').filter({hasText:'Train 比例必须大于 0'})).toHaveCount(0);
+ await dialog.getByRole('button',{name:'下一步',exact:true}).click();
+ await expect(dialog.getByRole('button',{name:'2 训练方案',exact:true})).toHaveAttribute('aria-pressed','true');
+ await dialog.getByRole('button',{name:'1 数据与模型',exact:true}).click();
+ await expect(dialog.getByRole('region',{name:'模型与训练资源'})).toBeVisible();
+ await split().click();
+ await page.getByRole('option',{name:'独立 Test',exact:true}).click();
+ await expect(val()).toHaveValue('79');
+ await dialog.getByRole('button',{name:/选择独立 Test/}).click();
+ const picker=page.locator('.training-materials');
+ await expect(picker).toBeVisible();
+ await picker.locator('.el-table__row').first().waitFor();
+ await picker.getByRole('button',{name:'选择本页',exact:true}).click();
+ await picker.getByRole('button',{name:'确认选择',exact:true}).click();
+ await expect(picker).toBeHidden();
+ await expect(dialog.getByRole('button',{name:/选择独立 Test · 4 张/})).toBeVisible();
+ await split().click();
+ await page.getByRole('option',{name:'训练池随机 Test',exact:true}).click();
+ await expect(val()).toHaveValue('79');
+ await expect(dialog.getByRole('button',{name:/选择独立 Test/})).toHaveCount(0);
+ await split().click();
+ await page.getByRole('option',{name:'独立 Test',exact:true}).click();
+ await expect(dialog.getByRole('button',{name:/选择独立 Test · 4 张/})).toBeVisible();
+ await expect.poll(()=>state.summaryBodies.filter((row:any)=>row.role==='test').length).toBeGreaterThanOrEqual(2);
+ expect(state.startBodies).toHaveLength(0);
 });
 
 test('native training: external algorithm without versions offers only eligible public and own scoped weights',async({page})=>{

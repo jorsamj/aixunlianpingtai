@@ -4,23 +4,23 @@ from functools import lru_cache
 from pathlib import Path
 
 
-def _onnx_input_shapes(path, *, magicmind):
+def _onnx_input_shapes(path, *, magicmind, expected_shape=None):
     import onnx
 
     model = onnx.load(str(path), load_external_data=False)
     if magicmind:
         from ..cambricon_runtime import validate_onnx_profile
 
-        validate_onnx_profile(model, imported=True)
+        validate_onnx_profile(model, imported=True, input_shape=expected_shape)
     initializers = {value.name for value in model.graph.initializer}
     return tuple(tuple(d.dim_value for d in item.type.tensor_type.shape.dim)
         for item in model.graph.input if item.name not in initializers)
 
 
 @lru_cache(maxsize=64)
-def _conversion_onnx_shape_preview(path, file_signature, magicmind):
+def _conversion_onnx_shape_preview(path, file_signature, magicmind, expected_shape=None):
     # Preview only: admission passes preview=False and always reopens the source.
-    return _onnx_input_shapes(path, magicmind=magicmind)
+    return _onnx_input_shapes(path, magicmind=magicmind, expected_shape=expected_shape)
 
 
 def resolve_source_contract(
@@ -28,16 +28,46 @@ def resolve_source_contract(
     preview=False,
 ):
     from platform_core.compute_platform_catalog import (resolve_conversion_contract,
-        resolve_chip_capability, conversion_templates, conversion_chip_status_label)
+        resolve_chip_capability, conversion_templates, conversion_chip_status_label, local_chip_key)
     vendor_id=str(params.get("local_vendor_id") or "")
     chip_id=str(params.get("local_chip_id") or "")
+    resolution_error=""
     # Existing API clients may use SDK code only, but still require one enabled local identity.
     if not vendor_id and not chip_id:
         template_ids={t["id"] for t in conversion_templates() if t.get("adapter")==target}
         vendors={v["id"] for v in catalog["vendors"] if v.get("enabled",True) and v.get("template_id") in template_ids}
-        candidates=[c for c in catalog["chips"] if c["vendor_id"] in vendors and c.get("enabled",True)
-                    and c["sdk_code"].lower()==str(params.get("chip") or params.get("soc_version") or "").lower()]
-        if len(candidates)==1: vendor_id,chip_id=candidates[0]["vendor_id"],candidates[0]["id"]
+        requested=str(params.get("chip") or params.get("soc_version") or "").lower()
+        if target == "cambricon":
+            from platform_core.cambricon_runtime import ARCH, TARGET_CHIP, normalize_mlu370_chip
+            requested_raw=str(params.get("chip") or params.get("soc_version") or "").strip()
+            requested_family=normalize_mlu370_chip(requested_raw)
+            if requested_family:
+                enabled=[c for c in catalog["chips"] if c.get("vendor_id") in vendors and c.get("enabled",True)]
+                requested_key=local_chip_key(requested_raw)
+                exact=[c for c in enabled
+                       if requested_key in {local_chip_key(c.get("code")), local_chip_key(c.get("sdk_code"))}]
+                def _chip_family(row):
+                    return (normalize_mlu370_chip(row.get("sdk_code") or row.get("code"))
+                            or (TARGET_CHIP if str(row.get("sdk_code") or "").lower() == ARCH else ""))
+                if exact:
+                    candidates=exact
+                else:
+                    candidates=[c for c in enabled if _chip_family(c) == requested_family]
+                if len(candidates)==1:
+                    vendor_id,chip_id=candidates[0]["vendor_id"],candidates[0]["id"]
+                elif len(candidates)>1:
+                    resolution_error=(
+                        "本地 MLU370 芯片候选不唯一，请提供明确的 local_vendor_id 和 local_chip_id"
+                        f"（请求芯片：{requested_raw}）"
+                    )
+        else:
+            candidates=[c for c in catalog["chips"] if c["vendor_id"] in vendors and c.get("enabled",True)
+                        and c["sdk_code"].lower()==requested]
+            if len(candidates)==1: vendor_id,chip_id=candidates[0]["vendor_id"],candidates[0]["id"]
+    if resolution_error:
+        return {"ready":False,"status":"not_convertible","errors":[resolution_error],
+                "params":{},"parameter_sources":{},"vendor_id":"","chip_id":"",
+                "allowed_precisions":[],"chip_options":[]}
     version=source.get("_resolved_version") or {}
     if not version and source.get("algorithm_id") and source.get("version_id"):
         # Legacy in-process callers can supply an unfrozen source projection.
@@ -53,13 +83,26 @@ def resolve_source_contract(
     if path.suffix.lower()==".onnx" and path.is_file():
         try:
             magicmind = target == "cambricon"
+            expected_shape = None
+            if magicmind:
+                def _intent(key):
+                    raw = params.get(key)
+                    return raw if type(raw) is int and raw in (640, 800) else None
+                height = _intent("input_height")
+                width = _intent("input_width")
+                size = _intent("input_size")
+                if height is None and width is None and size is not None:
+                    height = width = size
+                if height is not None and width is not None:
+                    expected_shape = (1, 3, height, width)
             if preview:
                 stat=path.stat()
                 shapes = _conversion_onnx_shape_preview(
-                    str(path.resolve()), (stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_ino), magicmind,
+                    str(path.resolve()), (stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_ino),
+                    magicmind, expected_shape,
                 )
             else:
-                shapes = _onnx_input_shapes(path, magicmind=magicmind)
+                shapes = _onnx_input_shapes(path, magicmind=magicmind, expected_shape=expected_shape)
             onnx_shapes = [list(shape) for shape in shapes]
             if not any(k in params for k in ("input_height","input_width","input_size")) and len(onnx_shapes)==1 and len(onnx_shapes[0])==4:
                 params={**params,"input_height":onnx_shapes[0][2],"input_width":onnx_shapes[0][3]}

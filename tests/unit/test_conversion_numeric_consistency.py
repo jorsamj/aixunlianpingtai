@@ -750,7 +750,8 @@ def _conversion_manifest(*, onnx_path, onnx_sha, source_sha, imgsz=(64, 64)):
     return manifest
 
 
-def _full_numeric_layout(tmp_path, *, directory_name="nv_0123456789abcdef01234567"):
+def _full_numeric_layout(tmp_path, *, directory_name="nv_0123456789abcdef01234567",
+                         source_bytes=b"frozen-pt-bytes", onnx_bytes=b"frozen-onnx-bytes"):
     from pathlib import Path
     from platform_core.conversion import sha256_file
 
@@ -761,8 +762,8 @@ def _full_numeric_layout(tmp_path, *, directory_name="nv_0123456789abcdef0123456
     (job_dir / "artifacts").mkdir(parents=True, exist_ok=True)
     source = job_dir / "source" / "best.pt"
     onnx = job_dir / "artifacts" / "model.onnx"
-    source.write_bytes(b"frozen-pt-bytes")
-    onnx.write_bytes(b"frozen-onnx-bytes")
+    source.write_bytes(source_bytes)
+    onnx.write_bytes(onnx_bytes)
     source_sha, onnx_sha = sha256_file(source), sha256_file(onnx)
     manifest = _conversion_manifest(onnx_path=onnx, onnx_sha=onnx_sha, source_sha=source_sha)
     manifest_path = job_dir / "artifacts" / "manifest.json"
@@ -1072,10 +1073,14 @@ def test_two_concurrent_verifications_of_same_identity_publish_exactly_once(tmp_
 # Eligible requires complete identity + readable immutable evidence + digest
 # match + interpretable verdict; the mutable numeric_status alone is never enough.
 # ---------------------------------------------------------------------------
-def _published_numeric_layout(tmp_path, monkeypatch, *, directory_name="nv_0123456789abcdef01234567"):
+def _published_numeric_layout(tmp_path, monkeypatch, *, directory_name="nv_0123456789abcdef01234567",
+                              source_bytes=b"frozen-pt-bytes", onnx_bytes=b"frozen-onnx-bytes"):
     from platform_core.deployment import numeric_consistency as numeric
 
-    layout = _full_numeric_layout(tmp_path, directory_name=directory_name)
+    layout = _full_numeric_layout(
+        tmp_path, directory_name=directory_name,
+        source_bytes=source_bytes, onnx_bytes=onnx_bytes,
+    )
     _stub_verify(monkeypatch, _stub_numeric_result())
     final = numeric.run_verification_directory(layout["verification"])
     assert final["status_projection"]["status"] == "projected"
@@ -1244,3 +1249,157 @@ def test_two_verifications_of_same_artifact_coexist_and_summary_binds_latest(tmp
     assert older["eligible"] is False
     assert older["code"] == "PROJECTION_BINDING_MISMATCH"
     assert older["evidence_digest_verified"] is True
+
+
+def _preflight_artifact_for(layout, *, metadata=None):
+    job = json.loads(layout["job_path"].read_text(encoding="utf-8"))
+    meta = {
+        "manifest_digest": layout["manifest"]["manifest_digest"],
+        "manifest_integrity_status": "digest_verified",
+        "conversion_identity_verified": True,
+        "runtime_verified": True,
+        "hardware_verified": False,
+        "numeric_status": "consistent",
+        "numeric_validation": job["numeric_validation"],
+    }
+    meta.update(metadata or {})
+    return {
+        "artifact_id": "artifact-a", "project_id": "p1", "algorithm_id": "a1",
+        "version_id": "v1", "conversion_job_id": "conversion-full-1",
+        "target": "onnx", "file_name": layout["onnx"].name,
+        "source_path": str(layout["onnx"]), "sha256": layout["onnx_sha"],
+        "size_bytes": layout["onnx"].stat().st_size, "metadata": meta,
+    }
+
+
+def test_delivery_preflight_binds_expected_identity_and_rejects_cross_evidence(tmp_path, monkeypatch):
+    import shutil
+    from platform_core.model_artifacts import delivery_artifact_quality_preflight
+
+    a = _published_numeric_layout(tmp_path / "a", monkeypatch)
+    b = _published_numeric_layout(
+        tmp_path / "b", monkeypatch, source_bytes=b"b-pt-bytes", onnx_bytes=b"b-onnx-bytes",
+    )
+    artifact_a = _preflight_artifact_for(a)
+    base = delivery_artifact_quality_preflight(a["deploy"], artifact_a)
+    assert base["formal_activation_eligible"] is True
+    assert base["delivery_presentation"] == "FORMAL_ACTIVATION"
+    assert base["hardware_acceptance"] == "NOT_VERIFIED"
+    assert base["present_as_hardware_accepted"] is False
+
+    wrong_version = delivery_artifact_quality_preflight(
+        a["deploy"], {**artifact_a, "version_id": "v2"},
+    )
+    assert wrong_version["formal_activation_eligible"] is False
+    assert wrong_version["attachment_delivery_allowed"] is False
+
+    wrong_manifest = delivery_artifact_quality_preflight(
+        a["deploy"], _preflight_artifact_for(a, metadata={"manifest_digest": "b" * 64}),
+    )
+    assert wrong_manifest["formal_activation_eligible"] is False
+    assert wrong_manifest["attachment_delivery_allowed"] is False
+    assert "MANIFEST_DIGEST_CONFLICT" in wrong_manifest["reasons"]
+
+    missing_evidence = delivery_artifact_quality_preflight(
+        a["deploy"], _preflight_artifact_for(a, metadata={"numeric_validation": {}}),
+    )
+    assert missing_evidence["formal_activation_eligible"] is False
+    assert missing_evidence["attachment_delivery_allowed"] is True
+    assert "NUMERIC_EVIDENCE_MISSING" in missing_evidence["reasons"]
+
+    stale_hardware = delivery_artifact_quality_preflight(
+        a["deploy"], _preflight_artifact_for(a, metadata={"hardware_verified": True}),
+    )
+    assert stale_hardware["hardware_acceptance"] == "NOT_VERIFIED"
+    assert stale_hardware["present_as_hardware_accepted"] is False
+
+    original_bytes = a["onnx"].read_bytes()
+    a["onnx"].write_bytes(b"x" * len(original_bytes))
+    tampered = delivery_artifact_quality_preflight(a["deploy"], artifact_a)
+    assert tampered["model_sha_matches"] is False
+    assert tampered["formal_activation_eligible"] is False
+    assert tampered["attachment_delivery_allowed"] is False
+    assert "MODEL_SHA_MISMATCH" in tampered["reasons"]
+    a["onnx"].write_bytes(original_bytes)
+
+    artifact_b = _preflight_artifact_for(b)
+    assert delivery_artifact_quality_preflight(b["deploy"], artifact_b)["formal_activation_eligible"] is True
+    shutil.rmtree(b["verification"])
+    shutil.copytree(a["verification"], b["verification"])
+    cross = delivery_artifact_quality_preflight(b["deploy"], artifact_b)
+    assert cross["formal_activation_eligible"] is False
+
+
+def test_delivery_preflight_hardware_requires_current_artifact_bound_evidence(tmp_path):
+    import hashlib
+    from platform_core.model_artifacts import delivery_artifact_quality_preflight
+
+    deploy = tmp_path / "deployment"
+    job_id = "job-hardware"
+    job_dir = deploy / "jobs" / job_id
+    artifacts = job_dir / "artifacts"
+    artifacts.mkdir(parents=True)
+    model = artifacts / "model_rk3568.rknn"
+    model.write_bytes(b"rknn-artifact-bytes")
+    digest = hashlib.sha256(model.read_bytes()).hexdigest()
+    verification = {
+        "task_id": "board-task-1", "execution_generation": 1,
+        "verified_at": "2026-12-30T00:00:00+00:00", "node_id": "rk3568-board-1",
+        "chip": "rk3568", "engine": "rknn-lite2", "rknn_lite_version": "2.3.2",
+        "model_sha256": digest, "model_size_bytes": model.stat().st_size,
+        "input": {"file_name": "verify.jpg", "size_bytes": 10, "sha256": "c" * 64},
+        "inference_ms": 5.0, "output_count": 1,
+    }
+    manifest_path = artifacts / "manifest.json"
+    manifest_path.write_text(json.dumps({
+        "job_id": job_id, "target": "rockchip", "hardware_verified": True,
+        "hardware_verification": verification,
+        "outputs": [{"name": model.name, "sha256": digest, "size_bytes": model.stat().st_size}],
+    }), encoding="utf-8")
+    job_path = job_dir / "job.json"
+    job = {
+        "id": job_id, "project_id": "p1", "status": "done", "target": "rockchip",
+        "source_trace": {"algorithm_id": "a1", "version_id": "v1", "sha256": "d" * 64},
+        "params": {"chip": "rk3568", "precision": "fp16"},
+        "manifest_path": str(manifest_path), "manifest_digest": "",
+        "outputs": [{"name": model.name, "path": str(model), "sha256": digest, "size_bytes": model.stat().st_size}],
+        "hardware_verified": True, "hardware_verification": verification,
+    }
+    job_path.write_text(json.dumps(job), encoding="utf-8")
+    artifact = {
+        "artifact_id": "rknn-artifact", "project_id": "p1", "algorithm_id": "a1",
+        "version_id": "v1", "conversion_job_id": job_id, "target": "rockchip",
+        "file_name": model.name, "source_path": str(model), "sha256": digest,
+        "size_bytes": model.stat().st_size, "metadata": {"hardware_verified": False},
+    }
+    verified = delivery_artifact_quality_preflight(deploy, artifact)
+    assert verified["hardware_acceptance"] == "VERIFIED"
+    assert verified["present_as_hardware_accepted"] is True
+    wrong = delivery_artifact_quality_preflight(
+        deploy, {**artifact, "sha256": "0" * 64},
+    )
+    assert wrong["hardware_acceptance"] == "NOT_VERIFIED"
+    assert wrong["present_as_hardware_accepted"] is False
+    original_bytes = model.read_bytes()
+    tampered_bytes = bytes([original_bytes[0] ^ 1]) + original_bytes[1:]
+    assert len(tampered_bytes) == len(original_bytes)
+    model.write_bytes(tampered_bytes)
+    tampered = delivery_artifact_quality_preflight(deploy, artifact)
+    assert tampered["code"] == "MODEL_SHA_MISMATCH"
+    assert tampered["attachment_delivery_allowed"] is False
+    assert tampered["hardware_acceptance"] == "NOT_VERIFIED"
+    assert tampered["present_as_hardware_accepted"] is False
+    model.unlink()
+    missing = delivery_artifact_quality_preflight(deploy, artifact)
+    assert missing["attachment_delivery_allowed"] is False
+    assert missing["hardware_acceptance"] == "NOT_VERIFIED"
+    assert missing["present_as_hardware_accepted"] is False
+    model.write_bytes(original_bytes)
+    restored = delivery_artifact_quality_preflight(deploy, artifact)
+    assert restored["hardware_acceptance"] == "VERIFIED"
+    assert restored["present_as_hardware_accepted"] is True
+    conflict = delivery_artifact_quality_preflight(
+        deploy, {**artifact, "version_id": "v2"},
+    )
+    assert conflict["hardware_acceptance"] == "NOT_VERIFIED"
+    assert conflict["present_as_hardware_accepted"] is False

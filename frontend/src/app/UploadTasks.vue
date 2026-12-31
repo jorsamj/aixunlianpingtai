@@ -18,8 +18,8 @@ interface ZipJob {id:string;file_name?:string;status?:string;stage?:string;messa
   progress?:number|null;zip_display_progress?:number;queue_position?:number|null;
   report?:{imported_images?:number;annotated_images?:number};error?:string;upload_id?:string}
 interface UnifiedRow {key:string;type:'image'|'zip';title:string;status:string;statusLabel:string;
-  transfer:string;stage:string;success:number|null;failed:number|null;detail:string;
-  recoverable:boolean;pendingConfirm:boolean;session?:UploadSessionRecord;job?:ZipJob;requestId?:string}
+  transfer:string;stage:string;success:number|null;failed:number|null;detail:string;error?:string;
+  recoverable:boolean;pendingConfirm:boolean;partial?:boolean;session?:UploadSessionRecord;job?:ZipJob;requestId?:string}
 const route=useRoute(),router=useRouter(),projectId=String(route.params.projectId),workspace=useWorkspace();
 const zipJobs=ref<ZipJob[]>([]),imageSessions=ref<ImageSessionRow[]>([]);
 const busy=ref(false),error=ref(''),loadedAt=ref('');
@@ -46,7 +46,7 @@ const rows=computed<UnifiedRow[]>(()=>{
       status:batch.status,statusLabel:batch.statusLabel,transfer:'本机 request_id 索引',
       stage:`成功 ${batch.uploaded} · 失败 ${batch.failed} · 待确认 ${batch.pending}`,
       success:batch.uploaded,failed:batch.failed,
-      detail:batch.error||`request_id ${batch.session.requestIds[0]||'未提供'}`,
+      detail:`request_id ${batch.session.requestIds[0]||'未提供'}`,error:batch.error,partial:batch.partial,
       recoverable:batch.recoverable,pendingConfirm:batch.pendingConfirm,session:batch.session,
       requestId:batch.session.requestIds[0]});
   }
@@ -68,11 +68,17 @@ const active=computed(()=>rows.value.some(row=>['uploading','paused','merging','
   'UPLOADING','INTERRUPTED','UNKNOWN'].includes(row.status)));
 const imageRows=computed(()=>rows.value.filter(row=>row.type==='image'));
 
-interface ReceiptCacheEntry {row:ImageSessionRow;fetchedAt:number;idsKey:string;complete:boolean}
+interface ReceiptAccumulator {uploadedIds:Set<string>;failed:number;pending:number;checked:number;
+  succeededReceipts:number;failedReceipts:number;unknownReceipts:number;missing:number;errorText:string;batches:Set<string>}
+interface ReceiptCacheEntry {row:ImageSessionRow;fetchedAt:number;idsKey:string;complete:boolean;nextOffset:number;acc:ReceiptAccumulator}
 const receiptCache=new Map<string,ReceiptCacheEntry>();
 const MAX_RECEIPT_REQUESTS=120;
 const ACTIVE_TTL=2500,PARTIAL_TTL=15000,PENDING_TTL=15000,HISTORY_TTL=60000;
 let loading=false,receiptBudget=0;
+function emptyReceiptAccumulator():ReceiptAccumulator{
+  return {uploadedIds:new Set(),failed:0,pending:0,checked:0,succeededReceipts:0,failedReceipts:0,
+    unknownReceipts:0,missing:0,errorText:'',batches:new Set()};
+}
 
 async function fetchReceipts(ids:string[]){
   const receipts:UploadBatchReceipt[]=[];let missing=0,errorText='';
@@ -94,7 +100,27 @@ async function fetchReceipts(ids:string[]){
   return {receipts,missing,errorText};
 }
 
-async function loadImageSession(session:UploadSessionRecord,force=false):Promise<ImageSessionRow>{
+function accumulateReceipts(acc:ReceiptAccumulator,receipts:UploadBatchReceipt[]){
+  for(const receipt of receipts){
+    const status=String(receipt.upload_request_status||'SUCCEEDED').toUpperCase();
+    if(status==='SUCCEEDED'){
+      acc.succeededReceipts+=1;
+      if(receipt.id)acc.batches.add(String(receipt.id));
+      for(const item of receipt.items||[]){
+        const id=String((item as {image?:{id?:string}}).image?.id||item.image_id||'');
+        if(id)acc.uploadedIds.add(id);
+        if(String((item as {decision?:string}).decision||'pending')==='pending')acc.pending+=1;
+      }
+      acc.failed+=(receipt.upload_failed||[]).length;
+    }else if(status==='FAILED'){
+      acc.failedReceipts+=1;
+    }else{
+      acc.unknownReceipts+=1;
+    }
+  }
+}
+
+async function loadImageSession(session:UploadSessionRecord,force=false,limit=MAX_RECEIPT_REQUESTS):Promise<{row:ImageSessionRow;used:number}>{
   const cacheKey=session.requestIds[0]||session.createdAt;
   const idsKey=session.requestIds.join('|');
   const cached=receiptCache.get(cacheKey);
@@ -102,37 +128,48 @@ async function loadImageSession(session:UploadSessionRecord,force=false):Promise
   const ttl=!cached?.complete?PARTIAL_TTL
     :session.pendingDecision>0?PENDING_TTL
       :isUploadSessionUnresolved(session)?ACTIVE_TTL:HISTORY_TTL;
-  if(!force&&cached?.idsKey===idsKey&&age<ttl)return cached.row;
-  const ids=session.requestIds.slice(0,100);
-  const allowed=ids.slice(0,Math.max(0,receiptBudget));
-  if(!allowed.length&&cached?.idsKey===idsKey)return cached.row;
-  receiptBudget-=allowed.length;
-  const fetched=await fetchReceipts(allowed);
-  const complete=allowed.length===session.requestIds.length&&fetched.missing===0
-    &&!fetched.errorText;
-  const anyFailed=fetched.receipts.some(row=>String(row.upload_request_status||'').toUpperCase()==='FAILED');
-  const uploaded=fetched.receipts.reduce((sum,row)=>sum+(row.items||[]).length,0);
-  const failed=fetched.receipts.reduce((sum,row)=>sum+(row.upload_failed||[]).length,0);
-  const pending=fetched.receipts.reduce((sum,row)=>sum+(row.items||[]).filter(item=>
-    String((item as {decision?:string}).decision||'pending')==='pending').length,0);
-  const allSucceeded=complete&&fetched.receipts.length===session.requestIds.length
-    &&fetched.receipts.every(row=>String(row.upload_request_status||'SUCCEEDED').toUpperCase()==='SUCCEEDED');
-  const partial=!complete;
-  const status=allSucceeded?'SUCCEEDED':anyFailed&&complete?'FAILED':'UNKNOWN';
-  const row:ImageSessionRow={key:cacheKey,session,status,
-    statusLabel:status==='SUCCEEDED'?'服务器已入库':status==='FAILED'?'失败':'待核验',
-    uploaded,failed,pending,partial,
-    error:fetched.errorText||(partial&&allowed.length===0?'本轮回执读取预算已用完，尚未核验':'')
-      ||(session.requestIds.length>100?'该会话超过 100 个分片，仅核验前 100 个回执':''),
-    recoverable:status!=='SUCCEEDED'||partial,pendingConfirm:pending>0};
-  if(complete)receiptCache.set(cacheKey,{row,fetchedAt:Date.now(),idsKey,complete:true});
-  else receiptCache.set(cacheKey,{row,fetchedAt:Date.now(),idsKey,complete:false});
-  if(complete&&session.requestIds[0]&&(session.pendingDecision!==pending
-      ||session.confirmationState!==(pending?'PENDING':'DONE'))){
-    await updateUploadIndex({actorKey:actorKey.value,projectId,id:session.requestIds[0],
-      patch:{pendingDecision:pending,confirmationState:pending?'PENDING':'DONE'}});
+  if(!force&&cached?.idsKey===idsKey&&age<ttl)return {row:cached.row,used:0};
+  const totalIds=session.requestIds.length;
+  const continuing=Boolean(cached&&cached.idsKey===idsKey&&!cached.complete&&cached.nextOffset>0);
+  const acc=continuing?cached!.acc:emptyReceiptAccumulator();
+  const start=continuing?cached!.nextOffset:0;
+  const take=Math.max(0,Math.min(limit,receiptBudget,Math.max(0,totalIds-start)));
+  if(!take){
+    if(cached?.idsKey===idsKey)return {row:cached.row,used:0};
+    return {row:imageRowFromAccumulator(session,cacheKey,acc,totalIds,false,'本轮回执读取预算已用完，尚未核验'),used:0};
   }
-  return row;
+  const windowIds=session.requestIds.slice(start,start+take);
+  const fetched=await fetchReceipts(windowIds);
+  accumulateReceipts(acc,fetched.receipts);
+  acc.checked+=windowIds.length;
+  acc.missing+=fetched.missing;
+  if(fetched.errorText)acc.errorText=fetched.errorText;
+  const next=start+take;
+  const complete=next>=totalIds&&acc.missing===0&&!acc.errorText
+    &&acc.checked===totalIds&&acc.succeededReceipts+acc.failedReceipts+acc.unknownReceipts===totalIds;
+  const nextOffset=complete?0:next>=totalIds?0:next;
+  const partialMessage=!complete
+    ?(acc.errorText?acc.errorText
+      :`${totalIds>100?'该会话超过 100 个分片，不会一次读完；':''}已核验 ${acc.checked}/${totalIds} 个回执；未核验部分保持待确认，刷新继续后续批次。`)
+    :'';
+  const row=imageRowFromAccumulator(session,cacheKey,acc,totalIds,complete,partialMessage);
+  receiptCache.set(cacheKey,{row,fetchedAt:Date.now(),idsKey,complete,nextOffset,acc});
+  if(complete&&session.requestIds[0]&&(session.pendingDecision!==acc.pending
+      ||session.confirmationState!==(acc.pending?'PENDING':'DONE'))){
+    await updateUploadIndex({actorKey:actorKey.value,projectId,id:session.requestIds[0],
+      patch:{pendingDecision:acc.pending,confirmationState:acc.pending?'PENDING':'DONE'}});
+  }
+  return {row,used:take};
+}
+
+function imageRowFromAccumulator(session:UploadSessionRecord,key:string,acc:ReceiptAccumulator,totalIds:number,complete:boolean,error:string):ImageSessionRow{
+  const total=Math.max(totalIds,session.requestIds.length);
+  const allSucceeded=complete&&acc.succeededReceipts===total&&acc.failedReceipts===0;
+  const status=allSucceeded?'SUCCEEDED':complete&&acc.failedReceipts>0?'FAILED':'UNKNOWN';
+  return {key,session,status,
+    statusLabel:status==='SUCCEEDED'?'服务器已入库':status==='FAILED'?'失败':'待核验',
+    uploaded:acc.uploadedIds.size,failed:acc.failed,pending:acc.pending,partial:!complete,error,
+    recoverable:status!=='SUCCEEDED'||!complete,pendingConfirm:acc.pending>0};
 }
 
 async function load(force=false){
@@ -144,7 +181,13 @@ async function load(force=false){
         -Number(isUploadSessionUnresolved(left))
         ||Number(right.pendingDecision>0)-Number(left.pendingDecision>0));
     const loaded:ImageSessionRow[]=[];
-    for(const session of sessions)loaded.push(await loadImageSession(session,force));
+    for(let index=0;index<sessions.length;index++){
+      const remainingAfter=sessions.length-index-1;
+      const share=Math.max(1,receiptBudget-remainingAfter);
+      const result=await loadImageSession(sessions[index],force,share);
+      receiptBudget=Math.max(0,receiptBudget-result.used);
+      loaded.push(result.row);
+    }
     // Pending/recovery rows stay visible before historical successes when the
     // bounded local index reaches its limit.
     loaded.sort((left,right)=>{
@@ -185,18 +228,24 @@ async function continueSession(row:ImageSessionRow){
 async function viewImages(row:ImageSessionRow){
   const actor=workspace.actorKey;
   const ids:string[]=[];
-  for(const requestId of row.session.requestIds.slice(0,100)){
+  const unreadable:string[]=[];
+  for(const requestId of row.session.requestIds){
+    if(!alive())return;
     try{
       const receipt=await getUploadBatchReceipt(projectId,requestId,controller.signal);
       for(const item of receipt.items||[]){
         const id=String(item.image?.id||item.image_id||'');
         if(id)ids.push(id);
       }
-    }catch{/* the row already shows unreadable receipts */}
+    }catch{unreadable.push(requestId);}
   }
   if(!ids.length){error.value='服务器回执没有可定位的已入库素材。';return}
+  if(unreadable.length){
+    error.value=`仍有 ${unreadable.length} 个上传请求回执未读取，未切换素材库；请刷新后重试。`;
+    return;
+  }
   try{
-    const selected=[...new Set(ids)].slice(0,200);
+    const selected=[...new Set(ids)];
     const revision=await confirmMaterialSelection(projectId,selected,controller.signal);
     if(!alive()||workspace.actorKey!==actor)return;
     saveMaterialSelection(actor,projectId,selected,revision);
@@ -214,7 +263,7 @@ onBeforeUnmount(()=>{controller.abort();if(timer!==undefined)window.clearInterva
 <template><section class="upload-tasks"><header class="tasks-head"><div><p>查看图片上传回执、待确认素材和 ZIP 导入任务。</p></div><div class="head-actions"><el-button type="primary" @click="openNativeUpload">上传图片</el-button><el-button @click="openNativeZip">ZIP 数据集导入</el-button><el-button :loading="busy" @click="refresh">刷新</el-button></div></header>
  <el-alert v-if="error" :title="error" type="error" :closable="false"/>
  <el-alert v-if="!rows.length&&!busy" title="当前账号与项目没有可核验的上传批次；不会扫描其他账号或其他浏览器的本地记录。" type="info" :closable="false"/>
- <section class="task-section"><header><div><h3>图片上传回执</h3><p>显示当前账号在本机发起的批次，以服务器回执确认入库。</p></div><small v-if="loadedAt">更新于 {{ loadedAt }}</small></header><el-table :data="imageRows" row-key="key" empty-text="本机没有可核验的图片上传批次"><el-table-column label="批次" min-width="220"><template #default="{row}"><b>{{ row.title }}</b><small>{{ row.requestId }}</small><small v-if="row.partial">请求较多，仅核验前 100 个分片回执；未核验部分保持待确认。</small></template></el-table-column><el-table-column label="状态" min-width="150"><template #default="{row}"><el-tag type="info">{{ row.statusLabel }}</el-tag><small v-if="row.pendingConfirm">待人工确认</small><small v-if="row.recoverable">待核验</small><small>{{ row.transfer }}</small></template></el-table-column><el-table-column label="服务端回执" min-width="220"><template #default="{row}">{{ row.stage }}<small>{{ row.detail }}</small></template></el-table-column><el-table-column label="操作" min-width="210"><template #default="{row}"><div class="row-actions"><el-button v-if="row.recoverable" link type="primary" @click="continueSession(row)">核验 / 继续处理</el-button><el-button v-if="row.pendingConfirm" link type="primary" @click="continueSession(row)">继续上传确认</el-button><el-button v-if="row.uploaded" link @click="viewImages(row)">查看已入库素材</el-button></div></template></el-table-column></el-table></section>
+ <section class="task-section"><header><div><h3>图片上传回执</h3><p>显示当前账号在本机发起的批次，以服务器回执确认入库。</p></div><small v-if="loadedAt">更新于 {{ loadedAt }}</small></header><el-table :data="imageRows" row-key="key" empty-text="本机没有可核验的图片上传批次"><el-table-column label="批次" min-width="220"><template #default="{row}"><b>{{ row.title }}</b><small>{{ row.requestId }}</small><small v-if="row.partial">{{ row.error || '回执尚未全部核验，未核验部分保持待确认。' }}</small></template></el-table-column><el-table-column label="状态" min-width="150"><template #default="{row}"><el-tag type="info">{{ row.statusLabel }}</el-tag><small v-if="row.pendingConfirm">待人工确认</small><small v-if="row.recoverable">待核验</small><small>{{ row.transfer }}</small></template></el-table-column><el-table-column label="服务端回执" min-width="220"><template #default="{row}">{{ row.stage }}<small>{{ row.detail }}</small></template></el-table-column><el-table-column label="操作" min-width="210"><template #default="{row}"><div class="row-actions"><el-button v-if="row.recoverable" link type="primary" @click="continueSession(row)">核验 / 继续处理</el-button><el-button v-if="row.pendingConfirm" link type="primary" @click="continueSession(row)">继续上传确认</el-button><el-button v-if="row.uploaded" link @click="viewImages(row)">查看已入库素材</el-button></div></template></el-table-column></el-table></section>
  <section class="task-section"><header><div><h3>ZIP 导入任务</h3><p>后台处理中可以离开页面；入库结果以任务状态为准。</p></div><small>最多展示最近 50 条</small></header><el-table :data="zipJobs" row-key="id" empty-text="当前项目没有 ZIP 导入任务"><el-table-column label="文件 / 任务" min-width="220"><template #default="{row}"><b>{{ row.file_name||'ZIP 数据集导入' }}</b><small>import_job_id {{ row.id }}</small><small v-if="row.upload_id&&row.upload_id!==row.id">upload_id {{ row.upload_id }}</small></template></el-table-column><el-table-column label="传输 / 阶段" min-width="220"><template #default="{row}"><el-tag type="info">{{ ZIP_STATUS[String(row.status||'').toLowerCase()]||row.status||'未提供' }}</el-tag><small v-if="row.pendingConfirm">待人工确认</small><small v-if="row.recoverable">可重新核验</small><el-progress :percentage="zipProgress(row)" :stroke-width="8"/><small>{{ row.stage||row.message||'阶段未提供' }}</small><small v-if="row.queue_position">队列第 {{ row.queue_position }} 位</small></template></el-table-column><el-table-column label="入库结果" min-width="150"><template #default="{row}"><span v-if="row.status==='done'">已入库 {{ row.report?.imported_images??0 }} 张</span><span v-else-if="row.status==='failed'">{{ row.error||'失败' }}</span><span v-else>未到正式终态</span></template></el-table-column><el-table-column label="操作" min-width="230"><template #default="{row}"><el-button link type="primary" @click="openJob(row)">查看 / 标签确认</el-button><el-button v-if="row.status==='done'" link @click="viewMaterials(row)">查看入库素材</el-button></template></el-table-column></el-table></section>
  <p class="footnote">图片上传：按原 request_id 查询，不自动重复提交。ZIP：关闭视图不会取消后台任务，取消必须从任务操作明确发起。</p>
 </section></template>

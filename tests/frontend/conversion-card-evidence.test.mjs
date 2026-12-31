@@ -215,32 +215,54 @@ test('legacy read environment action is read-only, keeps partial results and res
  assert.equal(ctx._conversionDiscoveryVersionsProject,'q');
 });
 
-test('legacy Agent discovery draft adds candidate header only to POST and clears it only after success',async()=>{
- const start=source.indexOf('  window.saveDeployResource=async id=>{');
+test('legacy discovery drafts keep their candidate binding until save succeeds',async()=>{
+ const start=source.indexOf('  let discoveryResourceDraft=null;');
  const end=source.indexOf('\n  window.deleteDeployResource=',start);
  assert.ok(start>0&&end>start);
- let request=null,closed=false,refreshed=0,rendered=0;
+ let project='p',request=null,closed=false,refreshed=0,rendered=0;
+ const messages=[];
  const values={drMode:'agent',drKind:'rockchip',drName:'节点甲 的转换资源',drRemark:'草稿保存'};
- const ctx={window:null,document:{getElementById:id=>({value:values[id]??''})},
-  api:async(url,options)=>{request={url,options};return {ok:true}},toast:()=>{},closeModal:()=>{closed=true},
+ const resource={id:'existing-rk',kind:'rockchip',mode:'agent',config_revision:'rev-1'};
+ const agent={candidate_id:'ce_agent',kind:'rockchip',mode:'agent',state:'available',selectable:true,display_name:'节点甲'};
+ const recovered={...agent,candidate_id:'ce_indexed',resource_id:resource.id};
+ const ctx={window:null,pid:()=>project,esc:String,modal:()=>{closed=false},state:{deployResources:[resource]},
+  document:{getElementById:id=>({value:values[id]??''})},
+  api:async(url,options)=>{request={url,options};return {ok:true}},toast:message=>messages.push(message),closeModal:()=>{closed=true},
   refreshDeployResourcesV39:async()=>{refreshed++},renderDeployResources:()=>{rendered++}};
  ctx.window=ctx;vm.runInNewContext(source.slice(start,end),ctx);
- ctx._deployDiscoveryDraftCandidate='ce_agent';
+ ctx.toggleDeployResourceFields=()=>{};
+ ctx._conversionDiscoveryLastResult={project_id:project,items:[agent]};
+ ctx._conversionDiscoveryRecovered=[recovered];
+ ctx.openDiscoveryAgentResourceDraft(0);
  await ctx.saveDeployResource('');
  assert.equal(request.url,'/api/v39/deploy/resources');assert.equal(request.options.method,'POST');
  assert.equal(request.options.headers['X-Conversion-Discovery-Candidate'],'ce_agent');
  assert.equal(request.options.body,'{"name":"节点甲 的转换资源","kind":"rockchip","mode":"agent","remark":"草稿保存"}');
- assert.equal(ctx._deployDiscoveryDraftCandidate,'');assert.equal(closed,true);
+ assert.equal(closed,true);
+ ctx.editDeployResource('existing-rk');
  await ctx.saveDeployResource('existing-rk');
  assert.equal(request.url,'/api/v39/deploy/resources/existing-rk');assert.equal(request.options.method,'PUT');
  assert.equal(Object.hasOwn(request.options.headers,'X-Conversion-Discovery-Candidate'),false);
- ctx._deployDiscoveryEdit={candidateId:'ce_indexed',revision:'rev-1'};
+ ctx.editDeployResource('existing-rk','ce_indexed');
+ const acceptedApi=ctx.api;
+ ctx.api=async()=>{throw new Error('隔离保存409')};
+ await ctx.saveDeployResource('existing-rk');
+ assert.equal(closed,false);assert.equal(messages.at(-1),'隔离保存409');
+ ctx.api=acceptedApi;
  await ctx.saveDeployResource('existing-rk');
  assert.equal(request.options.headers['X-Conversion-Discovery-Candidate'],'ce_indexed');
  assert.equal(request.options.headers['If-Match'],'rev-1');
- assert.equal(ctx._deployDiscoveryEdit,null);
- ctx._deployDiscoveryDraftCandidate='ce_agent';
- ctx.api=async()=>{throw new Error('隔离保存409')};await ctx.saveDeployResource('');
- assert.equal(ctx._deployDiscoveryDraftCandidate,'ce_agent');
+ assert.equal(closed,true);
+ ctx.editDeployResource('existing-rk','ce_indexed');
+ recovered.expires_at='2000-01-01T00:00:00Z';request=null;
+ await ctx.saveDeployResource('existing-rk');
+ assert.equal(request,null);assert.equal(closed,false);assert.match(messages.at(-1),/候选证据已过期/);
+ ctx.closeModal();
+ ctx.editDeployResource('existing-rk','ce_indexed');
+ assert.equal(closed,true);
+ ctx.openDiscoveryAgentResourceDraft(0);
+ project='q';
+ await ctx.saveDeployResource('');
+ assert.equal(request,null);assert.equal(closed,false);assert.match(messages.at(-1),/请重新读取环境信息/);
  assert.equal(refreshed,3);assert.equal(rendered,3);
 });

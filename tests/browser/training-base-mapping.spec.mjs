@@ -99,6 +99,10 @@ async function openTraining(page, algorithmName) {
     .getByRole('button', {name: '训练', exact: true}).click();
   const dialog = page.getByRole('dialog', {name: '创建训练任务', exact: true});
   await expect(dialog).toBeVisible({timeout: 10_000});
+  // The first paint can precede the async resource and base-model hydration.
+  await expect(dialog.locator('#tr429MotherModel')).toBeEnabled();
+  await expect.poll(() => page.evaluate(() => window.TrainingDraftRuntime.current()?.config?.model || ''))
+    .toMatch(/\.pt$/);
   await returnToTrainingConfiguration(page);
   return dialog;
 }

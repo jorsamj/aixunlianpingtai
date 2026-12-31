@@ -109,6 +109,10 @@ export interface DeployResource {
   detection?: DeployResourceDetection | null;
   message?: string;
   solution?: string;
+  error_code?: string;
+  cambricon_probe?: Record<string, unknown>;
+  execution_identity?: Record<string, unknown>;
+  compatibility_matrix?: {schema?: string; items?: Array<Record<string, unknown>>};
   version?: string;
   builtin?: boolean;
   base_url?: string;
@@ -197,6 +201,178 @@ export interface ConversionJobRequest {
   calibration_split?: string;
   calibration_count?: number;
   request_id?: string;
+  sophon_quality_confirmation?: Record<string, unknown>;
+}
+
+export interface SophonRiskContinuation {
+  schema?: string;
+  job_id?: string;
+  attempt?: number;
+  algorithm_id?: string;
+  version_id?: string;
+  chip?: string;
+  precision?: string;
+  sdk_version?: string;
+  available?: boolean;
+  status?: string;
+  reasons?: string[];
+  risk?: {
+    compiler_output_mapping?: string;
+    tpu_ir_mapping?: string;
+    candidate_names?: string[];
+    not_executed?: Array<{stage?: string; check?: string; reason?: string}>;
+    differences?: SophonNumericDifference[];
+    unfinished_verifications?: string[];
+  };
+  artifact?: {name?: string; sha256?: string; size_bytes?: number} | null;
+  labels?: string[];
+  confirmation?: {confirmation_id?: string; confirmed_by?: string; confirmed_at?: string} | null;
+  archive?: {status?: string; manifest_name?: string; error?: string; manifest?: Record<string, unknown>};
+  registration?: {
+    status?: string; artifact_id?: string; download_url?: string; error?: string;
+    artifact?: {artifact_id?: string; file_name?: string; sha256?: string; size_bytes?: number; target?: string; chip_code?: string; storage_status?: string};
+  };
+  download?: {status?: string; url?: string};
+  send?: {
+    status?: string; target?: string; external_weight_id?: string;
+    external_algo_version_id?: string; error_code?: string; error?: string;
+  };
+}
+
+export interface SophonQualityContinuation {
+  schema?: string;
+  available?: boolean;
+  action?: string;
+  original_job_id?: string;
+  decision_id?: string;
+  decision_status?: string | null;
+  existing_job_id?: string | null;
+  reason_code?: string;
+  reason?: string;
+  solution?: string;
+  scope?: string;
+  risk_notice?: string;
+  hardware_verified?: boolean;
+  formal_activation_eligible?: boolean;
+  exception?: {
+    schema?: string;
+    category?: string;
+    stage?: string;
+    sample_id?: string;
+    output_name?: string;
+    metric?: string;
+    details?: Record<string, unknown>;
+    failed_tensor?: string;
+    official_transform_status?: string;
+    official_tolerance?: string;
+    sdk_version?: string;
+    original_error_code?: string;
+    original_message?: string;
+    failure_digest?: string;
+    preserved_failure?: boolean;
+    hardware_verified?: boolean;
+    formal_activation_eligible?: boolean;
+    identity?: Record<string, unknown>;
+  };
+  checkpoint?: {
+    kind?: string;
+    sha256?: string;
+    size_bytes?: number;
+    attempt?: number;
+    identity_sha256?: string;
+    onnx?: string | null;
+  };
+}
+
+export interface SophonNumericDifference {
+  schema?: string;
+  category?: string;
+  status?: string;
+  metric?: string;
+  message?: string;
+  stage?: string;
+  sample_id?: string;
+  output_name?: string;
+  verification?: string;
+  actual?: number | null;
+  reference_threshold?: number | null;
+  details?: Record<string, unknown>;
+  checks?: Record<string, string>;
+  input?: { name?: string; sha256?: string; size_bytes?: number } | null;
+  output?: { name?: string; sha256?: string; size_bytes?: number } | null;
+}
+
+export interface SophonNumericQualityWarning {
+  schema?: string;
+  status?: string;
+  summary?: string;
+  conversion_continues?: boolean;
+  numeric_verification?: string;
+  hardware_verified?: boolean;
+  formal_activation_eligible?: boolean;
+  official?: {
+    transform_status?: string;
+    exit_code?: number | null;
+    tolerance?: string;
+    failed_tensors?: string[];
+    original_compared?: number | null;
+  };
+  sdk_version?: string;
+  attempt?: number;
+  source_identity?: Record<string, unknown>;
+  checkpoint_identity_sha256?: string;
+  contract_sha256?: string;
+  differences?: SophonNumericDifference[];
+  unexecuted_checks?: string[];
+  unfinished_verifications?: string[];
+  samples?: { id?: string; status?: string; checks?: Record<string, string> }[];
+}
+
+export interface SophonCandidateProjection {
+  schema?: string;
+  status?: string;
+  terminal_status?: string;
+  compiler_status?: string;
+  artifact_integrity?: string;
+  structure_status?: string;
+  numeric_status?: string;
+  hardware_status?: string;
+  compiler_numeric_status?: string;
+  official_transform_status?: string;
+  chip?: string;
+  precision?: string;
+  attempt?: number;
+  source_identity?: Record<string, unknown>;
+  checkpoint_identity_sha256?: string;
+  artifact?: { name?: string; sha256?: string; size_bytes?: number };
+  onnx?: { name?: string; sha256?: string; size_bytes?: number };
+  inspection?: string;
+  quality_warning?: SophonNumericQualityWarning;
+  formal_activation_eligible?: boolean;
+  hardware_verified?: boolean;
+  unfinished_verifications?: string[];
+}
+
+export interface SophonQualityContinuationJobRef {
+  decision_id?: string;
+  action?: string;
+  original_job_id?: string;
+  original_attempt?: number;
+  failure_digest?: string;
+  checkpoint_sha256?: string;
+  checkpoint_identity_sha256?: string;
+  original_failure_preserved?: boolean;
+}
+
+export interface SophonQualityContinuationIntent {
+  requestId: string;
+  originalJobId: string;
+  attempt: number;
+  failureDigest: string;
+  checkpointSha256: string;
+  decisionId: string;
+  sourceId: string;
+  resourceId: string;
 }
 
 export type SophonRecoveryMode = 'onnx' | 'bmodel' | 'diagnostic';
@@ -335,6 +511,12 @@ export interface ConversionJobDetail {
   requested_params?: Record<string, unknown>;
   sophon_resume?: Array<'onnx' | 'bmodel'>;
   sophon_diagnostic_available?: boolean;
+  sophon_quality_continuation?: SophonQualityContinuation;
+  sophon_risk_continuation?: SophonRiskContinuation;
+  sophon_quality_warning?: SophonNumericQualityWarning;
+  numeric_quality_warning?: SophonNumericQualityWarning;
+  sophon_candidate?: SophonCandidateProjection;
+  quality_continuation?: SophonQualityContinuationJobRef;
   source_trace?: Record<string, unknown>;
   source_meta?: Record<string, unknown>;
   outputs?: ConversionJobOutput[];

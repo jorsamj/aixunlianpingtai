@@ -319,7 +319,8 @@ def test_remote_live_metadata_requires_exact_200_and_disables_redirects(monkeypa
         def content(self):raise AssertionError('302 body must not be read')
         def iter_content(self,chunk_size):raise AssertionError('302 body must not be streamed')
         def close(self):self.closed=True
-    def fake_get(url,**kwargs):calls.append((url,kwargs));return Response()
+    response = Response()
+    def fake_get(url,**kwargs):calls.append((url,kwargs));return response
     monkeypatch.setattr(api.requests,'get',fake_get)
     monkeypatch.setattr(api,'_v35_secret_store',lambda:type('Store',(),{'get':lambda self,ref:'fixture-secret'})())
     with pytest.raises(ValueError,match='HTTP 302'):
@@ -329,6 +330,7 @@ def test_remote_live_metadata_requires_exact_200_and_disables_redirects(monkeypa
     assert calls[0][1]['allow_redirects'] is False and calls[0][1]['timeout']==(3,8)
     assert calls[0][1]['stream'] is True
     assert calls[0][1]['headers']['X-API-Key']=='fixture-secret'
+    assert response.closed is True
 
 
 def test_v66_live_remote_route_wires_provider_and_default_issues_no_network_request(client,monkeypatch,tmp_path):
@@ -374,9 +376,11 @@ def test_remote_live_metadata_rejects_oversized_body_and_wrong_server_identity(m
             for start in range(0,len(self.body),chunk_size):yield self.body[start:start+chunk_size]
         def close(self):self.closed=True
     row={'base_url':'http://isolated.invalid','secret_ref':'xjalgo:deploy-resource:live'}
-    monkeypatch.setattr(api.requests,'get',lambda url,**kwargs:Response(b'x'*65537,{'ok':True,'read_only':True,'server':'mc-deploy-server'}))
+    oversized = Response(b'x'*65537,{'ok':True,'read_only':True,'server':'mc-deploy-server'})
+    monkeypatch.setattr(api.requests,'get',lambda url,**kwargs:oversized)
     with pytest.raises(ValueError,match='过大'):
         api._read_only_remote_conversion_metadata(row)
+    assert oversized.closed is True
     monkeypatch.setattr(api.requests,'get',lambda url,**kwargs:Response(b'{}',{'ok':True,'read_only':True,'server':'not-the-approved-server'}))
     with pytest.raises(ValueError,match='身份或格式无效'):
         api._read_only_remote_conversion_metadata(row)

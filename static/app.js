@@ -71,6 +71,42 @@ function settlePlainUploadResponse411(ticket,status,responseText){
   }catch(_){}
 }
 const esc=s=>String(s??'').replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+function sophonRiskStatus428(job){
+  const risk=job?.sophon_risk_continuation;
+  if(!risk||!risk.confirmation)return '';
+  const labels={eligible:'可确认风险并继续',confirmed:'风险已确认',archive_failed:'归档失败',registration_failed:'登记失败',send_sent:'已发送新畅联',send_blocked:'发送受阻（已保留登记与下载）',send_failed:'发送失败（已保留登记与下载）',send_unknown:'发送结果未知（未重复发送，已保留登记与下载）',send_sending:'发送中',send_not_started:'待发送'};
+  const label=labels[String(risk.status||'')]||labels[String(risk.send?.status||'')]||'风险已确认';
+  const detail=risk.send?.error_code?` · ${esc(risk.send.error_code)}`:'';
+  return `<div class="alert ${risk.status==='send_sent'?'ok':'warn'} convert428-risk-status" data-sophon-risk-status><b>风险确认状态：${esc(label)}</b><span>原失败终态保留${risk.download?.status==='available'?' · 产物可下载':''}${detail}</span></div>`;
+}
+function sophonWarningSummary428(job){
+  const warning=job?.sophon_quality_warning||job?.numeric_quality_warning;
+  if(!warning||warning.schema!=='sophon-numeric-quality-warning-v1')return '';
+  const candidate=String(job?.status||'').toLowerCase()==='candidate_ready'||job?.sophon_candidate?.terminal_status==='candidate_ready';
+  const title=candidate?'候选已生成 · 数值对照有差异':(warning.summary||'数值对照有差异，转换继续');
+  return `<div class="alert warn convert428-quality-warning" data-sophon-quality-warning><b>${esc(title)}</b><span>数值对照结果保留为未通过（有差异）；编译、产物完整性、数值验证与硬件验证状态独立展示，不代表验证通过或正式准入。${candidate?' 100% 仅表示本次转换执行结束，未完成验证见下方。':''}</span></div>`;
+}
+function sophonWarningDetails428(job){
+  const warning=job?.sophon_quality_warning||job?.numeric_quality_warning;
+  if(!warning||warning.schema!=='sophon-numeric-quality-warning-v1')return '';
+  const names={coordinates:'坐标误差',scores:'类别概率',thresholds:'检测阈值',nms:'NMS 比较',official_comparison:'官方输出对照'};
+  const states={passed:'已通过',failed:'未通过',not_run:'未执行'};
+  const items=Array.isArray(warning.differences)?warning.differences:[];
+  const unexecuted=Array.isArray(warning.unexecuted_checks)?warning.unexecuted_checks:[];
+  const rows=items.map(item=>{
+    const details=item.details||{};
+    const checks=Object.entries(item.checks||{}).map(([key,value])=>`${names[key]||key}：${states[value]||value}`).join('；')||'未提供';
+    const thresholdState=details.thresholds_checked===true?'已执行':details.thresholds_checked===false?'未执行（不能据此认定检测结果未变化）':'未提供';
+    const nmsState=details.nms_checked===true?'已执行':details.nms_checked===false?'未执行（不能据此认定检测结果未变化）':'未提供';
+    const compared=details.comparisons_executed;
+    const comparisonState=details.comparison_status==='not_executed'||compared===0?'未执行（优化件结构/合同核验失败）':typeof compared==='number'?`已执行 ${compared} / ${typeof details.planned_sample_count==='number'?details.planned_sample_count:compared} 个样本`:'未提供';
+    return `<article class="convert428-quality-warning-row"><dl><div><dt>阶段</dt><dd>${esc(item.stage||'未提供')}</dd></div><div><dt>样本</dt><dd>${esc(item.sample_id||'未提供')}</dd></div><div><dt>差异指标</dt><dd>${esc(item.metric||'未提供')}</dd></div><div><dt>实际误差</dt><dd>${esc(item.actual??'未提供')}</dd></div><div><dt>对照参考阈值</dt><dd>${esc(item.reference_threshold??'未提供')}</dd></div><div><dt>对照样本</dt><dd>${esc(comparisonState)}</dd></div><div><dt>阈值比较</dt><dd>${thresholdState}</dd></div><div><dt>NMS 比较</dt><dd>${nmsState}</dd></div><div><dt>检查状态</dt><dd>${esc(checks)}</dd></div></dl>${item.message?`<p>${esc(item.message)}</p>`:''}</article>`;
+  }).join('');
+  const candidate=String(job?.status||'').toLowerCase()==='candidate_ready'||job?.sophon_candidate?.terminal_status==='candidate_ready';
+  const unfinished=Array.isArray(job?.sophon_candidate?.unfinished_verifications)?job.sophon_candidate.unfinished_verifications:(Array.isArray(warning.unfinished_verifications)?warning.unfinished_verifications:[]);
+  const candidateFacts=candidate?`<p>编译/转换：已完成；产物完整性：已校验；结构与芯片：已核验；目标硬件验证：未验证；正式启用/外发：不允许。</p>`:'';
+  return `<section class="convert428-quality-warning-details" data-sophon-quality-warning-details><h4>数值对照差异详情</h4>${candidateFacts}<p>未执行验证：${unexecuted.length?esc(unexecuted.map(name=>names[name]||name).join('、')):'无（其余可执行检查已执行）'}</p>${rows||'<p>未提供结构化差异</p>'}<p>未完成验证：${unfinished.length?esc(unfinished.join('；')):'真实图片诊断与目标板端推理未验证'}</p><p>官方对照状态：${esc(warning.official?.transform_status||'未提供')}；容差 ${esc(warning.official?.tolerance||'未提供')}；数值验证保持未通过（有差异），不代表验证通过。</p></section>`;
+}
 const toast=t=>{const el=$('#toast');el.textContent=t;el.classList.remove('hidden');clearTimeout(window.__toastTimer);window.__toastTimer=setTimeout(()=>el.classList.add('hidden'),2600)};
 async function safe(p) {
   try {
@@ -2034,7 +2070,7 @@ window.installUsability417=function(){
   function menuIcon(n){return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${MENU_ICONS[n]||'<circle cx="12" cy="12" r="8"/>'}</svg>`}
   function targetName(k){return k==='cambricon'?'寒武纪 MagicMind':TARGETS[k]?.name||k}
   function targetBadge(k){return `<span class="deploy-target-badge">${esc(TARGETS[k]?.icon||k)}</span>`}
-  function statusPill(s){return `<span class="pill ${s==='ready'||s==='done'?'ok':s==='failed'||s==='missing'?'err':'warn'}">${esc(({ready:'可用',missing:'不可用',unchecked:'未检测',queued:'排队中',waiting_resource:'等待资源',running:'转换中',done:'已完成',failed:'失败',stopped:'已停止',blocked_by_hardware:'硬件不足',blocked_by_environment:'环境不可用'}[s]||s||'-'))}</span>`}
+  function statusPill(s){return `<span class="pill ${s==='ready'||s==='done'?'ok':s==='failed'||s==='missing'?'err':'warn'}">${esc(({ready:'可用',missing:'不可用',unchecked:'未检测',queued:'排队中',waiting_resource:'等待资源',running:'转换中',done:'已完成',candidate_ready:'候选已生成',partial_success:'部分完成',failed:'失败',stopped:'已停止',blocked_by_hardware:'硬件不足',blocked_by_environment:'环境不可用'}[s]||s||'-'))}</span>`}
 
   // Replace final v37 navigation while keeping the existing pages unchanged.
     
@@ -2165,13 +2201,24 @@ window.installUsability417=function(){
     if(state==='evidence_incomplete')return '<span class="pill warn">工具检测通过，芯片精度待核验</span>';
     return statusPill({unavailable:'工具不可用',failed:'检测请求失败',checking:'检测中',expired:'检测已过期',not_checked:'待检测',unknown:'待核验'}[state]||'待核验');
   }
+  const cambriconStatusLabels={MAGICMIND_NOT_REGISTERED:'MagicMind 未登记',MAGICMIND_CONFIG_CONFLICT:'执行入口配置冲突',MAGICMIND_PROFILE_INVALID:'受控容器配置无效',MAGICMIND_RUNNER_UNAVAILABLE:'受控执行入口不可用',MAGICMIND_ENTRY_UNAVAILABLE:'MagicMind 执行入口不可用',MAGICMIND_CONTAINER_UNAVAILABLE:'受控执行入口不可用',MAGICMIND_VERSION_MISMATCH:'MagicMind 版本不匹配',MAGICMIND_IMAGE_IDENTITY_MISMATCH:'镜像身份变化',MAGICMIND_IDENTITY_CHANGED:'运行身份已变化'};
+  function deployResourceMessage(r){
+    if(r.kind==='cambricon'&&deployResourceState(r)!=='evidence_incomplete'){
+      const probe=r.cambricon_probe||{},code=probe.reason_code||r.error_code||'';
+      const raw=r.detection?.error||r.message||probe.error||'';
+      const solution=r.solution||probe.solution||'';
+      const label=cambriconStatusLabels[code]|| (r.status==='ready'?'离线编译可用':'受控执行入口不可用');
+      return `${label}${raw?'：'+raw:''}${solution?' · 解决动作：'+solution:''}`;
+    }
+    return r.detection?.error||r.message||'';
+  }
   function deployResourceCard(r){
     const targetHtml=(r.targets||[]).map(x=>`<span class="chip-tag">${esc(targetName(x))}</span>`).join('')||'<span class="muted-line">暂无可用转换能力</span>';
     const built=!!r.builtin;
     const missingSdk=r.mode==='agent'
       ? !(Array.isArray(r.agent_nodes)&&r.agent_nodes.some(node=>typeof node?.sdk_version==='string'&&node.sdk_version.trim()))
       : typeof r.version!=='string'||!r.version.trim();
-    return `<div class="deploy-resource-card" data-resource-id="${esc(r.id)}" ${deployResourceState(r)==='available'?'is-ready':''}"><div class="deploy-res-head"><div class="deploy-res-logo">${r.kind==='sophon'?'BM':r.kind==='ascend'?'A':r.kind==='rockchip'?'RK':r.kind==='tensorrt'?'N':r.kind==='paddle'?'P':'U'}</div><div class="grow"><div class="item-title">${esc(r.name)}</div><div class="item-sub">${esc(r.mode==='agent'?'服务节点 Agent':r.mode==='remote'?'远程服务器':'本机')} · ${esc(r.version||'')}</div></div>${deployResourcePill(r)}</div><div class="deploy-capabilities">${targetHtml}</div><div class="item-sub deploy-message">${esc(deployResourceState(r)==='evidence_incomplete'?(missingSdk?'工具检测通过，芯片精度待核验；缺少 SDK 版本。':'工具检测通过，芯片精度待核验；缺少逐芯片精度证据。'):(r.detection?.error||r.message||''))}</div><div class="row end">${!built?`<button class="btn mini" onclick="editDeployResource('${r.id}')">编辑</button>`:''}<button class="btn mini primary" data-deploy-detect aria-busy="false" onclick="detectDeployResource('${r.id}')">检测</button>${!built?`<button class="btn mini danger" onclick="deleteDeployResource('${r.id}')">删除</button>`:''}</div></div>`;
+    return `<div class="deploy-resource-card" data-resource-id="${esc(r.id)}" ${deployResourceState(r)==='available'?'is-ready':''}"><div class="deploy-res-head"><div class="deploy-res-logo">${r.kind==='sophon'?'BM':r.kind==='ascend'?'A':r.kind==='rockchip'?'RK':r.kind==='tensorrt'?'N':r.kind==='paddle'?'P':'U'}</div><div class="grow"><div class="item-title">${esc(r.name)}</div><div class="item-sub">${esc(r.mode==='agent'?'服务节点 Agent':r.mode==='remote'?'远程服务器':'本机')} · ${esc(r.version||'')}</div></div>${deployResourcePill(r)}</div><div class="deploy-capabilities">${targetHtml}</div><div class="item-sub deploy-message">${esc(deployResourceState(r)==='evidence_incomplete'?(missingSdk?'工具检测通过，芯片精度待核验；缺少 SDK 版本。':'工具检测通过，芯片精度待核验；缺少逐芯片精度证据。'):deployResourceMessage(r))}</div><div class="row end">${!built?`<button class="btn mini" onclick="editDeployResource('${r.id}')">编辑</button>`:''}<button class="btn mini primary" data-deploy-detect aria-busy="false" onclick="detectDeployResource('${r.id}')">检测</button>${!built?`<button class="btn mini danger" onclick="deleteDeployResource('${r.id}')">删除</button>`:''}</div></div>`;
   }
   window.renderDeployResources=function(){
     if(!primeDeployRenderV39('部署资源',window.renderDeployResources,'首次读取部署资源...'))return;
@@ -2184,6 +2231,8 @@ window.installUsability417=function(){
     const button=document.querySelector('[data-read-conversion-discovery]'),out=document.getElementById('deployConversionDiscovery');
     if(!button||!out||button.disabled)return;
     const token=(window._conversionDiscoveryReadToken=Number(window._conversionDiscoveryReadToken||0)+1);
+    window._conversionDiscoveryLastResult=null;
+    window._conversionDiscoveryRecovered=[];
     const query={},mode=document.getElementById('deployDiscoveryMode')?.value||'',kind=document.getElementById('deployDiscoveryKind')?.value||'',sdk=document.getElementById('deployDiscoverySdkVersion')?.value.trim()||'',chip=document.getElementById('deployDiscoveryChip')?.value.trim()||'',precision=document.getElementById('deployDiscoveryPrecision')?.value||'';
     if(mode)query.mode=mode;if(kind)query.kind=kind;if(sdk)query.sdk_version=sdk;if(chip)query.chip=chip;if(precision)query.precision=precision;if(mode!=='local'&&mode!=='agent'&&document.getElementById('deployDiscoveryLive')?.checked)query.live_remote=true;
     const offset=Number(window._conversionDiscoveryOffset||0);if(Number.isSafeInteger(offset)&&offset>0)query.offset=offset;
@@ -2206,7 +2255,6 @@ window.installUsability417=function(){
       const scopeLabel=state=>({read:'已读取',not_requested:'本次未请求',unavailable:'读取失败',not_configured:'未配置授权清单',no_target:'已请求但无可读对象'}[state]||'待核验');
       const scope=r.scope?`<p class="subline" role="status" data-discovery-scope>读取范围：资源快照${scopeLabel(r.scope.resources_snapshot)} · Agent注册表${scopeLabel(r.scope.agent_registry)} · 当前宿主${scopeLabel(r.scope.local_runtime)} · 授权解释器清单${scopeLabel(r.scope.configured_python)} · 容器清单${scopeLabel(r.scope.configured_containers)} · 远程元数据${scopeLabel(r.scope.live_remote)}</p>`:'';
       window._conversionDiscoveryLastResult=r;
-      window._conversionDiscoveryRecovered=[];
       if(window._conversionDiscoveryVersionsProject!==pid()){window._conversionDiscoveryVersions=[];window._conversionDiscoveryVersionsProject=pid();}
       window._conversionDiscoveryVersions=[...new Set([...(window._conversionDiscoveryVersions||[]),...r.items.map(item=>item.sdk_version).filter(Boolean)])];
       const versionList=document.getElementById('deployDiscoveryVersionOptions');
@@ -2307,11 +2355,21 @@ function conversionDiscoveryFailureRowHtml(failure,index){
     }catch(e){if(token===window._conversionDiscoveryReadToken){const message=`来源重试失败：${e?.message||e}`;window._conversionDiscoveryRetryNotice=message;out.querySelector?.('[data-retry-notice]')?.remove();if(out.insertAdjacentHTML)out.insertAdjacentHTML('beforeend',`<div class="alert err" role="status" data-retry-notice>${esc(message)}</div>`);}}
     finally{window._conversionDiscoveryRetryBusy=false;if(token===window._conversionDiscoveryReadToken){mainButton.disabled=false;retryButtons.forEach(button=>button.disabled=false);out.setAttribute('aria-busy','false')}}
   };
-  window.openRecoveredDiscoveryAgentDraft=candidateId=>{
-    const item=(window._conversionDiscoveryRecovered||[]).find(candidate=>candidate.candidate_id===candidateId);
-    if(!item||item.mode!=='agent'||item.state!=='available'||!item.selectable)return toast('该恢复候选当前不可用于新增资源，请重新读取环境信息。');
-    window.openDeployResourceModal({name:`${item.display_name||'Agent'} 的转换资源`,kind:item.kind,mode:'agent',remark:''},item.candidate_id);
-  };
+  let discoveryResourceDraft=null;
+  const staleDiscoveryCandidateMessage='候选证据已过期或失效，请重新读取环境信息。';
+  function activeDiscoveryCandidate(candidateId,resourceId){
+    const result=window._conversionDiscoveryLastResult;
+    if(!result||result.project_id!==pid())return;
+    const matches=item=>item.candidate_id===candidateId&&(item.resource_id||'')===resourceId;
+    const item=result.items.find(matches)||(window._conversionDiscoveryRecovered||[]).find(matches);
+    if(item?.state==='available'&&item.selectable&&(!item.expires_at||Date.parse(item.expires_at)>Date.now()))return item;
+  }
+  function openAgentDiscoveryDraft(candidateId){
+    const item=activeDiscoveryCandidate(candidateId,'');
+    if(item?.mode!=='agent')return toast(staleDiscoveryCandidateMessage);
+    window.openDeployResourceModal({name:`${item.display_name||'Agent'} 的转换资源`,kind:item.kind,mode:'agent',remark:''},candidateId);
+  }
+  window.openRecoveredDiscoveryAgentDraft=openAgentDiscoveryDraft;
   window.clearConversionDiscoveryResult=()=>{
     window._conversionDiscoveryReadToken=Number(window._conversionDiscoveryReadToken||0)+1;
     window._conversionDiscoveryOffset=0;
@@ -2333,17 +2391,65 @@ function conversionDiscoveryFailureRowHtml(failure,index){
     window.readConversionDiscovery();
   };
   window.openDiscoveryAgentResourceDraft=index=>{
-    const r=window._conversionDiscoveryLastResult,item=r?.items?.[index];
-    if(!item||item.mode!=='agent'||!item.selectable||item.state!=='available')return toast('该候选当前不可用于新增资源，请重新读取环境信息。');
-    window.openDeployResourceModal({name:`${item.display_name||'Agent'} 的转换资源`,kind:item.kind,mode:'agent',remark:''},item.candidate_id);
+    openAgentDiscoveryDraft(window._conversionDiscoveryLastResult?.items[index]?.candidate_id);
   };
   function deployResourceForm(r={}){
-    return `<div class="form"><div class="grid2-mini"><div class="field"><label>资源名称</label><input id="drName" class="input" value="${esc(r.name||'')}"></div><div class="field"><label>运行位置</label><select id="drMode" class="select" onchange="toggleDeployResourceFields()"><option value="local" ${(r.mode||'local')==='local'?'selected':''}>本机</option><option value="remote" ${r.mode==='remote'?'selected':''}>远程转换服务器</option><option value="agent" ${r.mode==='agent'?'selected':''}>服务节点 Agent</option></select></div></div><div class="field"><label>资源类型</label><select id="drKind" class="select" onchange="toggleDeployResourceFields()"><option value="sophon" ${r.kind==='sophon'?'selected':''}>算能 TPU-MLIR</option><option value="ascend" ${r.kind==='ascend'?'selected':''}>华为 CANN / ATC</option><option value="cambricon" ${r.kind==='cambricon'?'selected':''}>寒武纪 MagicMind</option><option value="rockchip" ${r.kind==='rockchip'?'selected':''}>瑞芯微 RKNN-Toolkit2</option><option value="tensorrt" ${r.kind==='tensorrt'?'selected':''}>NVIDIA TensorRT</option><option value="ultralytics" ${r.kind==='ultralytics'?'selected':''}>Ultralytics 导出</option><option value="paddle" ${r.kind==='paddle'?'selected':''}>PaddleDetection 导出</option></select></div><div id="drMagicMind" class="compact-note hidden">MLU370-S4 使用管理员登记的本机 MagicMind 1.14.2。保存后在资源卡片上执行检测。</div><div id="drRemote"><div class="field"><label>服务地址</label><input id="drUrl" class="input" value="${esc(r.base_url||'')}" placeholder="http://192.168.10.20:8030" oninput="toggleDeployResourceFields()"></div><div class="field"><label>API Key</label><input id="drKey" class="input" value="${esc(r.api_key||'')}"></div></div><div id="drLocal"><div class="field"><label>工具目录</label><input id="drRoot" class="input" value="${esc(r.tool_root||'')}" placeholder="例如 /workspace/tpu-mlir 或 /usr/local/Ascend/ascend-toolkit/latest"></div><div class="field"><label>Python 路径</label><input id="drPython" class="input" value="${esc(r.python_path||'')}" placeholder="留空使用平台 Python"></div><div id="drPaddle"><div class="field"><label>PaddleDetection 目录</label><input id="drPaddleDir" class="input" value="${esc(r.paddledet_dir||'')}"></div><div class="field"><label>paddle2onnx</label><input id="drP2O" class="input" value="${esc(r.paddle2onnx_path||'')}"></div></div><div id="drTrt"><div class="field"><label>trtexec 路径</label><input id="drTrtPath" class="input" value="${esc(r.trtexec_path||'')}"></div></div><div id="drAscend"><div class="field"><label>ATC 路径</label><input id="drAtcPath" class="input" value="${esc(r.atc_path||'')}"></div><div class="field"><label>CANN 环境脚本</label><input id="drEnv" class="input" value="${esc(r.env_script||'')}" placeholder="/usr/local/Ascend/ascend-toolkit/set_env.sh"></div></div></div><div class="field"><label>备注</label><input id="drRemark" class="input" value="${esc(r.remark||'')}"></div><button class="btn primary" onclick="saveDeployResource('${esc(r.id||'')}')">保存并返回</button></div>`;
+    return `<div class="form"><div class="grid2-mini"><div class="field"><label>资源名称</label><input id="drName" class="input" value="${esc(r.name||'')}"></div><div class="field"><label>运行位置</label><select id="drMode" class="select" onchange="toggleDeployResourceFields()"><option value="local" ${(r.mode||'local')==='local'?'selected':''}>本机</option><option value="remote" ${r.mode==='remote'?'selected':''}>远程转换服务器</option><option value="agent" ${r.mode==='agent'?'selected':''}>服务节点 Agent</option></select></div></div><div class="field"><label>资源类型</label><select id="drKind" class="select" onchange="toggleDeployResourceFields()"><option value="sophon" ${r.kind==='sophon'?'selected':''}>算能 TPU-MLIR</option><option value="ascend" ${r.kind==='ascend'?'selected':''}>华为 CANN / ATC</option><option value="cambricon" ${r.kind==='cambricon'?'selected':''}>寒武纪 MagicMind</option><option value="rockchip" ${r.kind==='rockchip'?'selected':''}>瑞芯微 RKNN-Toolkit2</option><option value="tensorrt" ${r.kind==='tensorrt'?'selected':''}>NVIDIA TensorRT</option><option value="ultralytics" ${r.kind==='ultralytics'?'selected':''}>Ultralytics 导出</option><option value="paddle" ${r.kind==='paddle'?'selected':''}>PaddleDetection 导出</option></select></div><div id="drMagicMind" class="compact-note hidden">MLU370 系列使用管理员登记的 MagicMind 1.14.2（宿主 Python 或固定镜像受控容器入口）。保存后在资源卡片上执行检测；业务请求不填写镜像或容器路径。</div><div id="drRemote"><div class="field"><label>服务地址</label><input id="drUrl" class="input" value="${esc(r.base_url||'')}" placeholder="http://192.168.10.20:8030" oninput="toggleDeployResourceFields()"></div><div class="field"><label>API Key</label><input id="drKey" class="input" value="${esc(r.api_key||'')}"></div></div><div id="drLocal"><div class="field"><label>工具目录</label><input id="drRoot" class="input" value="${esc(r.tool_root||'')}" placeholder="例如 /workspace/tpu-mlir 或 /usr/local/Ascend/ascend-toolkit/latest"></div><div class="field"><label>Python 路径</label><input id="drPython" class="input" value="${esc(r.python_path||'')}" placeholder="留空使用平台 Python"></div><div id="drPaddle"><div class="field"><label>PaddleDetection 目录</label><input id="drPaddleDir" class="input" value="${esc(r.paddledet_dir||'')}"></div><div class="field"><label>paddle2onnx</label><input id="drP2O" class="input" value="${esc(r.paddle2onnx_path||'')}"></div></div><div id="drTrt"><div class="field"><label>trtexec 路径</label><input id="drTrtPath" class="input" value="${esc(r.trtexec_path||'')}"></div></div><div id="drAscend"><div class="field"><label>ATC 路径</label><input id="drAtcPath" class="input" value="${esc(r.atc_path||'')}"></div><div class="field"><label>CANN 环境脚本</label><input id="drEnv" class="input" value="${esc(r.env_script||'')}" placeholder="/usr/local/Ascend/ascend-toolkit/set_env.sh"></div></div></div><div class="field"><label>备注</label><input id="drRemark" class="input" value="${esc(r.remark||'')}"></div><button class="btn primary" onclick="saveDeployResource('${esc(r.id||'')}')">保存并返回</button></div>`;
   }
-  window.openDeployResourceModal=(draft={},candidateId='')=>{window._deployDiscoveryDraftCandidate=candidateId;modal('新增部署资源',deployResourceForm(draft),true);toggleDeployResourceFields()};
-  window.editDeployResource=(id,candidateId='')=>{const r=state.deployResources.find(x=>x.id===id);window._deployDiscoveryDraftCandidate='';window._deployDiscoveryEdit=candidateId?{candidateId,revision:String(r?.config_revision||'')}:null;modal('编辑部署资源',deployResourceForm(r||{}),true);toggleDeployResourceFields()};
+  window.openDeployResourceModal=(draft={},candidateId='')=>{
+    discoveryResourceDraft=candidateId?{candidateId,snapshot:window._conversionDiscoveryLastResult}:null;
+    modal('新增部署资源',deployResourceForm(draft),true);
+    toggleDeployResourceFields();
+  };
+  window.editDeployResource=(id,candidateId='')=>{
+    const resource=state.deployResources.find(item=>item.id===id);
+    if(candidateId&&(!resource||!activeDiscoveryCandidate(candidateId,id)))return toast(staleDiscoveryCandidateMessage);
+    discoveryResourceDraft=candidateId?{candidateId,snapshot:window._conversionDiscoveryLastResult,revision:String(resource.config_revision||'')}:null;
+    modal('编辑部署资源',deployResourceForm(resource||{}),true);
+    toggleDeployResourceFields();
+  };
   window.toggleDeployResourceFields=()=>{const modeControl=document.getElementById('drMode'),kind=document.getElementById('drKind')?.value||'',isMagicMind=kind==='cambricon';if(modeControl){if(isMagicMind)modeControl.value='local';modeControl.disabled=isMagicMind}const mode=modeControl?.value||'local';document.getElementById('drMagicMind')?.classList.toggle('hidden',!isMagicMind);const key=document.getElementById('drKey'),form=document.getElementById('drMode')?.closest('.form'),identity=`${kind}|${mode}|${document.getElementById('drUrl')?.value||''}`,prior=form?.dataset.remoteIdentity||'';if((mode!=='remote'||(prior&&prior!==identity))&&key)key.value='';if(form)form.dataset.remoteIdentity=mode==='remote'?identity:'';document.getElementById('drRemote')?.classList.toggle('hidden',mode!=='remote');document.getElementById('drLocal')?.classList.toggle('hidden',mode!=='local'||isMagicMind);document.getElementById('drPaddle')?.classList.toggle('hidden',kind!=='paddle');document.getElementById('drTrt')?.classList.toggle('hidden',kind!=='tensorrt');document.getElementById('drAscend')?.classList.toggle('hidden',kind!=='ascend')};
-  window.saveDeployResource=async id=>{const mode=document.getElementById('drMode')?.value||'local',kind=document.getElementById('drKind')?.value||'sophon',body={name:document.getElementById('drName')?.value||'',kind,mode,remark:document.getElementById('drRemark')?.value||''};if(mode==='remote'){body.base_url=document.getElementById('drUrl')?.value||'';body.api_key=document.getElementById('drKey')?.value||''}else if(mode==='local'&&kind!=='cambricon'){body.python_path=document.getElementById('drPython')?.value||'';body.tool_root=document.getElementById('drRoot')?.value||'';if(kind==='paddle'){body.paddledet_dir=document.getElementById('drPaddleDir')?.value||'';body.paddle2onnx_path=document.getElementById('drP2O')?.value||''}if(kind==='tensorrt')body.trtexec_path=document.getElementById('drTrtPath')?.value||'';if(kind==='ascend'){body.atc_path=document.getElementById('drAtcPath')?.value||'';body.env_script=document.getElementById('drEnv')?.value||''}};if(!body.name.trim())return toast('请输入资源名称');const headers={'Content-Type':'application/json'};if(!id&&window._deployDiscoveryDraftCandidate)headers['X-Conversion-Discovery-Candidate']=window._deployDiscoveryDraftCandidate;const discoveredEdit=id?window._deployDiscoveryEdit:null;if(discoveredEdit){headers['X-Conversion-Discovery-Candidate']=discoveredEdit.candidateId;if(discoveredEdit.revision)headers['If-Match']=discoveredEdit.revision}try{await api(id?`/api/v39/deploy/resources/${id}`:'/api/v39/deploy/resources',{method:id?'PUT':'POST',headers,body:JSON.stringify(body)});window._deployDiscoveryDraftCandidate='';window._deployDiscoveryEdit=null;window.invalidateDeployPluginCacheV41?.();window.invalidateVersionConversionResources428?.();closeModal();await refreshDeployResourcesV39();renderDeployResources();toast('已保存，请执行检测')}catch(e){toast(e.message||e)}};
+  window.saveDeployResource=async id=>{
+    const draft=discoveryResourceDraft;
+    if(draft&&(draft.snapshot!==window._conversionDiscoveryLastResult||!activeDiscoveryCandidate(draft.candidateId,id)))
+      return toast(staleDiscoveryCandidateMessage);
+
+    const mode=document.getElementById('drMode')?.value||'local';
+    const kind=document.getElementById('drKind')?.value||'sophon';
+    const body={name:document.getElementById('drName')?.value||'',kind,mode,remark:document.getElementById('drRemark')?.value||''};
+    if(mode==='remote'){
+      body.base_url=document.getElementById('drUrl')?.value||'';
+      body.api_key=document.getElementById('drKey')?.value||'';
+    }else if(mode==='local'&&kind!=='cambricon'){
+      body.python_path=document.getElementById('drPython')?.value||'';
+      body.tool_root=document.getElementById('drRoot')?.value||'';
+      if(kind==='paddle'){
+        body.paddledet_dir=document.getElementById('drPaddleDir')?.value||'';
+        body.paddle2onnx_path=document.getElementById('drP2O')?.value||'';
+      }
+      if(kind==='tensorrt')body.trtexec_path=document.getElementById('drTrtPath')?.value||'';
+      if(kind==='ascend'){
+        body.atc_path=document.getElementById('drAtcPath')?.value||'';
+        body.env_script=document.getElementById('drEnv')?.value||'';
+      }
+    }
+    if(!body.name.trim())return toast('请输入资源名称');
+    const headers={'Content-Type':'application/json'};
+    if(draft){
+      headers['X-Conversion-Discovery-Candidate']=draft.candidateId;
+      if(id&&draft.revision)headers['If-Match']=draft.revision;
+    }
+    try{
+      await api(id?`/api/v39/deploy/resources/${id}`:'/api/v39/deploy/resources',{method:id?'PUT':'POST',headers,body:JSON.stringify(body)});
+      discoveryResourceDraft=null;
+      window.invalidateDeployPluginCacheV41?.();
+      window.invalidateVersionConversionResources428?.();
+      closeModal();
+      await refreshDeployResourcesV39();
+      renderDeployResources();
+      toast('已保存，请执行检测');
+    }catch(e){toast(e.message||e)}
+  };
   window.deleteDeployResource=async id=>{if(!confirm('确认删除这个部署资源？'))return;await safe(api(`/api/v39/deploy/resources/${id}`,{method:'DELETE'}));window.invalidateDeployPluginCacheV41?.();window.invalidateVersionConversionResources428?.();await refreshDeployResourcesV39();renderDeployResources()};
 
   function sourceOptions(){return (state.deploySources||[]).map(s=>`<option value="${esc(s.id)}" ${state.deployPresetSourceId===s.id?'selected':''}>${esc(s.label||s.name)} · .${esc(s.type||'')}</option>`).join('')}
@@ -2370,9 +2476,9 @@ function conversionDiscoveryFailureRowHtml(failure,index){
     box.innerHTML=`<div class="deploy-create-grid"><div><div class="field"><label>源模型</label><select id="dpSource" class="select">${sourceSel||'<option value="">暂无已训练模型</option>'}</select></div><div class="field"><label>部署目标</label><div class="deploy-targets">${targetCards()}</div></div></div><div class="deploy-config-panel"><div class="field"><label>执行资源</label><select id="dpResource" class="select" onchange="syncAtlasSocFromResource()">${resources.map(r=>`<option value="${r.id}">${esc(r.name)} · ${r.mode==='remote'?'远程':'本机'}</option>`).join('')||'<option value="">当前目标没有已检测可用资源</option>'}</select></div><section class="deploy-resource-readiness"><header><b>当前目标的转换资源</b><span>只有状态为“可用”的资源才允许创建真实转换任务。</span></header>${resourceStatus}<button class="btn mini" type="button" onclick="setPage('部署资源')">配置 / 检测资源</button></section>${configFields(state.deployTarget)}<button class="btn primary deploy-submit" ${resources.length&&state.deploySources.length?'':'disabled'} onclick="createDeployJob()">创建转换任务</button></div></div>`;
     if(state.deployTarget==='sophon')toggleSophonCalibration();if(state.deployTarget==='rockchip')toggleRockchipCalibration();if(state.deployTarget==='ascend')setTimeout(syncAtlasSocFromResource,0);
   }
-  function jobRow(j){const params=j.params||{};const chip=params.chip||params.soc_version||'',rockchip=['rockchip','rknn'].includes(String(j.target||'').toLowerCase()),hardware=!!j.hardware_verified,verify=j.hardware_verification||{},canVerify=rockchip&&['done','blocked_by_hardware'].includes(String(j.status||'').toLowerCase())&&!hardware&&['converted_unverified','converted','blocked_by_hardware'].includes(String(j.validation_status||j.conversion_status||j.status||'').toLowerCase())&&['rk3568','rk3576'].includes(String(chip||'').toLowerCase());const isRun=['queued','waiting_resource','running'].includes(j.status);const queueMeta=['queued','waiting_resource'].includes(j.status)?` · 资源队列第 ${Number(j.resource_queue_position||0)||'-'} 位${j.status==='waiting_resource'&&j.resource_wait_reason?` · ${esc(j.resource_wait_reason)}`:''}`:(j.worker_id?` · Worker ${esc(j.worker_id)}`:'');const hardwareMeta=rockchip?(hardware?`<div class="alert ok"><b>实机已验证</b> · ${esc(String(verify.chip||chip).toUpperCase())}${Number.isFinite(Number(verify.inference_ms))?` · 推理 ${Number(verify.inference_ms).toFixed(2)} ms`:''}${Number(verify.output_count)>0?` · 输出 ${Number(verify.output_count)} 组`:''}</div>`:`<div class="alert soft">RKNN 已转换，尚未完成瑞芯微实机 Runtime 验证</div>`):'';const progress=Math.max(0,Math.min(100,Number(j.progress||0)));return `<div class="deploy-job" data-deploy-job-id="${esc(j.id)}"><div class="deploy-job-main" data-deploy-main><div class="deploy-job-icon">${TARGETS[j.target]?.icon||'→'}</div><div class="grow"><div class="item-title">${esc(j.source_name||'模型')} → ${esc(targetName(j.target))}${chip?' / '+esc(chip):''}</div><div class="item-sub">${esc(j.resource?.name||'-')} · ${esc(j.stage||'')}${queueMeta}</div></div>${j.target==='cambricon'&&j.status==='blocked_by_hardware'?'<span class="pill warn">板端待验证</span>':statusPill(j.status)}</div><div class="deploy-progress" data-deploy-progress><div class="progress-bar"><i data-progress="${progress.toFixed(2)}" style="transform:scaleX(${(progress/100).toFixed(4)})"></i></div><span>${Math.round(progress)}%</span></div><div data-deploy-error>${j.error?`<div class="alert err">${esc(j.error)}</div>`:''}</div><div data-deploy-hardware>${hardwareMeta}</div><div class="row end" data-deploy-actions><button class="btn mini" onclick="openDeployLog('${j.id}')">日志</button>${hardware&&verify.node_id&&verify.verified_at?`<button class="btn mini" onclick="openRknnAcceptanceReport('${j.id}')">验收报告</button>`:''}${canVerify?`<button class="btn mini primary" onclick="openRknnHardwareVerify('${j.id}')">板端验证</button>`:''}${isRun?`<button class="btn mini danger" onclick="stopDeployJob('${j.id}')">停止</button>`:''}${(j.status==='done'||(j.target==='cambricon'&&j.status==='blocked_by_hardware'&&j.execution_evidence?.magicmind?.deserialized===true))?`<a class="btn mini primary" href="/api/v39/projects/${pid()}/deploy/jobs/${j.id}/package">${j.target==='cambricon'?'下载离线产物':'下载部署包'}</a>`:''}${!isRun?`<button class="btn mini danger" onclick="deleteDeployJob('${j.id}')">删除</button>`:''}</div></div>`}
+  function jobRow(j){const params=j.params||{};const chip=params.chip||params.soc_version||'',rockchip=['rockchip','rknn'].includes(String(j.target||'').toLowerCase()),hardware=!!j.hardware_verified,verify=j.hardware_verification||{},canVerify=rockchip&&['done','blocked_by_hardware'].includes(String(j.status||'').toLowerCase())&&!hardware&&['converted_unverified','converted','blocked_by_hardware'].includes(String(j.validation_status||j.conversion_status||j.status||'').toLowerCase())&&['rk3568','rk3576'].includes(String(chip||'').toLowerCase());const isRun=['queued','waiting_resource','running'].includes(j.status);const queueMeta=['queued','waiting_resource'].includes(j.status)?` · 资源队列第 ${Number(j.resource_queue_position||0)||'-'} 位${j.status==='waiting_resource'&&j.resource_wait_reason?` · ${esc(j.resource_wait_reason)}`:''}`:(j.worker_id?` · Worker ${esc(j.worker_id)}`:'');const hardwareMeta=rockchip?(hardware?`<div class="alert ok"><b>实机已验证</b> · ${esc(String(verify.chip||chip).toUpperCase())}${Number.isFinite(Number(verify.inference_ms))?` · 推理 ${Number(verify.inference_ms).toFixed(2)} ms`:''}${Number(verify.output_count)>0?` · 输出 ${Number(verify.output_count)} 组`:''}</div>`:`<div class="alert soft">RKNN 已转换，尚未完成瑞芯微实机 Runtime 验证</div>`):'';const progress=Math.max(0,Math.min(100,Number(j.progress||0)));return `<div class="deploy-job" data-deploy-job-id="${esc(j.id)}"><div class="deploy-job-main" data-deploy-main><div class="deploy-job-icon">${TARGETS[j.target]?.icon||'→'}</div><div class="grow"><div class="item-title">${esc(j.source_name||'模型')} → ${esc(targetName(j.target))}${chip?' / '+esc(chip):''}</div><div class="item-sub">${esc(j.resource?.name||'-')} · ${esc(j.stage||'')}${queueMeta}</div></div>${j.target==='cambricon'&&j.status==='blocked_by_hardware'?'<span class="pill warn">板端待验证</span>':statusPill(j.status)}</div><div class="deploy-progress" data-deploy-progress><div class="progress-bar"><i data-progress="${progress.toFixed(2)}" style="transform:scaleX(${(progress/100).toFixed(4)})"></i></div><span>${Math.round(progress)}%</span></div><div data-deploy-error>${j.error?`<div class="alert err">${esc(j.error)}</div>`:''}</div><div data-deploy-warning>${sophonWarningSummary428(j)}${sophonRiskStatus428(j)}</div><div data-deploy-hardware>${hardwareMeta}</div><div class="row end" data-deploy-actions>${j.sophon_risk_continuation?.available?`<button class="btn mini primary" data-risk-trigger="${esc(j.id)}" onclick="openSophonRiskContinuation('${esc(j.id)}',pid())">确认风险并继续</button>`:''}${['sending','unknown'].includes(String(j.sophon_risk_continuation?.send?.status||''))?`<button class="btn mini" data-risk-reconcile="${esc(j.id)}" onclick="reconcileSophonRiskContinuation('${esc(j.id)}',pid())">核对发送结果</button>`:''}${j.sophon_risk_continuation?.download?.status==='available'&&j.sophon_risk_continuation.download.url?`<a class="btn mini" data-risk-download="${esc(j.id)}" href="${esc(j.sophon_risk_continuation.download.url)}">下载 BModel</a>`:''}${j.sophon_quality_continuation?.available&&!j.sophon_quality_continuation.existing_job_id?`<button class="btn mini primary" onclick="openSophonQualityContinuation('${esc(j.id)}',pid())">确认风险并继续</button>`:''}<button class="btn mini" onclick="openDeployLog('${j.id}')">日志</button>${hardware&&verify.node_id&&verify.verified_at?`<button class="btn mini" onclick="openRknnAcceptanceReport('${j.id}')">验收报告</button>`:''}${canVerify?`<button class="btn mini primary" onclick="openRknnHardwareVerify('${j.id}')">板端验证</button>`:''}${isRun?`<button class="btn mini danger" onclick="stopDeployJob('${j.id}')">停止</button>`:''}${(j.status==='done'||(j.target==='cambricon'&&j.status==='blocked_by_hardware'&&j.execution_evidence?.magicmind?.deserialized===true))?`<a class="btn mini primary" href="/api/v39/projects/${pid()}/deploy/jobs/${j.id}/package">${j.target==='cambricon'?'下载离线产物':'下载部署包'}</a>`:''}${!isRun?`<button class="btn mini danger" onclick="deleteDeployJob('${j.id}')">删除</button>`:''}</div></div>`}
   function createDeployJobNode(box,j){const holder=document.createElement('div');holder.innerHTML=jobRow(j).trim();return holder.firstElementChild}
-  function patchDeployJobNode(current,next){if(!current||!next)return next;for(const selector of ['[data-deploy-main]','[data-deploy-error]','[data-deploy-hardware]','[data-deploy-actions]']){const a=current.querySelector(selector),b=next.querySelector(selector);if(a&&b&&a.innerHTML!==b.innerHTML)a.innerHTML=b.innerHTML}const currentProgress=current.querySelector('[data-deploy-progress]'),nextProgress=next.querySelector('[data-deploy-progress]'),currentBar=currentProgress?.querySelector('.progress-bar i'),nextBar=nextProgress?.querySelector('.progress-bar i'),currentText=currentProgress?.querySelector('span'),nextText=nextProgress?.querySelector('span');if(currentBar&&nextBar){currentBar.dataset.progress=nextBar.dataset.progress||'';currentBar.style.transform=nextBar.style.transform}if(currentText&&nextText)currentText.textContent=nextText.textContent;return current}
+  function patchDeployJobNode(current,next){if(!current||!next)return next;for(const selector of ['[data-deploy-main]','[data-deploy-error]','[data-deploy-warning]','[data-deploy-hardware]','[data-deploy-actions]']){const a=current.querySelector(selector),b=next.querySelector(selector);if(a&&b&&a.innerHTML!==b.innerHTML)a.innerHTML=b.innerHTML}const currentProgress=current.querySelector('[data-deploy-progress]'),nextProgress=next.querySelector('[data-deploy-progress]'),currentBar=currentProgress?.querySelector('.progress-bar i'),nextBar=nextProgress?.querySelector('.progress-bar i'),currentText=currentProgress?.querySelector('span'),nextText=nextProgress?.querySelector('span');if(currentBar&&nextBar){currentBar.dataset.progress=nextBar.dataset.progress||'';currentBar.style.transform=nextBar.style.transform}if(currentText&&nextText)currentText.textContent=nextText.textContent;return current}
   function renderDeployJobsOnly(){const box=document.getElementById('deployJobList');if(!box)return;const jobs=state.deployJobs||[];if(!jobs.length){if(!box.querySelector('.empty'))box.innerHTML='<div class="empty">暂无转换任务</div>';return}box.querySelector('.empty')?.remove();const existing=new Map([...box.querySelectorAll('[data-deploy-job-id]')].map(node=>[String(node.dataset.deployJobId||''),node])),wanted=new Set();jobs.forEach((job,index)=>{const id=String(job.id||'');if(!id)return;wanted.add(id);const next=createDeployJobNode(box,job);let current=existing.get(id)||null;if(!current)current=next;else current=patchDeployJobNode(current,next);const reference=box.children[index]||null;if(reference!==current)box.insertBefore(current,reference)});for(const [id,node] of existing){if(!wanted.has(id))node.remove()}}
   let deployJobsRefreshPromise=null;
   async function pollDeployJobs(){
@@ -2461,7 +2567,7 @@ function conversionDiscoveryFailureRowHtml(failure,index){
     if(owner&&!owner.isCurrent())return;
     if(pid()!==project)return;
     const raw=String(txt??'');state.deployLogRaw={id:String(id),text:raw};
-    modal(`转换日志 · ${job.source_name||id}`,`<div class="deploy-log-head"><div>${statusPill(job.status)} <span class="item-sub">${esc(job.stage||'')}</span></div><div class="row"><button class="btn mini" onclick="copyDeployLogRaw('${id}')">复制完整日志</button><button class="btn mini" onclick="refreshDeployLog('${id}')">刷新</button></div></div><pre id="deployLogText" class="log deploy-log">${esc(cleanDeployLogText(raw))}</pre>`,true);
+    modal(`转换日志 · ${job.source_name||id}`,`<div class="deploy-log-head"><div>${statusPill(job.status)} <span class="item-sub">${esc(job.stage||'')}</span></div><div class="row"><button class="btn mini" onclick="copyDeployLogRaw('${id}')">复制完整日志</button><button class="btn mini" onclick="refreshDeployLog('${id}')">刷新</button></div></div><div class="deploy-quality-warning">${sophonWarningSummary428(job)}${sophonWarningDetails428(job)}</div><pre id="deployLogText" class="log deploy-log">${esc(cleanDeployLogText(raw))}</pre>`,true);
     const pre=document.getElementById('deployLogText');if(pre)pre.scrollTop=pre.scrollHeight;
     if(pre&&Array.isArray(job.sophon_resume)){
       const stages=[...job.sophon_resume,...(job.sophon_diagnostic_available?['diagnostic']:[])];
@@ -2523,6 +2629,118 @@ function conversionDiscoveryFailureRowHtml(failure,index){
         pre.parentElement.querySelector('.deploy-log-head .row')?.append(button);
       }
     }
+    if(pre&&job.sophon_quality_continuation?.available){
+      const qualityButton=document.createElement('button');
+      qualityButton.className='btn mini primary';
+      qualityButton.textContent=job.sophon_quality_continuation.existing_job_id?'已确认续转任务':'确认风险并继续';
+      qualityButton.onclick=()=>window.openSophonQualityContinuation(id,project,job);
+      pre.parentElement.querySelector('.deploy-log-head .row')?.append(qualityButton);
+    }
+  };
+  window.openSophonQualityContinuation=(id,project,job)=>{
+    job=job||window.versionConversionJob428?.(id)||(state.conv428Jobs||[]).find(item=>String(item?.id)===String(id))||(state.deployJobs||[]).find(item=>String(item?.id)===String(id));
+    const q=job?.sophon_quality_continuation;
+    if(!q?.available||pid()!==project)return toast(q?.reason||'当前任务不支持人工确认续转');
+    if(q.existing_job_id){toast(`已存在人工确认续转任务：${q.existing_job_id}`);return window.openDeployLog?.(q.existing_job_id);}
+    const ex=q.exception||{},details=ex.details||{},cp=q.checkpoint||{};
+    const key=`sophon-quality:${project}:${id}`;
+    const isDigest=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+    let intent=null;
+    try{const stored=JSON.parse(sessionStorage.getItem(key)||'null');if(stored&&stored.originalJobId===id&&isDigest(stored.failureDigest)&&isDigest(stored.checkpointSha256)&&isDigest(stored.decisionId)&&typeof stored.requestId==='string'&&/^[A-Za-z0-9_-]{12,80}$/.test(stored.requestId))intent=stored}catch{/* ignore invalid local intent */}
+    if(!intent){
+      const requestId=`sq_${window.crypto?.randomUUID?.().replace(/-/g,'')||`${Date.now().toString(36)}${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`}`;
+      intent={requestId,originalJobId:id,attempt:Number(cp.attempt||0),failureDigest:String(ex.failure_digest||''),checkpointSha256:String(cp.sha256||''),decisionId:String(q.decision_id||''),sourceId:String(job.source_id||''),resourceId:String(job.resource_id||'')};
+    }
+    if(!intent.attempt||!isDigest(intent.failureDigest)||!isDigest(intent.checkpointSha256)||!isDigest(intent.decisionId))return toast('当前质量异常证据或检查点身份不完整，不能人工确认续转');
+    const row=(label,value)=>`<div><dt>${esc(label)}</dt><dd>${esc(value??'未提供')}</dd></div>`;
+    const html=`<div class="alert warn">${esc(q.risk_notice||'人工确认仅授权继续编译候选；原失败证据、阈值、指标和终态保留，不代表验证通过，不改变正式启用、硬件验收或外发资格。')}</div><dl class="facts">${row('原失败任务',`${id}（保留失败终态与原证据）`)}${row('原尝试',intent.attempt)}${row('失败阶段',ex.stage)}${row('失败样本',ex.sample_id)}${row('输出张量',ex.output_name||ex.failed_tensor)}${row('异常指标',ex.metric)}${row('最大绝对误差',details.max_abs_error)}${row('预算',details.budget)}${row('输入尺度',details.input_extent)}${row('P99 绝对误差',details.p99_abs_error)}${row('阈值比较',details.thresholds_checked===false?'未执行（坐标检查先退出）':'未提供')}${row('NMS 比较',details.nms_checked===false?'未执行（不能据此认定检测结果未变化）':'未提供')}${row('原错误代码',ex.original_error_code)}${row('原错误消息',ex.original_message)}${row('ONNX 检查点',`${String(cp.sha256).slice(0,12)}…`)}${row('检查点运行身份',`${String(cp.identity_sha256).slice(0,12)}…`)}${row('失败证据摘要',`${String(ex.failure_digest).slice(0,12)}…`)}${row('原请求编号',intent.requestId)}</dl><label class="check"><input id="sophonQualityAck" type="checkbox"> 我已核对上述原始失败证据、失败阶段和检查点身份，确认仅授权继续编译候选，不把本次确认视为验证通过。</label><div id="sophonQualityError" class="alert err hidden"></div><div class="row end"><button class="btn" onclick="closeModal()">取消</button><button class="btn primary" id="sophonQualitySubmit" disabled>确认风险并继续</button></div>`;
+    modal('确认质量异常并继续编译',html,true);
+    const ack=document.getElementById('sophonQualityAck'),submit=document.getElementById('sophonQualitySubmit'),errorBox=document.getElementById('sophonQualityError');
+    if(!ack||!submit||!errorBox)return;
+    ack.onchange=()=>{submit.disabled=!ack.checked};
+    const showError=message=>{errorBox.textContent=message;errorBox.classList.remove('hidden')};
+    submit.onclick=async()=>{
+      if(!ack.checked||submit.disabled)return;
+      submit.disabled=true;errorBox.classList.add('hidden');
+      try{
+        sessionStorage.setItem(key,JSON.stringify(intent));
+        const latest=await safe(api(`/api/v39/projects/${encodeURIComponent(project)}/deploy/jobs/${encodeURIComponent(id)}`));
+        const current=latest?.sophon_quality_continuation;
+        if(!current?.available||current.decision_id!==intent.decisionId||current.exception?.failure_digest!==intent.failureDigest||current.checkpoint?.sha256!==intent.checkpointSha256)
+          throw new Error('原任务质量异常证据已变化，请刷新后重新确认');
+        const params={...(latest.requested_params||job.requested_params||{})};
+        delete params.sophon_resume_bmodel_from;delete params.sophon_resume_onnx_from;delete params.sophon_diagnostic_sha256;
+        params.sophon_resume_onnx_from=id;
+        const payload={source_id:latest.source_id,target:'sophon',resource_id:latest.resource_id,request_id:intent.requestId,params,
+          sophon_quality_confirmation:{schema:'sophon-quality-continuation-v1',action:'continue_compile',original_job_id:id,attempt:intent.attempt,failure_digest:intent.failureDigest,checkpoint_sha256:intent.checkpointSha256,acknowledged:true}};
+        const response=await window.PlatformCore.withRequestDeadline(signal=>api(`/api/v39/projects/${project}/deploy/jobs`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),signal}),{label:'Sophon 人工确认续转',mutation:true});
+        const submitted=response?.job;
+        if(response?.ok!==true||!submitted?.id||submitted.project_id!==project||submitted.target!=='sophon'||submitted.source_id!==latest.source_id||submitted.requested_params?.sophon_resume_onnx_from!==id||submitted.quality_continuation?.decision_id!==intent.decisionId)
+          throw new Error('Sophon 人工确认续转回执与原任务或决策身份不一致');
+        sessionStorage.removeItem(key);closeModal();
+        if(pid()===project){toast('人工确认续转任务已创建');await window.refreshDeployJobsV39?.();}
+      }catch(error){
+        submit.disabled=false;showError(error?.message||String(error));
+      }
+    };
+  };
+  window.openSophonRiskContinuation=async(id,project,job)=>{
+    job=job||window.versionConversionJob428?.(id)||(state.conv428Jobs||[]).find(item=>String(item?.id)===String(id))||(state.deployJobs||[]).find(item=>String(item?.id)===String(id));
+    const listedRisk=job?.sophon_risk_continuation;
+    if(!listedRisk?.available||pid()!==project)return toast((listedRisk?.reasons||[])[0]||'当前任务不支持确认风险并继续');
+    let risk;
+    try{
+      const call=signal=>api(`/api/v39/projects/${encodeURIComponent(project)}/deploy/jobs/${encodeURIComponent(id)}/risk-continuation/preview`,{signal});
+      risk=window.PlatformCore?.withRequestDeadline?await window.PlatformCore.withRequestDeadline(call,{label:'算能风险完整核验'}):await call();
+    }catch(error){return toast(error?.message||String(error));}
+    if(pid()!==project)return;
+    if(!risk||risk.schema!=='sophon-risk-continuation-v1'||risk.job_id!==id)return toast('算能风险完整核验回执身份不一致');
+    const reasonsHtml=risk.available?'':`<div class="alert err" data-risk-reasons><b>当前记录不满足确认资格</b><ul>${(risk.reasons||[]).map(item=>`<li>${esc(item)}</li>`).join('')}</ul></div>`;
+    const row=(label,value)=>`<div><dt>${esc(label)}</dt><dd>${esc(value??'未提供')}</dd></div>`;
+    const diffs=(risk.risk?.differences||[]).map(item=>`<article class="convert428-quality-warning-row"><dl>${row('阶段',item.stage)}${row('样本',item.sample_id)}${row('输出张量',item.output_name)}${row('差异指标',item.metric)}${row('实际误差',item.actual)}${row('对照参考阈值',item.reference_threshold)}${row('结论','未通过（有差异）')}</dl>${item.message?`<p>${esc(item.message)}</p>`:''}</article>`).join('')||'<p class="muted-line">未提供结构化差异记录；不会据此放行。</p>';
+    const skipped=(risk.risk?.not_executed||[]).map(item=>`<li>${esc(item.stage||'阶段')} · ${esc(item.check||'检查')}：未执行（${esc(item.reason||'未提供原因')}）</li>`).join('');
+    const unfinished=(risk.risk?.unfinished_verifications||[]).map(item=>`<li>${esc(item)}</li>`).join('');
+    const html=`<div data-sophon-risk-dialog>${reasonsHtml}<div class="alert warn"><b>确认风险并继续不会重跑转换，也不代表验证通过</b><span>本次确认仅授权复用原任务同一 attempt 的 BMODEL 与已留存证据，继续同 attempt 归档、正式登记、下载，并自动发送本次登记的单个 BModel 权重到新畅联。原任务失败终态、错误码、真实误差、参考阈值与未执行项保持原样；TPU IR 输出归属仍未确认，不启用权重、不发布整版本、不发送 ONNX 或其他精度/芯片/版本产物。</span></div><dl class="facts">${row('原转换任务',`${id}（保留失败终态与原证据）`)}${row('同一 attempt',risk.attempt||'未提供')}${row('芯片 / 精度',`${risk.chip||'未提供'} / ${risk.precision||'未提供'}`)}${row('风险状态',`TPU IR 输出归属未确认（${risk.risk?.tpu_ir_mapping||'UNCONFIRMED'}）`)}${row('候选张量',(risk.risk?.candidate_names||[]).join('、')||'未提供')}${row('BMODEL 产物',`${risk.artifact?.name||'未提供'} · ${String(risk.artifact?.sha256||'').slice(0,16)||'未提供'}`)}${row('标签顺序',(risk.labels||[]).join('、')||'未提供')}</dl><h4>已记录的真实数值差异（未通过，不代表验证通过）</h4>${diffs}<h4>未执行检查与未完成验证</h4><ul>${skipped}${unfinished}</ul><p class="muted-line">最终 BModel 输出绑定、部署合同、芯片、精度、标签顺序、产物身份、同一 attempt 证据、项目权限与版本状态已由服务端独立核验；缺失或不符将被拒绝。</p><label class="check"><input id="sophonRiskAck" type="checkbox" ${risk.available?'':'disabled'}> 我已核对上述风险、真实数值差异与未执行检查，确认风险并继续；不把本次确认视为验证通过或硬件验收。</label><div id="sophonRiskError" class="alert err hidden"></div><div class="row end"><button class="btn" onclick="closeModal()">取消</button><button class="btn primary" id="sophonRiskSubmit" disabled>确认风险并继续</button></div></div>`;
+    modal('确认算能输出归属风险并继续',html,true);
+    const ack=document.getElementById('sophonRiskAck'),submit=document.getElementById('sophonRiskSubmit'),errorBox=document.getElementById('sophonRiskError');
+    if(!ack||!submit||!errorBox)return;
+    ack.onchange=()=>{submit.disabled=!ack.checked||!risk.available};
+    const showError=message=>{errorBox.textContent=message;errorBox.classList.remove('hidden')};
+    submit.onclick=async()=>{
+      if(!ack.checked||submit.disabled||!risk.available)return;
+      if(pid()!==project){showError('项目已切换，请重新打开当前项目的转换记录。');return;}
+      submit.disabled=true;errorBox.classList.add('hidden');
+      try{
+        const payload={schema:'sophon-risk-continuation-v1',action:'confirm_and_continue',acknowledged:true,expected_attempt:Number(risk.attempt||0),artifact_sha256:String(risk.artifact?.sha256||'')};
+        const call=signal=>api(`/api/v39/projects/${encodeURIComponent(project)}/deploy/jobs/${encodeURIComponent(id)}/risk-continuation`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),signal});
+        const response=window.PlatformCore?.withRequestDeadline?await window.PlatformCore.withRequestDeadline(call,{label:'算能风险确认继续',mutation:true}):await call();
+        if(pid()!==project)return;
+        if(response?.schema!=='sophon-risk-continuation-v1'||response?.job_id!==id||!response?.confirmation?.confirmation_id)
+          throw new Error('算能风险确认继续回执与原任务身份不一致');
+        closeModal();
+        toast(response.send?.status==='sent'?'已确认风险并继续：BModel 已归档登记并发送新畅联':'已确认风险并继续：归档登记与下载状态已更新');
+        const ctx=state.conv428VersionContext;
+        if(document.querySelector(`.convert428[data-version-conversion-aid]`)){await window.refreshVersionConvert428?.(ctx?.aid,ctx?.vid,{quiet:true});}
+        else{await window.refreshDeployJobsV39?.();}
+      }catch(error){
+        submit.disabled=false;showError(error?.message||String(error));
+      }
+    };
+  };
+  window.reconcileSophonRiskContinuation=async(id,project)=>{
+    const job=window.versionConversionJob428?.(id)||(state.conv428Jobs||[]).find(item=>String(item?.id)===String(id))||(state.deployJobs||[]).find(item=>String(item?.id)===String(id));
+    const risk=job?.sophon_risk_continuation;
+    if(!risk||!['sending','unknown'].includes(String(risk.send?.status||''))||pid()!==project)return toast('当前记录没有待核对的原权重发送');
+    try{
+      const payload={schema:'sophon-risk-continuation-v1',action:'confirm_and_continue',acknowledged:true,expected_attempt:Number(risk.attempt||0),artifact_sha256:String(risk.artifact?.sha256||'')};
+      const call=signal=>api(`/api/v39/projects/${encodeURIComponent(project)}/deploy/jobs/${encodeURIComponent(id)}/risk-continuation`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),signal});
+      const response=window.PlatformCore?.withRequestDeadline?await window.PlatformCore.withRequestDeadline(call,{label:'算能原权重只读核对',mutation:true}):await call();
+      if(pid()!==project)return;
+      if(response?.schema!=='sophon-risk-continuation-v1'||response?.job_id!==id)throw new Error('核对回执身份不一致');
+      toast(response.send?.status==='sent'?'原权重已只读核对并更新为已发送':'原权重仍在核对中，保持待核验，未重复发送');
+      if(document.querySelector(`.convert428[data-version-conversion-aid]`)){const ctx=state.conv428VersionContext;await window.refreshVersionConvert428?.(ctx?.aid,ctx?.vid,{quiet:true});}
+      else{await window.refreshDeployJobsV39?.();}
+    }catch(error){toast(error?.message||String(error));}
   };
   window.refreshDeployLog=async id=>{const txt=await safe(api(`/api/v39/projects/${pid()}/deploy/jobs/${id}/log`))||'';const raw=String(txt);state.deployLogRaw={id:String(id),text:raw};const p=document.getElementById('deployLogText');if(p){p.textContent=cleanDeployLogText(raw);p.scrollTop=p.scrollHeight}};
 
@@ -4021,7 +4239,7 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
     if(!Number.isInteger(priority)||priority<1||priority>999){toast('任务优先级必须是 1~999 的整数，1 为最高优先级');return null}
     return priority;
   };
-  const statusText428=s=>({queued:'排队中',waiting:'等待资源',pending:'等待中',starting:'启动中',running:'训练中',pausing:'暂停中',paused:'已暂停',resuming:'恢复中',stopping:'停止中',cancel_requested:'取消中',done:'已完成',finished:'已完成',completed:'已完成',succeeded:'已完成',success:'已完成',failed:'失败',stopped:'已停止',cancelled:'已取消',canceled:'已取消'})[String(s||'').toLowerCase()]||s||'-';
+  const statusText428=s=>({queued:'排队中',waiting:'等待资源',pending:'等待中',starting:'启动中',running:'训练中',pausing:'暂停中',paused:'已暂停',resuming:'恢复中',stopping:'停止中',cancel_requested:'取消中',done:'已完成',finished:'已完成',completed:'已完成',succeeded:'已完成',success:'已完成',failed:'失败',stopped:'已停止',cancelled:'已取消',canceled:'已取消',candidate_ready:'候选已生成',partial_success:'部分完成'})[String(s||'').toLowerCase()]||s||'-';
   const statusPill428=s=>{const value=String(s||'').toLowerCase();return `<span class="pill ${['done','finished','completed','succeeded','success'].includes(value)?'ok':['failed','stopped','cancelled','canceled'].includes(value)?'err':value==='paused'?'blue':'warn'}">${esc(statusText428(value))}</span>`};
   function metricVersion428(v){
     const direct=Number(v?.accuracy);if(Number.isFinite(direct))return direct;
@@ -4139,7 +4357,7 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
   function conversionHardware428(job){
     if(job?.target==='cambricon'&&job.execution_evidence?.magicmind?.deserialized===true)return '<div class="alert soft convert428-hardware"><b>离线编译完成 · 板端待验证</b><span>MagicMind 模型已独立加载，可下载供授权测试使用。</span></div>';
     if(job?.target==='sophon'&&['converted_unverified','converted','blocked_by_hardware'].includes(String(job?.validation_status||job?.status||'')))return '<div class="alert warn convert428-hardware"><b>转换完成 · 待板端验证</b><span>BMODEL 已生成；未实机验证，编译成功不代表板端运行通过。</span></div>';const rockchip=['rockchip','rknn'].includes(String(job?.target||'').toLowerCase()),verified=Boolean(job?.hardware_verified),evidence=job?.hardware_verification||{},chip=String(evidence.chip||job?.params?.chip||'').toUpperCase();if(!rockchip)return'';if(verified)return `<div class="alert ok convert428-hardware"><b>RKNN 实机已验证</b><span>${esc(chip||'Rockchip')} · ${esc(evidence.node_id||'-')}${Number.isFinite(Number(evidence.inference_ms))?` · 推理 ${Number(evidence.inference_ms).toFixed(2)} ms`:''}${Number.isFinite(Number(evidence.output_count))?` · 输出 ${Number(evidence.output_count)} 组`:''}</span></div>`;const states=[job?.validation_status,job?.conversion_status,job?.status,job?.stage].map(x=>String(x||'').toLowerCase());return states.some(value=>['converted_unverified','converted','blocked_by_hardware'].includes(value)||value.includes('等待目标硬件验证'))?'<div class="alert warn convert428-hardware"><b>转换完成 · 待板端验证</b><span>RKNN 文件已生成；完成匹配芯片的 RKNNLite 实机推理后才升级为硬件已验证。</span></div>':''}
-  function conversionActions428(job){const status=String(job?.status||'').toLowerCase(),active=conversionActive428(status),deletable=['failed','stopped','cancelled','blocked_by_environment'].includes(status),rockchip=['rockchip','rknn'].includes(String(job?.target||'').toLowerCase()),verified=Boolean(job?.hardware_verified),chip=String(job?.params?.chip||'').toLowerCase(),states=[job?.validation_status,job?.conversion_status,job?.status,job?.stage].map(x=>String(x||'').toLowerCase()),awaitingHardware=states.some(value=>['converted_unverified','converted','blocked_by_hardware'].includes(value)||value.includes('等待目标硬件验证')),canVerify=rockchip&&['done','blocked_by_hardware'].includes(status)&&!verified&&awaitingHardware&&['rk3568','rk3576'].includes(chip);return `<div class="row convert428-actions"><button class="btn mini" onclick="openDeployLog('${esc(job.id)}')">日志</button>${verified?`<button class="btn mini" onclick="openRknnAcceptanceReport('${esc(job.id)}')">验收报告</button>`:''}${canVerify?`<button class="btn mini primary" onclick="openRknnHardwareVerify('${esc(job.id)}')">板端验证</button>`:''}${active?`<button class="btn mini danger" onclick="stopDeployJob('${esc(job.id)}')">停止</button>`:''}${job?.package_url?`<a class="btn mini" href="${esc(job.package_url)}">${job.target==='cambricon'?'下载离线产物':'下载部署包'}</a>`:''}${deletable?`<button class="btn mini danger" onclick="deleteDeployJob('${esc(job.id)}')">删除</button>`:''}</div>`}
+  function conversionActions428(job){const status=String(job?.status||'').toLowerCase(),active=conversionActive428(status),deletable=['failed','stopped','cancelled','blocked_by_environment'].includes(status)||status==='candidate_ready',rockchip=['rockchip','rknn'].includes(String(job?.target||'').toLowerCase()),verified=Boolean(job?.hardware_verified),chip=String(job?.params?.chip||'').toLowerCase(),states=[job?.validation_status,job?.conversion_status,job?.status,job?.stage].map(x=>String(x||'').toLowerCase()),awaitingHardware=states.some(value=>['converted_unverified','converted','blocked_by_hardware'].includes(value)||value.includes('等待目标硬件验证')),canVerify=rockchip&&['done','blocked_by_hardware'].includes(status)&&!verified&&awaitingHardware&&['rk3568','rk3576'].includes(chip);return `<div class="row convert428-actions">${job?.sophon_risk_continuation?.available?`<button class="btn mini primary" data-risk-trigger="${esc(job.id)}" onclick="openSophonRiskContinuation('${esc(job.id)}',pid())">确认风险并继续</button>`:''}${['sending','unknown'].includes(String(job?.sophon_risk_continuation?.send?.status||''))?`<button class="btn mini" data-risk-reconcile="${esc(job.id)}" onclick="reconcileSophonRiskContinuation('${esc(job.id)}',pid())">核对发送结果</button>`:''}${job?.sophon_risk_continuation?.download?.status==='available'&&job.sophon_risk_continuation.download.url?`<a class="btn mini" data-risk-download="${esc(job.id)}" href="${esc(job.sophon_risk_continuation.download.url)}">下载 BModel</a>`:''}${job?.sophon_quality_continuation?.available&&!job.sophon_quality_continuation.existing_job_id?`<button class="btn mini primary" onclick="openSophonQualityContinuation('${esc(job.id)}',pid())">确认风险并继续</button>`:''}<button class="btn mini" onclick="openDeployLog('${esc(job.id)}')">日志</button>${verified?`<button class="btn mini" onclick="openRknnAcceptanceReport('${esc(job.id)}')">验收报告</button>`:''}${canVerify?`<button class="btn mini primary" onclick="openRknnHardwareVerify('${esc(job.id)}')">板端验证</button>`:''}${active?`<button class="btn mini danger" onclick="stopDeployJob('${esc(job.id)}')">停止</button>`:''}${job?.package_url?`<a class="btn mini" href="${esc(job.package_url)}">${job.target==='cambricon'?'下载离线产物':'下载部署包'}</a>`:''}${deletable?`<button class="btn mini danger" onclick="deleteDeployJob('${esc(job.id)}')">删除</button>`:''}</div>`}
   function rememberVersionConversion428(aid,vid,r){state.conv428VersionContext={aid:String(aid||''),vid:String(vid||'')};state.conv428Jobs=Array.isArray(r?.items)?r.items:[];return r}
   window.versionConversionJob428=id=>(state.conv428Jobs||[]).find(job=>String(job?.id||'')===String(id||''))||null;
 
@@ -4148,7 +4366,7 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
     const fields=[['CSC 请求',conversionCscName428(requested.csc?.preset||params.csc?.requested?.preset||params.csc?.preset)],['CSC 执行位置',facts.csc?.execution_location||params.csc?.execution_location||'历史未记录'],['CSC 实际应用',facts.csc?.applied===true?'已应用（设备验证另计）':facts.csc?'未应用到设备':'历史未记录'],['模型输入颜色',params.input_color_order?.toUpperCase()||'未记录'],['源模型颜色',params.source_color_order?.toUpperCase()||'未记录'],['颜色适配验证',facts.color_adapter?.verified?'ONNX Runtime数值验证通过':facts.color_adapter?.status==='legacy_unknown'?'历史未记录':facts.color_adapter?.applied?'已适配，待校验':'未应用'],['用户请求',requested.precision],['后端决议',params.precision],['编译模式',facts.compiler_precision],['产物精度',facts.artifact_precision||'未核验'],['源训练精度',facts.source_training_precision],['ONNX',facts.onnx_export==='reused_existing_onnx'?'复用已有文件；未重新应用导出参数':facts.onnx_export==='exported'?'已导出':'未记录']];
     return `<details class="convert428-evidence"><summary>执行参数与证据</summary><dl>${fields.map(([key,value])=>`<div><dt>${esc(key)}</dt><dd>${esc(value||'未记录')}</dd></div>`).join('')}</dl><pre class="log small-log">${esc(JSON.stringify({source_model:{name:job.source_name||'历史未记录',...(job.source_identity||{})},requested_parameters:requested,effective_parameters:params,execution_evidence:facts},null,2))}</pre></details>`;
   }
-  function conversionHistoryControls428(aid,vid,r){const view=conversionHistoryView428(aid,vid),f=view.filters;const select=(key,title,values)=>`<label>${title}<select class="select" name="${key}" onchange="queryVersionConversionHistory428(this)"><option value="">全部</option>${values.map(([value,label])=>`<option value="${value}" ${f[key]===value?'selected':''}>${label}</option>`).join('')}</select></label>`;return `<form class="convert428-history-filters" onsubmit="event.preventDefault();queryVersionConversionHistory428(this)">${select('status','状态',[['queued','排队中'],['waiting_resource','等待资源'],['running','转换中'],['done','转换完成'],['blocked_by_hardware','待板端验证'],['blocked_by_environment','环境不可用'],['failed','失败'],['cancelled','已取消'],['stopped','已停止']])}${select('target','设备',[['onnx','ONNX'],['sophon','算能'],['rockchip','RKNN'],['ascend','Ascend'],['tensorrt','TensorRT'],['paddle_inference','Paddle'],['cambricon','寒武纪 MagicMind']])}<label>芯片<input class="input" name="chip" value="${esc(f.chip||'')}" oninput="queryVersionConversionHistory428(this)" placeholder="例如 bm1688"></label>${select('precision','精度',[['fp16','FP16'],['fp32','FP32'],['int8','INT8']])}${select('csc','CSC',['none','device_default','bt601_limited','bt601_full','bt709_limited','bt709_full','legacy_unknown'].map(value=>[value,conversionCscName428(value)]))}<label>开始日期<input class="input" type="date" name="created_from" value="${esc(f.created_from||'')}" onchange="queryVersionConversionHistory428(this)"></label><label>截止日期<input class="input" type="date" name="created_to" value="${esc(f.created_to||'')}" onchange="queryVersionConversionHistory428(this)"></label><button type="button" class="btn" onclick="resetVersionConversionHistory428(this)">重置</button></form><div data-history-notice role="status">${r.complete===false||Number(r.unreadable_count)>0?`<span class="alert warn">历史记录未完整读取；无法读取 ${Number(r.unreadable_count||0)} 条，以下不代表全部历史。</span>`:''}</div>`}
+  function conversionHistoryControls428(aid,vid,r){const view=conversionHistoryView428(aid,vid),f=view.filters;const select=(key,title,values)=>`<label>${title}<select class="select" name="${key}" onchange="queryVersionConversionHistory428(this)"><option value="">全部</option>${values.map(([value,label])=>`<option value="${value}" ${f[key]===value?'selected':''}>${label}</option>`).join('')}</select></label>`;return `<form class="convert428-history-filters" onsubmit="event.preventDefault();queryVersionConversionHistory428(this)">${select('status','状态',[['queued','排队中'],['waiting_resource','等待资源'],['running','转换中'],['done','转换完成'],['candidate_ready','候选已生成'],['blocked_by_hardware','待板端验证'],['blocked_by_environment','环境不可用'],['failed','失败'],['cancelled','已取消'],['stopped','已停止']])}${select('target','设备',[['onnx','ONNX'],['sophon','算能'],['rockchip','RKNN'],['ascend','Ascend'],['tensorrt','TensorRT'],['paddle_inference','Paddle'],['cambricon','寒武纪 MagicMind']])}<label>芯片<input class="input" name="chip" value="${esc(f.chip||'')}" oninput="queryVersionConversionHistory428(this)" placeholder="例如 bm1688"></label>${select('precision','精度',[['fp16','FP16'],['fp32','FP32'],['int8','INT8']])}${select('csc','CSC',['none','device_default','bt601_limited','bt601_full','bt709_limited','bt709_full','legacy_unknown'].map(value=>[value,conversionCscName428(value)]))}<label>开始日期<input class="input" type="date" name="created_from" value="${esc(f.created_from||'')}" onchange="queryVersionConversionHistory428(this)"></label><label>截止日期<input class="input" type="date" name="created_to" value="${esc(f.created_to||'')}" onchange="queryVersionConversionHistory428(this)"></label><button type="button" class="btn" onclick="resetVersionConversionHistory428(this)">重置</button></form><div data-history-notice role="status">${r.complete===false||Number(r.unreadable_count)>0?`<span class="alert warn">历史记录未完整读取；无法读取 ${Number(r.unreadable_count||0)} 条，以下不代表全部历史。</span>`:''}</div>`}
   window.queryVersionConversionHistory428=element=>{const root=element.closest('.convert428'),aid=root.dataset.versionConversionAid,vid=root.dataset.versionConversionVid,view=conversionHistoryView428(aid,vid),form=element.tagName==='FORM'?element:element.closest('form');const data=new FormData(form);view.filters=Object.fromEntries([...data].filter(([,value])=>String(value).trim()).map(([key,value])=>[key,String(value).trim()]));view.page=1;view.import_page=1;view.epoch++;view.controller?.abort();clearTimeout(view.timer);window.PollRegistryRuntime?.clear?.(versionConversionPollKey428(aid,vid));const notice=root.querySelector('[data-history-notice]');if(notice)notice.textContent='正在按完整条件查询…';view.timer=setTimeout(()=>window.refreshVersionConvert428(aid,vid,{quiet:true}),180)};
   window.resetVersionConversionHistory428=element=>{const root=element.closest('.convert428'),aid=root.dataset.versionConversionAid,vid=root.dataset.versionConversionVid,view=conversionHistoryView428(aid,vid);view.filters={};view.page=1;view.import_page=1;return window.refreshVersionConvert428(aid,vid,{quiet:true})};
   window.pageVersionConversionHistory428=(aid,vid,page)=>{const view=conversionHistoryView428(aid,vid);view.page=Math.max(1,Number(page)||1);return window.refreshVersionConvert428(aid,vid,{quiet:true})};
@@ -4179,7 +4397,7 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
     const importsTable=rows.length?`<div class="table-wrap"><table class="table"><thead><tr><th>文件</th><th>格式 / 目标</th><th>芯片</th><th>外部版本 / Weight</th><th>归档状态</th><th>外部时间</th></tr></thead><tbody>${rows.map(row=>`<tr><td>${esc(row.file_name)} · ${esc(row.size_bytes??'未知')} 字节</td><td>${esc(row.format||'—')} / ${esc(row.target||'—')}</td><td>${esc(row.chip_code||'—')}</td><td>${esc(row.external_version_id||'—')} / ${esc(row.external_weight_id||'—')}</td><td>${esc(row.available?'当前可用':row.current_status==='HISTORICAL'?'历史归档':row.current_status==='CONTENT_UNVERIFIED'?'当前摘要未验证':(row.storage_status||'不可用'))} ${esc(row.storage_error||'')}</td><td>${esc(row.external_updated_at||row.external_created_at||'—')}</td></tr>`).join('')}</tbody></table></div>`:'';
     return `${diagnostics}<section><h3>新畅联导入产物</h3>${imports.error?`<p role="alert">${esc(imports.error)}</p>`:imports.filtered_out_by_status?'<p>当前筛选仅显示本平台转换任务</p>':rows.length?importsTable:'<p>当前筛选没有导入产物</p>'}${page>1||imports.has_more?`<div class="row"><button class="btn" ${page<=1?'disabled':''} onclick="pageVersionImports428(this,${page-1})">上一页</button><span>第 ${page} 页 · 共 ${Number(imports.total||0)} 条</span><button class="btn" ${imports.has_more?'':'disabled'} onclick="pageVersionImports428(this,${page+1})">下一页</button></div>`:''}</section>`;
   }
-  function historyHtml428(aid,vid,r){const rows=r?.items||[],v=r?.version||{},activeCount=rows.filter(j=>conversionActive428(j?.status)).length,doneCount=rows.filter(j=>['done','blocked_by_hardware'].includes(String(j?.status||'').toLowerCase())).length;rememberVersionConversion428(aid,vid,r);return `<div class="convert428 convert428-v2" data-version-conversion-aid="${esc(aid)}" data-version-conversion-vid="${esc(vid)}"><div class="convert428-top"><div><span class="convert428-eyebrow">算法版本转换</span><b>${esc(v.version_name||'-')}</b><small>${esc(v.model_name||'')}</small></div><div class="row"><button class="btn" onclick="refreshVersionConvert428('${aid}','${vid}')">刷新</button>${String(v.stored_path||'').trim()?`<button class="btn primary" onclick="openNewConvert428('${aid}','${vid}')">＋ 新建转换</button>`:''}</div></div><div class="convert428-summary"><div><span>筛选结果总数</span><b>${Number(r.total??rows.length)}</b></div><div><span>本页进行中</span><b>${activeCount}</b></div><div><span>本页已产生产物</span><b>${doneCount}</b></div></div>${versionImportsHtml428(r)}${conversionHistoryControls428(aid,vid,r)}${rows.length?`<div class="convert428-job-list">${rows.map(j=>{const progress=conversionProgress428(j),status=String(j.status||'').toLowerCase(),chip=String(j.params?.chip||j.params?.soc_version||'').toUpperCase(),precision=String(j.params?.precision||'').toUpperCase();return `<article class="convert428-job status-${esc(status)}" data-conversion-job-id="${esc(j.id)}" data-conversion-status="${esc(status)}"><header><div class="convert428-job-title"><b>${esc(j.target_name||TARGET_NAMES428[j.target]||j.target)}</b>${chip?`<em>${esc(chip)}</em>`:''}</div>${statusPill428(j.status)}</header><div class="convert428-job-meta"><span><i>资源</i><b>${esc(j.resource_name||'-')}</b></span><span><i>目标请求</i><b>${esc(precision||'-')}</b></span><span><i>输入颜色</i><b>${esc(j.params?.input_color_order?.toUpperCase()||'未记录')}</b></span><span><i>CSC</i><b>${esc(conversionCscName428(j.params?.csc?.preset))}</b></span><span><i>创建时间</i><b>${dt428(j.created_at)}</b></span></div><div class="convert428-progress-row"><div class="convert428-progress"><i data-conversion-progress data-progress="${progress.toFixed(2)}" style="width:${progress}%"></i></div><strong data-conversion-percent>${Math.round(progress)}%</strong></div><p data-conversion-message>${esc(conversionPhase428(j))}</p>${conversionHardware428(j)}<details class="convert428-job-details"><summary>展开转换参数与产物</summary>${conversionEvidenceHtml428(j)}<div class="convert428-outputs">${deployOutput428(j)}</div></details>${conversionActions428(j)}</article>`}).join('')}</div>`:`<div class="convert428-empty"><b>${Object.keys(conversionHistoryView428(aid,vid).filters).length?'当前筛选没有转换记录':'这个版本还没有转换记录'}</b><span>${String(v.stored_path||'').trim()?'选择目标格式和已检测资源后即可开始转换':'本版本没有可用模型产物，无法进行部署转换'}</span>${String(v.stored_path||'').trim()?`<button class="btn primary" onclick="openNewConvert428('${aid}','${vid}')">选择转换目标</button>`:''}</div>`}${conversionHistoryPager428(aid,vid,r)}</div>`}
+  function historyHtml428(aid,vid,r){const rows=r?.items||[],v=r?.version||{},activeCount=rows.filter(j=>conversionActive428(j?.status)).length,doneCount=rows.filter(j=>['done','blocked_by_hardware'].includes(String(j?.status||'').toLowerCase())).length;rememberVersionConversion428(aid,vid,r);return `<div class="convert428 convert428-v2" data-version-conversion-aid="${esc(aid)}" data-version-conversion-vid="${esc(vid)}"><div class="convert428-top"><div><span class="convert428-eyebrow">算法版本转换</span><b>${esc(v.version_name||'-')}</b><small>${esc(v.model_name||'')}</small></div><div class="row"><button class="btn" onclick="refreshVersionConvert428('${aid}','${vid}')">刷新</button>${String(v.stored_path||'').trim()?`<button class="btn primary" onclick="openNewConvert428('${aid}','${vid}')">＋ 新建转换</button>`:''}</div></div><div class="convert428-summary"><div><span>筛选结果总数</span><b>${Number(r.total??rows.length)}</b></div><div><span>本页进行中</span><b>${activeCount}</b></div><div><span>本页已产生产物</span><b>${doneCount}</b></div></div>${versionImportsHtml428(r)}${conversionHistoryControls428(aid,vid,r)}${rows.length?`<div class="convert428-job-list">${rows.map(j=>{const progress=conversionProgress428(j),status=String(j.status||'').toLowerCase(),chip=String(j.params?.chip||j.params?.soc_version||'').toUpperCase(),precision=String(j.params?.precision||'').toUpperCase();return `<article class="convert428-job status-${esc(status)}" data-conversion-job-id="${esc(j.id)}" data-conversion-status="${esc(status)}"><header><div class="convert428-job-title"><b>${esc(j.target_name||TARGET_NAMES428[j.target]||j.target)}</b>${chip?`<em>${esc(chip)}</em>`:''}</div>${statusPill428(j.status)}</header><div class="convert428-job-meta"><span><i>资源</i><b>${esc(j.resource_name||'-')}</b></span><span><i>目标请求</i><b>${esc(precision||'-')}</b></span><span><i>输入颜色</i><b>${esc(j.params?.input_color_order?.toUpperCase()||'未记录')}</b></span><span><i>CSC</i><b>${esc(conversionCscName428(j.params?.csc?.preset))}</b></span><span><i>创建时间</i><b>${dt428(j.created_at)}</b></span></div><div class="convert428-progress-row"><div class="convert428-progress"><i data-conversion-progress data-progress="${progress.toFixed(2)}" style="width:${progress}%"></i></div><strong data-conversion-percent>${Math.round(progress)}%</strong></div><p data-conversion-message>${esc(conversionPhase428(j))}</p>${conversionHardware428(j)}${sophonWarningSummary428(j)}${sophonRiskStatus428(j)}<details class="convert428-job-details"><summary>展开转换参数与产物</summary>${sophonWarningDetails428(j)}${conversionEvidenceHtml428(j)}<div class="convert428-outputs">${deployOutput428(j)}</div></details>${conversionActions428(j)}</article>`}).join('')}</div>`:`<div class="convert428-empty"><b>${Object.keys(conversionHistoryView428(aid,vid).filters).length?'当前筛选没有转换记录':'这个版本还没有转换记录'}</b><span>${String(v.stored_path||'').trim()?'选择目标格式和已检测资源后即可开始转换':'本版本没有可用模型产物，无法进行部署转换'}</span>${String(v.stored_path||'').trim()?`<button class="btn primary" onclick="openNewConvert428('${aid}','${vid}')">选择转换目标</button>`:''}</div>`}${conversionHistoryPager428(aid,vid,r)}</div>`}
 
   function replaceVersionConversionBody428(aid,vid,r){const root=versionConversionRoot428(aid,vid),body=root?.closest('.modal-body');if(!body)return false;const expanded=new Map([...root.querySelectorAll('[data-conversion-job-id]')].map(card=>[card.dataset.conversionJobId,[...card.querySelectorAll('details')].map(detail=>detail.open)]));body.innerHTML=historyHtml428(aid,vid,r);for(const card of body.querySelectorAll('[data-conversion-job-id]')){const values=expanded.get(card.dataset.conversionJobId);if(values)[...card.querySelectorAll('details')].forEach((detail,i)=>detail.open=values[i]===true)}return true}
   function patchVersionConversionLive428(aid,vid,r){
@@ -8371,7 +8589,7 @@ window.editModelConfigV35 = window.editModelConfigV35 || ((id)=>window.openModel
   const write416=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}};
   const targetKind416=t=>({onnx:'ultralytics',paddle_inference:'paddle',tensorrt:'tensorrt',sophon:'sophon',ascend:'ascend',rockchip:'rockchip'}[t]||t);
   const targetLabel416=t=>({onnx:'通用 ONNX',paddle_inference:'Paddle Inference',tensorrt:'NVIDIA TensorRT',ascend:'华为 Atlas / Ascend',rockchip:'瑞芯微 RKNN',sophon:'算能 Sophon',cambricon:'寒武纪 MagicMind'})[t]||t;
-  const targetOutput416=t=>({onnx:'输出 .onnx',paddle_inference:'输出 .pdmodel / .pdiparams',tensorrt:'输出 .engine',ascend:'输出 .om',rockchip:'输出 .rknn',sophon:'输出 .bmodel',cambricon:'输出 .mm_model'})[t]||'生成部署产物';
+  const targetOutput416=t=>({onnx:'输出 .onnx',paddle_inference:'输出 .pdmodel / .pdiparams',tensorrt:'输出 .engine',ascend:'输出 .om',rockchip:'输出 .rknn',sophon:'输出 .bmodel',cambricon:'输出 .magicmind'})[t]||'生成部署产物';
   const statusLabel416=s=>({ready:'可用',missing:'不可用',unchecked:'未检测',configured:'待检测'}[s]||s||'未知');
   const matching416=(rows,t)=>(rows||[]).filter(x=>(x.targets||[]).includes(t)||String(x.kind||'').toLowerCase()===targetKind416(t));
   async function resources416(){return window.loadVersionConversionResources428(false)}
@@ -8390,7 +8608,7 @@ window.editModelConfigV35 = window.editModelConfigV35 || ((id)=>window.openModel
   }
   function resourceStatusHtml416(rows,target){
     if(!rows.length)return `<div class="convert428-resource-status-empty"><b>尚未配置 ${esc(targetLabel416(target))} 转换资源</b><span>请到“高级功能 → 模型转换环境”新增本机工具链或远程转换服务器，再执行检测。</span></div>`;
-    return rows.map(r=>{const ready=r.status==='ready'&&(r.targets||[]).includes(target)&&(!r.detection||r.detection.state==='available'),detail=r.message||(!ready?'请执行资源检测并确认目标能力':'可以创建真实转换任务'),chips=['rockchip','sophon'].includes(target)?(r.supported_chips||[]).map(x=>String(x||'').toUpperCase()).filter(Boolean):[],capability=chips.length?`支持芯片：${chips.join(' / ')}`:'';return `<div class="convert428-resource-status-row ${ready?'ready':'not-ready'}"><div><b>${esc(r.name||r.id||'未命名资源')}</b><span>${esc(r.mode==='agent'?'服务节点 Agent':r.mode==='remote'?'远程服务器':'本机')} · ${esc(r.detection?({available:'可用',checking:'检测中',not_checked:'未检测',expired:'状态已过期',unavailable:'不可用',failed:'检测失败'}[r.detection.state]||statusLabel416(r.status)):statusLabel416(r.status))}${r.detection?.checked_at?` · 检测时间 ${esc(r.detection.checked_at)}`:''}${r.version?` · ${esc(r.version)}`:''}</span></div><p>${esc(detail)}${capability?` · ${esc(capability)}`:''}</p></div>`}).join('');
+    return rows.map(r=>{const ready=r.status==='ready'&&(r.targets||[]).includes(target)&&(!r.detection||r.detection.state==='available'),detail=r.message||(!ready?'请执行资源检测并确认目标能力':'可以创建真实转换任务'),chips=['rockchip','sophon','cambricon'].includes(target)?(r.supported_chips||[]).map(x=>String(x||'').toUpperCase()).filter(Boolean):[],capability=chips.length?`支持芯片：${chips.join(' / ')}`:'';return `<div class="convert428-resource-status-row ${ready?'ready':'not-ready'}"><div><b>${esc(r.name||r.id||'未命名资源')}</b><span>${esc(r.mode==='agent'?'服务节点 Agent':r.mode==='remote'?'远程服务器':'本机')} · ${esc(r.detection?({available:'可用',checking:'检测中',not_checked:'未检测',expired:'状态已过期',unavailable:'不可用',failed:'检测失败'}[r.detection.state]||statusLabel416(r.status)):statusLabel416(r.status))}${r.detection?.checked_at?` · 检测时间 ${esc(r.detection.checked_at)}`:''}${r.version?` · ${esc(r.version)}`:''}</span></div><p>${esc(detail)}${capability?` · ${esc(capability)}`:''}</p></div>`}).join('');
   }
   function refreshConvertTargetFields428(target){
     const show=(id,visible)=>{const node=document.getElementById(id);if(node)node.hidden=!visible};
@@ -8421,9 +8639,9 @@ window.editModelConfigV35 = window.editModelConfigV35 || ((id)=>window.openModel
       const training=String(defaults.training_precision||'').toUpperCase()||'未知';
       const actual=String(precision?.value||'').toUpperCase()||'未选择';
       const size=defaults.input_height&&defaults.input_width?`${defaults.input_width} × ${defaults.input_height}`:defaults.input_size||'未记录';
-      sourceNote.textContent=target==='cambricon'?'MLU370-S4 · 640 × 640 · 批量 1 · FP16 编译。产物可归档下载，板端待验证。':`源训练 ${training} · ${size} px；目标请求 ${actual}。`+(target==='onnx'?'已有 ONNX 将保留原图；导出选项仅用于重新导出 PT。':'训练精度与目标编译精度分别生效。');
+      sourceNote.textContent=target==='cambricon'?'MLU370 系列 · mtp_372 · 640 / 800 静态输入 · 批量 1 · FP16 编译。产物可归档下载，具体型号板端待验证':`源训练 ${training} · ${size} px；目标请求 ${actual}。`+(target==='onnx'?'已有 ONNX 将保留原图；导出选项仅用于重新导出 PT。':'训练精度与目标编译精度分别生效。');
     }
-    const int8=['rockchip','sophon'].includes(target)&&(precision?.value||'fp16')==='int8';
+    const int8=['rockchip','sophon','cambricon'].includes(target)&&(precision?.value||'fp16')==='int8';
     if(panel)panel.hidden=!int8;
     const dataset=document.getElementById('conv428CalibrationDataset');
     if(dataset&&!dataset.options.length){const rows=state.datasets||[];dataset.innerHTML=rows.length?rows.map(x=>`<option value="${esc(x.id||'default')}">${esc(x.name||x.id||'默认数据集')}</option>`).join(''):'<option value="default">默认数据集</option>';const wanted=state.datasetId||'default';dataset.value=[...dataset.options].some(option=>option.value===wanted)?wanted:(dataset.options[0]?.value||'default')}
@@ -8451,9 +8669,17 @@ window.editModelConfigV35 = window.editModelConfigV35 || ((id)=>window.openModel
   let conversionDetectFlight416=null;
   function chipDisplayName428(row){const name=String(row?.name||row?.code||row?.id||'');if(/^[0-9a-f]{8}-[0-9a-f-]{20,}$/i.test(name)||/^[0-9a-f]{16,}$/i.test(name)){const code=String(row?.code||row?.sdk_code||'').trim();return code?code.toUpperCase():name}return name}
   window.chipDisplayName428=chipDisplayName428;
+  function mlu370Family428(value){const text=String(value||'').trim().toLowerCase().replace(/[\s_]+/g,'-');return ['mlu370','mlu370-s4','mlu370-s8','mlu370-x4','mlu370-x8'].includes(text)?'mlu370':''}
+  function isMlu370ChipRow428(row){const code=mlu370Family428(row?.code)||mlu370Family428(row?.name);const sdk=mlu370Family428(row?.sdk_code)||(String(row?.sdk_code||'').trim().toLowerCase()==='mtp_372'?'mlu370':'');return code==='mlu370'&&sdk==='mlu370'}
   function conversionChipOptions428(target,resource){
     const vendor=document.querySelector('input[name="conv428Target"]:checked')?.dataset?.vendorId;
-    return (state.conv428Catalog?.chips||[]).filter(c=>c.vendor_id===vendor).map(c=>({value:c.id,label:chipDisplayName428(c),enabled:c.enabled!==false}));
+    const rows=(state.conv428Catalog?.chips||[]).filter(c=>c.vendor_id===vendor);
+    if(target!=='cambricon')return rows.map(c=>({value:c.id,label:chipDisplayName428(c),enabled:c.enabled!==false}));
+    const family=rows.filter(c=>isMlu370ChipRow428(c));
+    const preferred=family.find(c=>c.enabled!==false&&String(c.code||'').trim().toLowerCase()==='mlu370'&&String(c.sdk_code||'').trim().toLowerCase()==='mlu370')||
+      family.find(c=>c.enabled!==false&&String(c.name||'').trim().toLowerCase()==='mlu370')||
+      family.find(c=>c.enabled!==false)||family[0];
+    return preferred?[{value:preferred.id,label:'MLU370',enabled:preferred.enabled!==false}]:[];
   }
   function conversionChipEvidence428(option,resource){
     if(!option.enabled)return {label:'已停用',reason:'本地芯片字典已停用'};
@@ -8627,7 +8853,7 @@ window.editModelConfigV35 = window.editModelConfigV35 || ((id)=>window.openModel
     refreshConvertCalibration428();
     const chosenPrecision=document.getElementById('conv428Precision');
     const submit=document.querySelector('.convert428-create [data-convert-submit]');
-    if(submit)submit.disabled=!!document.querySelector('input[name="conv428Target"]:checked')?.dataset?.vendorId||state.conv428SourceReady===false||conversionResourcesLoading416||state.conv428ResourcesCurrent!==true||!selected||(['rockchip','sophon'].includes(target)&&!options.length)||!chosenPrecision?.value||Boolean(chosenPrecision.selectedOptions?.[0]?.disabled);
+    if(submit)submit.disabled=!!document.querySelector('input[name="conv428Target"]:checked')?.dataset?.vendorId||state.conv428SourceReady===false||conversionResourcesLoading416||state.conv428ResourcesCurrent!==true||!selected||(['rockchip','sophon','cambricon'].includes(target)&&!options.length)||!chosenPrecision?.value||Boolean(chosenPrecision.selectedOptions?.[0]?.disabled);
     if(status)status.innerHTML=conversionResourcesLoading416?'<div class="loading">正在读取最新部署资源与芯片能力…</div>':state.conv428ResourcesCurrent!==true?'<div class="alert err">无法获取最新资源信息，请点击“刷新资源”。</div>':resourceStatusHtml416(configured,target);
     if(warn){
       if(conversionResourcesLoading416)warn.textContent='正在从服务器核验部署资源及可用芯片…';

@@ -328,7 +328,7 @@ onBeforeUnmount(() => controller.abort());
     </section>
     <AiPromptSettings :models="models" :prompts="prompts" :loading="loadingPrompts" :load-error="promptLoadError" :updated="promptsUpdated" @refresh="reloadPrompts" @retry="reloadPrompts" />
 
-    <el-dialog v-model="editOpen" :title="editId ? '编辑视觉模型配置' : '新增视觉模型配置'" width="min(800px, 95vw)" :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving" destroy-on-close @closed="keyInput = ''">
+    <el-dialog align-center v-model="editOpen" :title="editId ? '编辑视觉模型配置' : '新增视觉模型配置'" width="min(800px, 95vw)" :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving" destroy-on-close @closed="keyInput = ''">
       <el-form label-position="top" class="settings-form" :disabled="saving" @submit.prevent="save">
         <el-form-item label="配置名称" required><el-input v-model="draft.name" /></el-form-item>
         <el-form-item label="模型提供商" required>
@@ -427,7 +427,7 @@ onBeforeUnmount(() => controller.abort());
       </template>
     </el-dialog>
 
-    <el-dialog v-model="diagnosticOpen" :title="`模型测试与诊断 · ${diagnosticModel?.name || ''}`" width="min(760px, 95vw)" destroy-on-close>
+    <el-dialog align-center v-model="diagnosticOpen" :title="`模型测试与诊断 · ${diagnosticModel?.name || ''}`" width="min(760px, 95vw)" destroy-on-close>
       <AiModelDiagnostics v-if="diagnosticOpen && diagnosticModel" :key="diagnosticId" :model="diagnosticModel" @refresh="reloadModels" />
     </el-dialog>
   </div>
@@ -442,8 +442,9 @@ onBeforeUnmount(() => controller.abort());
 .section-head h2, .section-head h3 { margin: 0; font-size: 18px; }
 .actions :deep(.el-button + .el-button) { margin-left: 0; }
 .settings-panel small { display: block; color: #666; }
-.model-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; margin: 0 0 12px; }
-.model-summary > div { padding: 10px 12px; background: var(--workspace-surface, #fff); border: 1px solid var(--workspace-line, #e4e4e7); border-radius: 8px; }
+.model-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 0; margin: 0 0 12px; padding: 10px 4px; border: 1px solid var(--ui-border-soft); border-radius: var(--ui-radius-panel); background: var(--ui-surface); }
+.model-summary > div { min-width: 0; padding: 4px 12px; border-inline-start: 1px solid var(--ui-border-soft); }
+.model-summary > div:first-child { border-inline-start: 0; }
 .model-summary dt { font-size: 12px; color: var(--workspace-subtle, #686872); }
 .model-summary dd { margin: 4px 0 0; font-size: 20px; font-weight: 650; font-variant-numeric: tabular-nums; }
 .model-summary dd.warn { color: var(--el-color-warning); }
@@ -458,6 +459,7 @@ onBeforeUnmount(() => controller.abort());
 .advanced summary { cursor: pointer; margin-bottom: 12px; }
 @media(min-width:1000px){
  .model-summary.workspace-inline-facts{display:flex;flex-wrap:wrap;gap:8px 20px}
+ .model-summary.workspace-inline-facts{padding:0;border:0;background:transparent}
  .model-summary.workspace-inline-facts>div{display:flex;align-items:baseline;gap:6px;padding:0;border:0}
  .model-summary.workspace-inline-facts dd{margin:0;font-size:14px}
  .model-action-column .actions{flex-wrap:nowrap;gap:6px}

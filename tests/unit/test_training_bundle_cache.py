@@ -89,11 +89,18 @@ def _set_access_ns(entry_root: Path, value: int) -> None:
 
 
 
-def test_verified_bundle_cache_restores_isolated_trainer_writable_images(tmp_path):
+def test_verified_bundle_cache_restores_isolated_trainer_writable_images(tmp_path, monkeypatch):
     snapshot_id = "a" * 64
     source_bundle = _write_bundle(tmp_path / "source", snapshot_id=snapshot_id)
     cache = TrainingBundleCache(tmp_path / "data", "project-a", max_bytes=0, ttl_seconds=0)
+    clone_bundle = cache._clone_bundle
 
+    def clone_with_path_budget(source, destination, **kwargs):
+        if destination.parent.parent == cache.root:
+            assert len(destination.parent.name) <= len(snapshot_id)
+        return clone_bundle(source, destination, **kwargs)
+
+    monkeypatch.setattr(cache, "_clone_bundle", clone_with_path_budget)
     entry, published = cache.publish_verified(source_bundle, snapshot_id, verified_files=2)
     assert published["published"] is True
     assert published["verified_files"] == 2

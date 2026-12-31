@@ -171,12 +171,19 @@ test('capture nonempty algorithm libraries from the same isolated project',async
       await expect(typeSelector).toHaveAttribute('aria-expanded','true');
       await capture(width,height,'type-select-open');
       await vue.keyboard.press('Escape');
-      const advanced=controls.locator('.algorithm-advanced-trigger');
+      // 原“更多筛选”折叠面板承载外部分类筛选；7fd10b1dd 已将其替换为
+      // 主查询行的项目级“算法品目”多级选择器。保留原交互断言（打开状态、
+      // 筛选面板可见、截图、关闭后收起与焦点归还），不靠延长超时或删断言。
+      const advanced=controls.getByRole('button',{name:'算法品目',exact:true});
       await advanced.click();
       await expect(advanced).toHaveAttribute('aria-expanded','true');
-      await expect(controls.locator('#algorithm-advanced-filters')).toBeVisible();
-      await capture(width,height,'advanced-filters-open');
-      await advanced.click();
+      const categoryPanel=vue.getByRole('region',{name:'选择算法品目',exact:true});
+      await expect(categoryPanel).toBeVisible();
+      await capture(width,height,'category-picker-open');
+      await vue.keyboard.press('Escape');
+      await expect(advanced).toHaveAttribute('aria-expanded','false');
+      await expect(categoryPanel).toBeHidden();
+      await expect(advanced).toBeFocused();
       await vue.getByRole('button',{name:'收起菜单',exact:true}).click();
       await capture(width,height,'sidebar-collapsed');
       await vue.getByRole('button',{name:'展开菜单',exact:true}).click();

@@ -4,6 +4,8 @@ import {createHash} from 'node:crypto';
 import {resolve} from 'node:path';
 
 test('native report preserves task origin, pages history, and reads frozen evaluation',async({page},info)=>{
+  // The full report and review journey can reach the default deadline before the final return assertions.
+  test.setTimeout(45_000);
   const version='/api/v12/projects/p/algorithms/a/versions/v/evaluation';
   const digest='a'.repeat(64);
   const evaluationId='e'.repeat(64);

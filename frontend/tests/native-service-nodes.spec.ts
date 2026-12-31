@@ -25,6 +25,8 @@ test('native service nodes page exposes the authorized node management actions',
  });
  await page.goto('/app/#/projects/p/nodes');
  await expect(page.getByRole('heading',{level:1,name:'算力与节点',exact:true})).toBeVisible();
+ await expect(page.locator('#workspace-page-actions').getByRole('button',{name:'刷新节点'})).toBeVisible();
+ await expect(page.locator('#workspace-page-actions').getByRole('button',{name:'新增节点'})).toBeEnabled();
  const card=page.getByRole('article',{name:'边缘测试节点',exact:true});
  await expect(card).toContainText('在线');
  await expect(card).toContainText('2026-11-24T06:00:00Z');
@@ -34,6 +36,8 @@ test('native service nodes page exposes the authorized node management actions',
   await card.locator('summary').first().focus();
   await page.keyboard.press('Enter');
   await expect(card).toContainText('persist-task-1');
+  await card.getByText('连接与版本详情',{exact:true}).click();
+  await expect(card.getByText('Linux / aarch64',{exact:true})).toBeVisible();
   await expect(card).not.toHaveAttribute('aria-current','true');
   await card.focus();await page.keyboard.press('Enter');
   await expect(card).toHaveAttribute('aria-current','true');

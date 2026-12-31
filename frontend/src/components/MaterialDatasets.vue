@@ -31,7 +31,7 @@ onBeforeUnmount(()=>controller.abort());
 </script>
 
 <template>
- <el-dialog v-model="open" title="数据集目录" width="min(680px,94vw)" :close-on-click-modal="false">
+ <el-dialog align-center v-model="open" title="数据集目录" width="min(680px,94vw)" :close-on-click-modal="false">
   <el-alert v-if="error" :title="error" type="error" :closable="false" />
   <p>已选 {{selected.length}} 张素材<template v-if="filterExclusions!==undefined"> · 已继承筛选范围<template v-if="filterExclusions.length">，排除 {{filterExclusions.length}} 张</template></template></p>
   <el-table :data="rows" max-height="240" v-loading="busy" empty-text="暂无数据集">

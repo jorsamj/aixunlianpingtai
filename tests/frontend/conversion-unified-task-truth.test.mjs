@@ -70,9 +70,20 @@ test('version conversion only offers delete for terminal records without deliver
   const end = source.indexOf('\n  function rememberVersionConversion428', start);
   assert.ok(start >= 0 && end > start);
   const actions = source.slice(start, end);
-  assert.match(actions, /deletable=\['failed','stopped','cancelled','blocked_by_environment'\]\.includes\(status\)/);
+  assert.match(actions, /deletable=\['failed','stopped','cancelled','blocked_by_environment'\]\.includes\(status\)\|\|status==='candidate_ready'/);
   assert.match(actions, /deletable\?`<button class="btn mini danger" onclick="deleteDeployJob/);
   assert.doesNotMatch(actions, /!active\?`<button class="btn mini danger" onclick="deleteDeployJob/);
+});
+
+test('legacy deployment warning helpers are top-level so v39 job rows and logs can call them', () => {
+  const firstIife = source.indexOf('(function(){');
+  const summary = source.indexOf('function sophonWarningSummary428(job)');
+  const details = source.indexOf('function sophonWarningDetails428(job)');
+  assert.ok(firstIife > 0);
+  assert.ok(summary > 0 && summary < firstIife);
+  assert.ok(details > 0 && details < firstIife);
+  assert.match(source, /function jobRow\(j\)[\s\S]*sophonWarningSummary428\(j\)/);
+  assert.match(source, /function sophonWarningDetails428\(job\)[\s\S]*comparison_status==='not_executed'/);
 });
 
 

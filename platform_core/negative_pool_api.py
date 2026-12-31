@@ -189,6 +189,75 @@ def create_negative_pool_router(material_store, get_project, public_material, us
         """Read-only conflict/version preflight for an explicit pool transfer."""
         return invoke(lambda: pool(project_id).annotation_conflicts(body.get('image_ids', [])))
 
+    def confirmed_pool_owner(request, project_id):
+        owner = pool(project_id)
+        if category_actor is None:
+            raise HTTPException(401, 'pool confirmation requires a verified browser session')
+        if not isinstance(owner, NegativePool):
+            raise HTTPException(501, 'pool confirmation is unavailable for the active material owner')
+        return owner, category_actor(request, project_id)
+
+    @router.post('/members/filtered-removal/preview')
+    def filtered_removal_preview(project_id: str, request: Request, body: dict = Body(...)):
+        owner, actor = confirmed_pool_owner(request, project_id)
+        return invoke(lambda: owner.preview_filtered_removal(body.get('filters'), body.get('excluded_image_ids', []),
+            revisions=body.get('revisions'), project_id=project_id, actor=actor))
+
+    def run_filtered_removal(project_id, request, body, *, confirm):
+        owner, actor = confirmed_pool_owner(request, project_id)
+        return invoke(lambda: owner.filtered_removal(body.get('plan_id'), body.get('confirmation_credential'),
+            body.get('selection_digest'), project_id=project_id, actor=actor, confirm=confirm))
+
+    @router.post('/members/filtered-removal/confirm')
+    def filtered_removal_confirm(project_id: str, request: Request, body: dict = Body(...)):
+        if body.get('confirmed') is not True:
+            raise HTTPException(422, 'confirm the exact frozen pool selection')
+        return run_filtered_removal(project_id, request, body, confirm=True)
+
+    @router.post('/members/filtered-removal/status')
+    def filtered_removal_status(project_id: str, request: Request, body: dict = Body(...)):
+        return run_filtered_removal(project_id, request, body, confirm=False)
+
+    @router.post('/annotations/restore-pending/preflight')
+    def annotation_restore_preflight(project_id: str, request: Request, body: dict = Body(...)):
+        owner, _ = confirmed_pool_owner(request, project_id)
+        return invoke(lambda: owner.restore_pending_annotations(body.get('image_ids'), body.get('expected_revision')))
+
+    @router.post('/annotations/filtered-restore/preview')
+    def filtered_restore_preview(project_id: str, request: Request, body: dict = Body(...)):
+        owner, actor = confirmed_pool_owner(request, project_id)
+        return invoke(lambda: owner.preview_filtered_restore(body.get('filters'), body.get('excluded_image_ids', []),
+            revisions=body.get('revisions'), project_id=project_id, actor=actor))
+
+    def run_filtered_restore(project_id, request, body, *, confirm):
+        owner, actor = confirmed_pool_owner(request, project_id)
+        return invoke(lambda: owner.filtered_restore(body.get('plan_id'), body.get('confirmation_credential'),
+            body.get('selection_digest'), project_id=project_id, actor=actor, confirm=confirm))
+
+    @router.post('/annotations/filtered-restore/confirm')
+    def filtered_restore_confirm(project_id: str, request: Request, body: dict = Body(...)):
+        if body.get('confirmed') is not True:
+            raise HTTPException(422, 'confirm the exact frozen formal annotation versions')
+        return run_filtered_restore(project_id, request, body, confirm=True)
+
+    @router.post('/annotations/filtered-restore/status')
+    def filtered_restore_status(project_id: str, request: Request, body: dict = Body(...)):
+        return run_filtered_restore(project_id, request, body, confirm=False)
+
+    @router.post('/annotations/restore-pending')
+    def annotation_restore_commit(project_id: str, request: Request, body: dict = Body(...)):
+        owner, actor = confirmed_pool_owner(request, project_id)
+        items = body.get('items')
+        if body.get('confirmed') is not True or not isinstance(items, list) or not 1 <= len(items) <= 200:
+            raise HTTPException(422, 'confirm the formal annotation versions returned by preflight')
+        return invoke(lambda: owner.restore_pending_annotations(body.get('image_ids'), body.get('expected_revision'),
+            items=items, operation_id=body.get('operation_id'), actor=actor))
+
+    @router.post('/annotations/restore-pending/status')
+    def annotation_restore_status(project_id: str, request: Request, body: dict = Body(...)):
+        owner, _ = confirmed_pool_owner(request, project_id)
+        return invoke(lambda: {'items': owner.pending_annotation_readback(body.get('image_ids'))})
+
     @router.post('/members/readback')
     def member_readback(project_id: str, body: dict = Body(...)):
         """Read explicit members at the exact public pool revision."""

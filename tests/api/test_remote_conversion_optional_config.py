@@ -150,6 +150,148 @@ def test_legacy_version_conversion_keeps_original_remote_send_receipt(tmp_path, 
     assert job["status"] == ("failed" if response_lost else "done")
 
 
+def test_legacy_remote_candidate_sync_preserves_evidence_without_resubmitting(tmp_path, monkeypatch):
+    from tests.unit.test_remote_conversion_transport import _candidate_bundle
+    job_dir = tmp_path / "remote-candidate"
+    job_dir.mkdir()
+    source = job_dir / "source.onnx"
+    source.write_bytes(b"candidate-source")
+    source_sha = hashlib.sha256(source.read_bytes()).hexdigest()
+    job_id = "same-id"
+    api.write_json(job_dir / "job.json", {
+        "id": job_id, "resource_id": "remote-fixture-resource",
+        "source_path": str(source), "target": "sophon",
+        "source_trace": {"sha256": source_sha},
+        "params": {"chip": "bm1688", "precision": "fp16"},
+        "status": "running", "remote_job_id": job_id, "remote_upload_attempted": True,
+    })
+    monkeypatch.setattr(ConversionManagementService, "_deploy_job_dir", staticmethod(lambda _project, _job_id: job_dir))
+    monkeypatch.setattr(api, "_deploy_resource_by_id", lambda _resource_id: {
+        "base_url": "https://remote-fixture.invalid", "api_key": "fixture-key",
+    })
+    payload, public = _candidate_bundle(job_id=job_id, source_sha=source_sha)
+    remote_job = {
+        "status": "candidate_ready", "stage": "候选已生成",
+        "message": "候选已生成 · 数值对照有差异", "progress": 100,
+        "sophon_candidate": public, "sophon_quality_warning": public["quality_warning"],
+    }
+    calls = {"post": [], "get": []}
+
+    def fake_post(*args, **kwargs):
+        calls["post"].append(args)
+        raise AssertionError("reconnect must not resubmit legacy remote conversion")
+
+    def fake_get(url, **_kwargs):
+        calls["get"].append(url)
+        if url.endswith("/artifacts.zip"):
+            return SimpleNamespace(ok=True, content=payload)
+        if url.endswith("/log"):
+            return SimpleNamespace(ok=True, text="candidate log")
+        return SimpleNamespace(ok=True, text="", json=lambda: remote_job)
+
+    monkeypatch.setattr(api.requests, "post", fake_post)
+    monkeypatch.setattr(api.requests, "get", fake_get)
+    service = api._conversion_management_service()
+    service._sync_remote_deploy_job("p1", job_id)
+    saved = json.loads((job_dir / "job.json").read_text(encoding="utf-8"))
+    assert saved["status"] == "candidate_ready", saved.get("error")
+    assert saved["conversion_status"] == "candidate_ready"
+    assert saved["validation_status"] == "candidate_unverified"
+    assert saved["sophon_candidate"]["terminal_status"] == "candidate_ready"
+    assert saved["sophon_quality_warning"]["status"] == "failed"
+    assert saved["outputs"] and all(row["sha256"] for row in saved["outputs"])
+    assert (job_dir / "artifacts" / "model.bmodel").is_file()
+    assert calls["post"] == []
+    before = len(calls["get"])
+    service._sync_remote_deploy_job("p1", job_id)
+    assert len(calls["get"]) == before and calls["post"] == []
+
+
+@pytest.mark.parametrize("case", ["matching", "wrong_job", "stale_attempt",
+                                  "unsanitized", "old_remote_without_diagnostic",
+                                  "old_remote_without_authoritative_attempt"])
+def test_legacy_remote_failed_binding_diagnostic_validation(tmp_path, monkeypatch, case):
+    from tests.unit.test_remote_conversion_transport import _binding_diagnostic
+
+    job_dir = tmp_path / "remote-failed"
+    job_dir.mkdir()
+    source = job_dir / "source.onnx"
+    source.write_bytes(b"failed-source")
+    source_sha = hashlib.sha256(source.read_bytes()).hexdigest()
+    # Local scheduling attempt 2 recovers the same remote conversion attempt 1;
+    # matching must still be accepted through the legacy sync path.
+    local_attempt = 2
+    initial = {
+        "id": "same-id", "resource_id": "remote-fixture-resource",
+        "source_path": str(source), "target": "sophon",
+        "source_trace": {"sha256": source_sha},
+        "params": {"chip": "bm1688", "precision": "fp16"},
+        "status": "running", "remote_job_id": "same-id",
+        "remote_upload_attempted": True, "attempt": local_attempt,
+        "sophon_failure_diagnostic": _binding_diagnostic(attempt=1),
+        "sophon_quality_warning": {"stale": True},
+    }
+    api.write_json(job_dir / "job.json", initial)
+    monkeypatch.setattr(ConversionManagementService, "_deploy_job_dir",
+                        staticmethod(lambda _project, _job_id: job_dir))
+    monkeypatch.setattr(api, "_deploy_resource_by_id", lambda _resource_id: {
+        "base_url": "https://remote-fixture.invalid", "api_key": "fixture-key",
+    })
+    diagnostic = _binding_diagnostic(attempt=1)
+    remote_attempt = 1
+    if case == "wrong_job":
+        diagnostic = _binding_diagnostic(job_id="other-job", attempt=1)
+    elif case == "unsanitized":
+        diagnostic = _binding_diagnostic(argv=["--model", "/data/platform/secret.bmodel"])
+    elif case == "stale_attempt":
+        remote_attempt = 2  # remote authoritative attempt 2 vs stale diagnostic attempt 1
+    remote_job = {
+        "id": "same-id", "attempt": remote_attempt, "status": "failed", "stage": "转换失败",
+        "progress": 45, "message": "TPU IR 输出归属未确认",
+        "error": "TPU IR 输出归属未确认",
+        "error_code": "SOPHON_OUTPUT_BINDING_FAILED",
+        "solution": "保留本次 BMODEL、质量告警与未执行检查报告",
+    }
+    if case != "old_remote_without_diagnostic":
+        remote_job["sophon_failure_diagnostic"] = diagnostic
+    if case in {"old_remote_without_diagnostic", "old_remote_without_authoritative_attempt"}:
+        remote_job.pop("attempt", None)
+    calls = {"post": [], "zip": 0, "log": []}
+
+    def fake_post(*args, **kwargs):
+        calls["post"].append(args)
+        raise AssertionError("legacy reconnect must not resubmit")
+
+    def fake_get(url, **_kwargs):
+        if url.endswith("/artifacts.zip"):
+            calls["zip"] += 1
+            raise AssertionError("failed diagnostic job must not download artifacts")
+        if url.endswith("/log"):
+            calls["log"].append(url)
+            return SimpleNamespace(ok=True, text="legacy remote failure log")
+        return SimpleNamespace(ok=True, text="", json=lambda: remote_job)
+
+    monkeypatch.setattr(api.requests, "post", fake_post)
+    monkeypatch.setattr(api.requests, "get", fake_get)
+    service = api._conversion_management_service()
+    service._sync_remote_deploy_job("p1", "same-id")
+    saved = json.loads((job_dir / "job.json").read_text(encoding="utf-8"))
+    assert saved["status"] == "failed"
+    assert saved["error_code"] == "SOPHON_OUTPUT_BINDING_FAILED"
+    assert saved["error"] == "TPU IR 输出归属未确认"
+    assert calls["post"] == [] and calls["zip"] == 0
+    assert calls["log"] and (job_dir / "convert.log").read_text(encoding="utf-8") == "legacy remote failure log"
+    if case == "matching":
+        assert saved["sophon_failure_diagnostic"] == diagnostic
+    else:
+        assert "sophon_failure_diagnostic" not in saved
+        assert "sophon_quality_warning" not in saved
+    assert "sophon_failure_diagnostic" not in (saved.get("remote_status") or {})
+    assert "sophon_quality_warning" not in (saved.get("remote_status") or {})
+    assert not (job_dir / "artifacts").exists() or not list(
+        (job_dir / "artifacts").glob("*.bmodel"))
+
+
 @pytest.mark.parametrize("config", [None, "", "  ", "omitted"])
 def test_blank_config_does_not_upload_current_directory(tmp_path, monkeypatch, config):
     params = {} if config == "omitted" else {"config_path": config}

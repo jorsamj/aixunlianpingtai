@@ -4,7 +4,7 @@ import {browseError} from '../api/model-browse';
 import {createHardwareTest,hardwareReportDownload,loadHardwarePreflight,loadHardwareReport,loadHardwareTask,readHardwareRequest} from '../api/conversion-hardware';
 import type {HardwareRequest,HardwareTask} from '../api/conversion-hardware';
 import {digestHex,sha256Bytes} from '../api/file-digest';
-import {readWorkspaceSession,useWorkspace,workspaceActorKey} from '../app/main';
+import {readWorkspaceSession,useWorkspace,workspaceActorKey} from '../app/workspace-store';
 import {useReadScope} from '../composables/useReadScope';
 import ReadOnlyFacts from './ReadOnlyFacts.vue';
 

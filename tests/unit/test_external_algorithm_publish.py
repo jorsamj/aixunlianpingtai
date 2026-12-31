@@ -5208,3 +5208,56 @@ def test_published_version_accepts_a_new_conversion_artifact(tmp_path):
     second = service.publish(project_id="p1", algorithm_id="a1", version_id="v1")
     assert FakePublishingClient.weight_edits >= 1
     assert second["publication"]["status"] in {"PUBLISHED", "PARTIAL"}
+
+
+def test_model_artifact_download_rejects_changed_uploaded_object(tmp_path: Path):
+    import io
+    from platform_core.external_algorithm_publish import ExternalAlgorithmPublishService
+    from platform_core.model_artifacts import ModelArtifactConfigPayload
+    from platform_core.secrets import MemorySecretStore, SecretCredentialStore
+    from platform_core.storage.source_repository import StorageSourceRepository
+    from tests.unit.test_artifact_retirement_guard import seed_artifact_owner
+
+    seed_artifact_owner(tmp_path, "p1", "a1", "v1")
+    memory = MemorySecretStore()
+    sources = StorageSourceRepository(tmp_path / "storage" / "storage_sources.sqlite3")
+    credentials = SecretCredentialStore(memory)
+
+    def project_dir(project_id: str) -> Path:
+        path = tmp_path / "projects" / project_id
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+    service = ExternalAlgorithmPublishService(
+        data_dir=tmp_path,
+        project_dir=project_dir,
+        algorithms_file=lambda pid: project_dir(pid) / "algorithms.json",
+        external_secret_store_factory=lambda: memory,
+        storage_sources_factory=lambda: sources,
+        storage_credentials_factory=lambda: credentials,
+    )
+    sources.update("default_local", {"config": {"prefix": "models"}})
+    service.model_assets.save_config(ModelArtifactConfigPayload(
+        storage_source_id="default_local", root_prefix="artifacts/", auto_upload_enabled=True,
+    ))
+    source = tmp_path / "model.onnx"
+    source.write_bytes(b"original-model-bytes")
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    discovered = {
+        "artifact_id": "artifact-download", "project_id": "p1", "algorithm_id": "a1",
+        "version_id": "v1", "artifact_kind": "conversion", "target": "onnx",
+        "chip_code": "", "conversion_job_id": "job-download", "file_name": "model.onnx",
+        "source_path": str(source), "sha256": digest,
+        "size_bytes": source.stat().st_size, "metadata": {},
+    }
+    uploaded = service.model_assets.ensure_uploaded(discovered)
+    assert uploaded["storage_status"] == "UPLOADED"
+    provider = service.model_assets._provider("p1", "default_local")
+    assert service.download("artifact-download") is not None
+    provider.upload(
+        uploaded["object_key"],
+        io.BytesIO(b"x" * len(b"original-model-bytes")),
+    )
+    with pytest.raises(PlatformError) as changed:
+        service.download("artifact-download")
+    assert changed.value.code == "MODEL_ARTIFACT_OBJECT_IDENTITY_CHANGED"

@@ -4,7 +4,8 @@ import {resolve} from 'node:path';
 
 type Failure={source?:string;resource_id?:string;node_id?:string;code?:string;message:string};
 type Outcome={failures?:Failure[];items?:any[];scope?:Record<string,string>};
-async function openEnvironment(page:Page,reply:(query:any,index:number)=>Failure[]|Outcome|null){
+type Reply = Failure[] | Outcome | null;
+async function openEnvironment(page:Page,reply:(query:any,index:number)=>Reply|Promise<Reply>){
  const queries:any[]=[];const writes:string[]=[];
  await page.route('**/app/**',route=>{
   const name=new URL(route.request().url()).pathname.slice('/app/'.length)||'index.html';
@@ -17,7 +18,7 @@ async function openEnvironment(page:Page,reply:(query:any,index:number)=>Failure
   if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
   if(path.startsWith('/api/v66/projects/p/conversion-environment/discover')){
    const query=request.postDataJSON();queries.push(query);
-   const answer=reply(query,queries.length-1),failures=Array.isArray(answer)?answer:answer?.failures||[];
+   const answer=await reply(query,queries.length-1),failures=Array.isArray(answer)?answer:answer?.failures||[];
    const items=Array.isArray(answer)||!answer?[]:answer.items||[];
    const echo={mode:query.mode??null,kind:query.kind??'',sdk_version:query.sdk_version??'',source:query.source??'',chip:query.chip??'',precision:query.precision??'',resource_id:query.resource_id??'',node_id:query.node_id??'',environment_id:query.environment_id??'',live_remote:query.live_remote??false,limit:query.limit??100,offset:query.offset??0};
    const unavailable=items.filter(item=>item.state==='unavailable').length;
@@ -34,6 +35,63 @@ async function openEnvironment(page:Page,reply:(query:any,index:number)=>Failure
  await expect(panel.getByRole('button',{name:'读取环境信息',exact:true})).toBeVisible();
  return {panel,queries,writes};
 }
+
+test('full discovery reload discards an in-flight retry for the same filters',async({page})=>{
+ const failure:Failure={source:'resources',resource_id:'A',code:'resource_candidate_invalid',message:'旧资源读取失败'};
+ const recovered={candidate_id:'ce_retired',source:'local',mode:'local',kind:'rockchip',resource_id:'A',node_id:'',
+  environment_id:'runtime-a',display_name:'旧重试候选',sdk_version:'2.3.2',targets:['rockchip'],chip_capabilities:[],
+  state:'available',reason_code:'',reason:'已有证据',observed_at:'2026-12-25T00:00:00Z',expires_at:'',
+  evidence_source:'local_cached_observation',selectable:true};
+ let releaseRetry!:()=>void;
+ let releaseReload!:()=>void;
+ const retryGate=new Promise<void>(resolve=>{releaseRetry=resolve});
+ const reloadGate=new Promise<void>(resolve=>{releaseReload=resolve});
+ const {panel,queries,writes}=await openEnvironment(page,async(query,index)=>{
+  if(index===0)return [failure];
+  if(query.source){await retryGate;return {items:[recovered]}}
+  await reloadGate;
+  return {failures:[{...failure,message:'最新完整读取结果'}]};
+ });
+ const read=panel.getByRole('button',{name:'读取环境信息',exact:true});
+ await read.click();
+ const retryRequest=page.waitForRequest(request=>request.url().includes('/conversion-environment/discover')&&request.postDataJSON()?.source==='resources');
+ await panel.getByRole('button',{name:'重试此来源',exact:true}).click();
+ await expect.poll(()=>queries.length).toBe(2);
+ await read.click();
+ await expect.poll(()=>queries.length).toBe(3);
+ releaseRetry();
+ const retryResponse=await (await retryRequest).response();
+ if(retryResponse)await retryResponse.finished();
+ await expect(panel.getByText('上次成功读取',{exact:false})).toBeVisible();
+ await expect(panel.getByLabel('来源重试恢复的候选')).toHaveCount(0);
+ releaseReload();
+ await expect(panel).toContainText('最新完整读取结果');
+ await expect(panel.getByLabel('来源重试恢复的候选')).toHaveCount(0);
+ await expect(page.getByText('来源重试成功，已展示恢复候选；主列表计数保持不变。',{exact:true})).toHaveCount(0);
+ expect(writes).toEqual([]);
+});
+
+test('overlapping retries for different resources reconcile both results',async({page})=>{
+ const failures:Failure[]=['A','B'].map(resource_id=>({source:'resources',resource_id,code:'resource_candidate_invalid',message:`${resource_id} 读取失败`}));
+ let releaseA!:()=>void;
+ const gateA=new Promise<void>(resolve=>{releaseA=resolve});
+ const {panel,queries,writes}=await openEnvironment(page,async(query,index)=>{
+  if(index===0)return failures;
+  if(query.resource_id==='A')await gateA;
+  return [];
+ });
+ await panel.getByRole('button',{name:'读取环境信息',exact:true}).click();
+ const row=(id:string)=>panel.locator(`li[data-failure-resource-id="${id}"]`);
+ await row('A').getByRole('button',{name:'重试此来源'}).click();
+ await expect.poll(()=>queries.length).toBe(2);
+ await row('B').getByRole('button',{name:'重试此来源'}).click();
+ await expect(row('B')).toHaveCount(0);
+ await expect(row('A')).toHaveCount(1);
+ releaseA();
+ await expect(panel.locator('.environment-discovery-failures li')).toHaveCount(0);
+ expect(queries.map(query=>query.resource_id??'')).toEqual(['','A','B']);
+ expect(writes).toEqual([]);
+});
 
 test('repeated source-wide retries stay singular and recovery clears only the retried source-wide failure',async({page})=>{
  const {panel,queries,writes}=await openEnvironment(page,(_query,index)=>{

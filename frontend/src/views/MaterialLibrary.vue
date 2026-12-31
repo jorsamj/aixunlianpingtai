@@ -7,12 +7,14 @@ import type {MaterialContext,MaterialRow,MaterialFilters,MaterialDetail,Material
 import {materialsApi,type AnnotationCounts} from '../api/materials';
 import {getReviewLabels,type ReviewLabel} from '../api/ai-review';
 import {useReadScope} from '../composables/useReadScope';
+import {readCachedSnapshot,refreshReadSnapshot,type ReadSnapshot} from '../app/workspace-read-cache';
 import {useMaterialDelete} from '../composables/useMaterialDelete';
 import {confirmMaterialSelection,validMaterialRevision} from '../app/material-selection';
 import {storageSourcesUrl,type StorageSource} from '../app/storage-management';
 import {nativeWorkspaceHref} from './native-workspace';
 import ReadOnlyFacts from '../components/ReadOnlyFacts.vue';
 import MaterialPreview from '../components/MaterialPreview.vue';
+import MaterialDeleteDialog from '../components/MaterialDeleteDialog.vue';
 import MaterialRename from '../components/MaterialRename.vue';
 import OverflowActionMenu from '../components/OverflowActionMenu.vue';
 import WorkspaceStatus,{type StatusTone} from '../components/WorkspaceStatus.vue';
@@ -51,9 +53,13 @@ const initial={...defaults,...savedFilters,labels:[...new Set([...(savedFilters.
 delete initial.label;
 const initialTab=saved?.tab&&tabs.some(([key])=>key===saved.tab)?saved.tab:tabFrom(saved?.filters??initial);
 const tab=ref<MaterialTab>(initialTab);
-const filters=reactive<MaterialFilters>(tabFilters(tab.value,initial));
+const filters=reactive<MaterialFilters>(initial);
 const applied=reactive<MaterialFilters>({...filters,labels:[...(filters.labels||[])]});
 const filterNames:Record<keyof MaterialFilters,string>={query:'名称',label:'标签',labels:'标签',annotation_state:'标注',sample_kind:'样本类型',processing_status:'质量处理',quality_status:'质量',storage_source_id:'来源',source_batch_id:'批次',created_from:'起始日期',created_to:'截止日期',dataset_id:'数据集'};
+const filterLabels:Partial<Record<keyof MaterialFilters,Record<string,string>>>={
+  annotation_state:status,sample_kind:{positive:'正样本',negative:'负样本'},
+  processing_status:{unprocessed:'未检查',processed:'已处理'},quality_status:quality,
+};
 const filterSearch=ref<{focus:()=>void}|null>(null);
 const filterOpen=ref(false),selectionOpen=ref(false);
 const labelChoices=ref<ReviewLabel[]>([]),sources=ref<StorageSource[]>([]),datasets=ref<{id:string;name:string}[]>([]);
@@ -64,7 +70,7 @@ const jumpPage=ref(''),jumpError=ref('');
 const bulkReserve=ref(0);
 let bulkObserver:ResizeObserver|undefined;
 const bottomDock=ref<HTMLElement|null>(null);
-const page=ref<MaterialPage|null>(null),loadedContext=ref(''),detail=ref<MaterialDetail|null>(null),drawer=ref(false),showBoxes=ref(true),history=ref<MaterialHistory|null>(null),selectionNote=ref('');
+const page=ref<MaterialPage|null>(null),loadedContext=ref(''),loadedScope=ref(''),detail=ref<MaterialDetail|null>(null),drawer=ref(false),showBoxes=ref(true),history=ref<MaterialHistory|null>(null),selectionNote=ref('');
 const annotationCounts=ref<AnnotationCounts|null>(null);
 let countsKey='';
 const filteredAll=ref(saved?.filteredAll===true),excluded=ref<string[]>(Array.isArray(saved?.excludedItems)?saved.excludedItems.filter((id:unknown)=>typeof id==='string'):[]);
@@ -98,7 +104,6 @@ const deletion=useMaterialDelete({
   },
 });
 const deletePending=computed(()=>deletion.pending.value);
-const deleteTerminal=computed(()=>deletion.terminal.value);
 const detailPosition=computed(()=>(page.value?.items||[]).findIndex(row=>row.id===detailId.value));
 const selectedSet=computed(()=>filteredAll.value?new Set((page.value?.items||[]).filter(row=>!excluded.value.includes(row.id)).map(row=>row.id)):new Set(selected.value));
 const selectedCount=computed(()=>filteredAll.value?Math.max(0,(page.value?.total||0)-excluded.value.length):selected.value.length);
@@ -119,15 +124,17 @@ const pageButtons=computed<(number|null)[]>(()=>{
 });
 const appliedBadges=computed(()=>{
   const result:{key:keyof MaterialFilters;name:string;label:string;value?:string}[]=[];
+  const tabScope=tabFilters(tab.value,defaults);
   for(const [key,name] of Object.entries(filterNames) as [keyof MaterialFilters,string][]){
-    if(key==='annotation_state'||key==='sample_kind'||key==='processing_status'||key==='label')continue;
+    if(key==='label')continue;
     if(key==='labels'){
       for(const value of applied.labels||[])if(value.trim())result.push({key,name,label:labelName(value),value});
       continue;
     }
     const value=String(applied[key]??'');
     if(!value.trim())continue;
-    result.push({key,name,label:key==='quality_status'?(quality[value]||value):value});
+    if(value===tabScope[key]||(key==='annotation_state'&&value==='all'))continue;
+    result.push({key,name,label:filterLabels[key]?.[value]||value});
   }
   return result;
 });
@@ -222,11 +229,26 @@ function load(clamp=false,refreshCounts=false,verifyDeleteSurvivors=false){
   }
   remember();
   const key=contextKey();
-  if(loadedContext.value!==key)page.value=null;
+  const scope=JSON.stringify(applied);
+  if(loadedScope.value!==scope)page.value=null;
   const read=clamp?api.listAtOrBefore:api.list;
   const previousSelection=restoredExplicit??selected.value;
+  const filter={...applied,labels:[...(applied.labels||[])]},requestedPage=number.value;
+  const snapshot:ReadSnapshot={projectId:props.context.projectId,group:'materials',
+    identity:key,ttlMs:30_000};
+  if(!page.value&&!filteredAll.value){
+    const cached=readCachedSnapshot<MaterialPage>(snapshot);
+    if(cached?.page===requestedPage){
+      page.value=cached;
+      if(scrollToRestore){
+        const top=scrollToRestore;
+        scrollToRestore=0;
+        void nextTick(()=>window.requestAnimationFrame(()=>window.scrollTo({top,behavior:'instant'})));
+      }
+    }
+  }
   return reads.run('materials',async signal=>{
-    const value=await read(applied,number.value,signal);
+    const value=await refreshReadSnapshot(snapshot,requestSignal=>read(filter,requestedPage,requestSignal),signal);
     let verified=false;
     const revision=value.repository_revision;
     if(props.standalone&&previousSelection.length&&validMaterialRevision(revision)&&
@@ -252,7 +274,7 @@ function load(clamp=false,refreshCounts=false,verifyDeleteSurvivors=false){
         explicitRevision.value=revision;
       }
     }
-    page.value=value;loadedContext.value=key;
+    page.value=value;loadedContext.value=key;loadedScope.value=scope;
     if(number.value!==value.page){number.value=value.page;loadedContext.value=contextKey()}
     if(pendingDetail.value){
       const wanted=pendingDetail.value==='first'?value.items[0]:value.items[value.items.length-1];
@@ -288,7 +310,6 @@ function setTab(next:MaterialTab){
   void load();
 }
 async function search(){
-  Object.assign(filters,tabFilters(tab.value,filters));
   Object.assign(applied,filters);
   applied.labels=[...(filters.labels||[])];
   number.value=1;
@@ -327,10 +348,7 @@ async function removeFilter(key:keyof MaterialFilters,value?:string){
   if(key==='labels')next.labels=(applied.labels||[]).filter(item=>item!==value);
   else if(key==='label')next.label='';
   else (next as unknown as Record<string,unknown>)[key]='';
-  for(const field of ['query','storage_source_id','source_batch_id','quality_status','dataset_id','created_from','created_to','labels'] as const){
-    if(field==='labels')filters.labels=[...(next.labels||[])];
-    else (filters as unknown as Record<string,unknown>)[field]=(next as unknown as Record<string,unknown>)[field];
-  }
+  Object.assign(filters,next,{labels:[...(next.labels||[])]});
   Object.assign(applied,next);
   applied.labels=[...(next.labels||[])];
   number.value=1;
@@ -342,13 +360,19 @@ async function removeFilter(key:keyof MaterialFilters,value?:string){
   await nextTick();
   filterSearch.value?.focus();
 }
-function turn(delta:number){number.value+=delta;resetDetail();void load(true);}
-function goToPage(target:number){
+async function turn(delta:number){
+  number.value+=delta;resetDetail();
+  await load(true);
+  if(reads.errors.materials&&page.value){number.value=page.value.page;remember();}
+}
+async function goToPage(target:number){
   const total=page.value?.total_pages||0;
   if(!Number.isSafeInteger(target)||target<1||target>total){jumpError.value=`请输入 1 至 ${total} 之间的页码`;return}
   jumpError.value='';jumpPage.value='';
   if(target===number.value)return;
-  number.value=target;resetDetail();void load();
+  number.value=target;resetDetail();
+  await load();
+  if(reads.errors.materials&&page.value){number.value=page.value.page;remember();}
 }
 function skipJump(){const target=Number(jumpPage.value);goToPage(target)}
 function clearSelectionScope(){reads.cancel('selection');filteredAll.value=false;excluded.value=[];selectionRevision.value=undefined;}
@@ -373,10 +397,16 @@ function batchFilters(){
 function selectFiltered(){
   const original=page.value,key=contextKey(),explicit=selected.value,exceptions=excluded.value;
   if(!original)return;
-  void reads.run('selection',signal=>api.filteredRevision({...applied},signal),value=>{
-    if(key!==contextKey()||original!==page.value||explicit!==selected.value||exceptions!==excluded.value||value.total!==original.total)
+  const expectedRevision=original.repository_revision;
+  if(!validMaterialRevision(expectedRevision)){
+    void reads.run('selection',async()=>{throw new Error('素材列表修订未确认，请刷新后重新全选')},()=>{});
+    return;
+  }
+  void reads.run('selection',signal=>api.filteredRevision({...applied},signal,expectedRevision),value=>{
+    if(key!==contextKey()||original!==page.value||explicit!==selected.value||exceptions!==excluded.value||
+      value.total!==original.total||value.repository_revision!==expectedRevision)
       throw new Error('素材范围已变化，请刷新后重新全选');
-    selectionRevision.value=value.repository_revision;filteredAll.value=true;selected.value=[];excluded.value=[];
+    selectionRevision.value=expectedRevision;filteredAll.value=true;selected.value=[];excluded.value=[];
     selectionNote.value='已选择全部筛选结果；可取消单张排除';remember();
   });
 }
@@ -428,21 +458,28 @@ function choose(id:string,value:boolean){
 function startDelete(){
   if(!props.deleteEnabled)return;
   if(filteredAll.value){
-    void deletion.prepareFiltered({scope:'FILTERED',filters:batchFilters(),excluded_image_ids:[...excluded.value]});
+    void deletion.prepareFiltered({
+      scope:'FILTERED',filters:batchFilters(),excluded_image_ids:[...excluded.value],
+      ...(Number.isSafeInteger(selectionRevision.value)?{repository_revision:selectionRevision.value}:{}),
+    });
   }else void deletion.prepareMany(selected.value);
 }
 function open(id:string){
   resetDetail();detailId.value=id;drawer.value=true;remember();
   void reads.run('detail',signal=>api.detail(id,signal),value=>{detail.value=value});
 }
-function browseDetail(offset:-1|1){
+async function browseDetail(offset:-1|1){
   const items=page.value?.items||[],position=detailPosition.value;
   if(position<0)return;
   const within=position+offset;
   if(within>=0&&within<items.length){open(items[within].id);return}
   const target=number.value+offset;
   if(target<1||target>(page.value?.total_pages||1))return;
-  resetDetail();pendingDetail.value=offset>0?'first':'last';number.value=target;void load();
+  pendingDetail.value=offset>0?'first':'last';number.value=target;
+  await load();
+  if(reads.errors.materials&&page.value){
+    pendingDetail.value=null;number.value=page.value.page;remember();
+  }
 }
 function detailOwnsTopLayer(){
   const ownLayer=document.querySelector<HTMLElement>('.detail-overview')?.closest<HTMLElement>('.el-overlay');
@@ -619,7 +656,7 @@ onMounted(()=>{
   void nextTick(observeBulkBar);
 });
 onBeforeUnmount(()=>{window.removeEventListener('keydown',detailShortcut,true);window.clearTimeout(queryTimer);bulkObserver?.disconnect()});
-defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUploadedSelection});
+defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUploadedSelection,setTab});
 </script>
 <template>
 <section class="catalog-preview material-library" :class="{'material-library-standalone':standalone,'has-bulk':standalone&&hasSelection}" :style="standalone&&hasSelection?{'--material-bulk-reserve':bulkReserve+'px'}:undefined" :aria-label="standalone?'素材库':'素材库浏览'">
@@ -703,7 +740,9 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
  <el-alert v-if="deletePending" type="warning" :closable="false" title="存在未完成的素材删除任务；请先核验原任务，不能新建删除计划。"><el-button size="small" @click="deletion.openTask()">查看删除任务</el-button></el-alert>
  <el-alert v-if="reads.errors.materials" :title="reads.errors.materials" type="error" :closable="false"/>
  <p v-if="reads.errors.materials&&page" role="status">当前显示上次读取结果，请重试刷新。</p>
+ <p v-else-if="reads.busy.materials&&page" role="status">正在更新素材 · 显示上次读取结果</p>
  <el-alert v-if="reads.errors.selection" :title="reads.errors.selection" type="error" :closable="false"/>
+ <el-alert v-if="!deletion.state.dialog&&deletion.state.error" :title="deletion.state.error" type="error" :closable="false" class="material-delete-error"/>
  <p v-if="selectionNote" class="selection-feedback" role="status">{{selectionNote}}</p>
  <div class="result-tools">
   <div class="result-summary"><strong>素材浏览</strong><span v-if="page">共 {{ page.total }} 张素材</span><span v-else-if="reads.busy.materials">正在读取素材</span><span v-else>素材列表未加载</span>
@@ -796,10 +835,10 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
   <div class="bulk-summary"><button type="button" class="bulk-count selection-count" @click="selectionOpen=true">已选 {{ selectedCount }} 张<template v-if="filteredAll&&excluded.length"> · 已排除 {{ excluded.length }} 张</template></button><span>{{ filteredAll?'筛选全选':'跨页选择' }}</span><el-button link @click="clearSelection">清除选择</el-button></div>
   <div class="bulk-actions" role="group" aria-label="批量操作">
    <el-button type="primary" :icon="Edit" :disabled="filteredAll||!selected.length" :title="filteredAll?'筛选全选不能直接逐张标注，请保留筛选并明确勾选素材':''" @click="emit('bulk','annotate')">批量标注</el-button>
-   <el-button class="workspace-action-secondary" @click="emit('bulk','ai')">AI 预标注</el-button>
-   <el-button class="workspace-action-secondary" @click="emit('bulk','quality')">质量检查</el-button>
-   <el-dropdown trigger="click" placement="top-end">
-    <el-button class="workspace-action-tertiary">更多操作<el-icon class="el-icon--right"><ArrowDown/></el-icon></el-button>
+   <el-button class="workspace-action-secondary" :disabled="selectedCount<=0" :title="selectedCount<=0?'当前已选 0 张，请取消排除或重新选择素材':''" @click="emit('bulk','ai')">AI 预标注</el-button>
+   <el-button class="workspace-action-secondary" :disabled="selectedCount<=0" :title="selectedCount<=0?'当前已选 0 张，请取消排除或重新选择素材':''" @click="emit('bulk','quality')">质量检查</el-button>
+   <el-dropdown trigger="click" placement="top-end" :disabled="selectedCount<=0">
+    <el-button class="workspace-action-tertiary" :disabled="selectedCount<=0" :title="selectedCount<=0?'当前已选 0 张，请取消排除或重新选择素材':''">更多操作<el-icon class="el-icon--right"><ArrowDown/></el-icon></el-button>
     <template #dropdown><el-dropdown-menu>
      <el-dropdown-item :disabled="!negativeAvailable" @click="bulkMore('negative')">加入负样本池</el-dropdown-item>
      <el-dropdown-item @click="bulkMore('export')">导出选择清单</el-dropdown-item>
@@ -808,9 +847,10 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
      <el-dropdown-item @click="bulkMore('ready')">确认无需清洗</el-dropdown-item>
     </el-dropdown-menu></template>
    </el-dropdown>
-   <el-button type="danger" plain :disabled="deletion.state.busy" :aria-label="`删除所选 ${selectedCount} 张`" @click="startDelete">删除</el-button>
+   <el-button type="danger" plain :disabled="deletion.state.busy||selectedCount<=0" :title="selectedCount<=0?'当前已选 0 张，请取消排除或重新选择素材':''" :aria-label="`删除所选 ${selectedCount} 张`" @click="startDelete">删除</el-button>
   </div>
-  <p v-if="filteredAll" class="bulk-hint">筛选全选可执行批量任务；逐张人工标注请在保留筛选的情况下明确勾选素材。</p>
+  <p v-if="selectedCount<=0" class="bulk-hint" role="status">当前已选 0 张，请取消排除或重新选择素材后再执行批量操作。</p>
+  <p v-else-if="filteredAll" class="bulk-hint">筛选全选可执行批量任务；逐张人工标注请在保留筛选的情况下明确勾选素材。</p>
   </div>
  </div>
  <MaterialRename v-if="renameTarget&&context.renameMaterial" :image="renameTarget" :context="context" @saved="renamed" @close="renameTarget=null"/>
@@ -880,26 +920,13 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
    </div>
   </template>
  </el-dialog>
- <el-dialog v-if="standalone" :model-value="selectionOpen" title="已选素材摘要" width="min(720px,94vw)" :close-on-click-modal="true" @close="selectionOpen=false">
+ <el-dialog align-center v-if="standalone" :model-value="selectionOpen" title="已选素材摘要" width="min(720px,94vw)" :close-on-click-modal="true" @close="selectionOpen=false">
   <p v-if="filteredAll">已选择全部筛选结果，跨页保留；当前已排除 {{ excluded.length }} 张，预计选择 {{ selectedCount }} 张。选择以服务端筛选范围为准。</p>
     <template v-else><p>已选 {{ selected.length }} 张，跨页保留。</p><ul class="selection-list"><li v-for="id in visibleSelection" :key="id"><span>{{ page?.items.find(row=>row.id===id)?.filename||id }}</span><span class="selection-row-actions"><el-button link @click="viewSelected(id)">查看素材</el-button><el-button link @click="choose(id,false)">移除</el-button></span></li></ul><el-empty v-if="!selected.length" description="当前没有明确选择的素材"/><div v-if="selected.length>50" class="preview-actions"><el-button :disabled="selectionPage===1" @click="selectionPage--">上一页已选</el-button><el-button :disabled="selectionPage*50>=selected.length" @click="selectionPage++">下一页已选</el-button></div></template>
   <template #footer><el-button @click="selectionOpen=false">关闭</el-button><el-button :disabled="!hasSelection" @click="clearSelection">清除选择</el-button></template>
  </el-dialog>
- <el-dialog :model-value="deletion.state.dialog" title="删除素材" width="min(540px,92vw)" :close-on-click-modal="!deletion.state.busy" :show-close="!deletion.state.busy" @close="deletion.close()">
-  <template v-if="deletion.state.estimate?.deletion_preview">
-   <p v-if="deletion.state.mode==='project'">本次将清空项目素材库：删除素材索引及对应正式 GT；原图字节保留，本次释放空间 0。</p>
-   <p v-else>本次删除 {{ deletion.state.estimate?.count ?? 0 }} 张素材，将退休素材索引及正式 GT；原图字节保留，本次释放空间 0。</p>
-   <p>正式 GT：{{ deletion.state.estimate.deletion_preview.gt_count ?? '未核验' }} 张 · 当前 Test：{{ deletion.state.estimate.deletion_preview.current_test_count ?? '未核验' }} 张</p>
-   <p>历史引用：{{ deletion.state.estimate.deletion_preview.historical_reference_count ?? '未核验' }} 张 · 活动引用：{{ deletion.state.estimate.deletion_preview.active_reference_count ?? '未核验' }} 张</p>
-   <p v-if="deletion.state.estimate.deletion_preview.reference_diagnostics_state==='UNAVAILABLE'">引用诊断暂不可用，数量保持未核验，不代表没有引用。</p>
-  </template>
-  <p v-if="deletion.state.task">任务状态：{{ deletion.statusLabel }} · 成功 {{ deletion.state.task.succeeded ?? 0 }} / {{ deletion.state.task.total ?? 1 }} 张</p>
-  <p v-if="deletion.state.summary.seen">逐项结果：成功 {{ deletion.state.summary.succeeded }} · 失败 {{ deletion.state.summary.failed }} · 未处理 {{ deletion.state.summary.pending }} · 处理中 {{ deletion.state.summary.running }}<template v-if="deletion.state.summary.conflict"> · 证据冲突 {{ deletion.state.summary.conflict }}</template>（已读 {{ deletion.state.summary.seen }} / 应有 {{ deletion.state.summary.required }}）</p>
-  <p v-if="deletion.state.notice" role="status">{{deletion.state.notice}}</p>
-  <p v-if="deletion.state.error" role="alert">{{deletion.state.error}}</p>
-  <template #footer><el-button :disabled="deletion.state.busy" @click="deletion.close()">取消</el-button><el-button v-if="deleteTerminal&&deletion.state.unknown" :loading="deletion.state.busy" @click="deletion.verifyResults()">核验删除结果</el-button><el-button type="danger" :disabled="!deletion.state.estimate||deletion.state.busy||!!deletion.state.task||deletion.state.unknown||!!deletion.state.pendingPlanId" :loading="deletion.state.busy" @click="deletion.confirm()">{{ deletion.state.mode==='project'?'确认清空项目':'确认删除' }}</el-button></template>
- </el-dialog>
- <el-dialog v-if="standalone" v-model="clearProjectOpen" title="清空项目素材库" width="min(520px,94vw)" :close-on-click-modal="false">
+ <MaterialDeleteDialog :deletion="deletion"/>
+ <el-dialog align-center v-if="standalone" v-model="clearProjectOpen" title="清空项目素材库" width="min(520px,94vw)" :close-on-click-modal="false">
   <p>此操作会删除当前项目全部素材索引及对应正式 GT，并保留原图字节。将按原服务端授权生成冻结删除计划，提交后以真实任务回执为准。</p>
   <p>请输入当前项目名称 <strong>{{ context.projectName }}</strong> 以确认：</p>
   <input v-model="clearProjectInput" class="native-input" aria-label="项目名称确认" :placeholder="context.projectName"/>
@@ -966,9 +993,9 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
 .material-card-copy{display:flex;flex:1;flex-direction:column;gap:2px;min-width:0;padding:6px 8px 7px}
 .material-card-head{position:relative;display:flex;align-items:center;gap:6px;min-width:0;min-height:32px}
 .material-card-name{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ui-text);font-size:12.5px;font-weight:650;line-height:1.4}
-.material-card-meta{display:grid;grid-template-columns:minmax(0,1fr);align-items:center;gap:4px 6px;min-width:0}
-.material-card-status{display:flex;align-items:center;flex-wrap:nowrap;gap:3px 5px;min-height:20px;min-width:0;max-inline-size:100%;color:var(--workspace-muted);font-size:11.5px}
-.material-card-status :deep(.workspace-status){flex:0 0 auto;max-inline-size:100%;overflow:visible;white-space:nowrap}
+.material-card-meta{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:4px 6px;min-width:0}
+.material-card-status{display:flex;align-items:center;flex-wrap:wrap;gap:3px 5px;min-height:20px;min-width:0;max-inline-size:100%;white-space:normal;overflow-wrap:anywhere;color:var(--workspace-muted);font-size:11.5px;line-height:1.45}
+.material-card-status :deep(.workspace-status){flex:0 0 auto;max-inline-size:100%;white-space:nowrap}
 .material-card-status :deep(.workspace-status>span:last-child){min-inline-size:auto;overflow:visible;text-overflow:clip;white-space:nowrap}
 .material-card-status>span:not(.workspace-status){flex:0 0 auto;min-inline-size:auto;overflow:visible;text-overflow:clip;white-space:nowrap}
 .material-card-actions{--workspace-action-height:32px;display:flex;align-items:center;justify-content:flex-end;flex-wrap:nowrap;gap:4px;margin:0 0 0 auto;padding:0;flex:0 0 auto;max-inline-size:100%;transition:opacity var(--ui-motion-fast) var(--ui-ease)}
@@ -983,7 +1010,6 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
 @media (prefers-reduced-motion: reduce){.material-card-actions,.material-card-check,.material-list-check{transition:none}}
 /* Same-width cards share one arrangement chosen from card width, never status length. */
 @container material-card (max-width:220px){.material-card-status{align-items:flex-start;flex-direction:column}}
-@container material-card (min-width:320px){.material-card-meta{grid-template-columns:minmax(0,1fr) auto}}
 .material-list-head,.material-list-row{display:grid;grid-template-columns:28px minmax(190px,1.5fr) 112px minmax(90px,1fr) minmax(90px,.8fr) 116px 142px;align-items:center;gap:10px;padding:6px 10px}
 .material-list-head{color:var(--workspace-muted);font-size:11.5px;border-bottom:1px solid var(--ui-border-soft)}
 .material-list-row{min-height:58px;border-bottom:1px solid var(--ui-border-soft);background:var(--workspace-surface);font-size:12.5px}

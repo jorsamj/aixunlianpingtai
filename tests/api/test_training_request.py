@@ -1619,7 +1619,7 @@ def test_durable_training_requires_matching_supplement_candidate_set_identity(
     "cross_role", "spoofed_test", "stale_review", "stale_expected",
 ])
 def test_reusable_benchmark_is_resolved_server_side_into_exact_test_ids(
-    client, seeded_project, review_case,
+    client, seeded_project, review_case, monkeypatch,
 ):
     import app as app_module
     from platform_core.algorithms import save_algorithms
@@ -1704,9 +1704,18 @@ def test_reusable_benchmark_is_resolved_server_side_into_exact_test_ids(
     }]
     save_algorithms(app_module.algorithms_file(project_id), rows)
 
-    availability = client.get(
-        f"/api/v12/projects/{project_id}/algorithms/{algorithm['id']}/benchmark-reuse"
-    )
+    read_catalog = app_module.list_algorithms_internal
+
+    def read_only_requested_algorithm(requested_project, *, algorithm_id=None, summary_only=False):
+        assert requested_project == project_id
+        assert algorithm_id == algorithm['id']
+        return read_catalog(requested_project, algorithm_id=algorithm_id, summary_only=summary_only)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(app_module, 'list_algorithms_internal', read_only_requested_algorithm)
+        availability = client.get(
+            f"/api/v12/projects/{project_id}/algorithms/{algorithm['id']}/benchmark-reuse"
+        )
     assert availability.status_code == 200
     assert availability.json()["available"] is True
     assert availability.json()["test_image_count"] == 1
@@ -1984,15 +1993,16 @@ def test_rockchip_auto_conversion_fails_closed_when_multichip_resource_has_no_pe
 def test_training_truth_validation_keeps_material_reads_batched():
     import inspect
     import app as app_module
+    from platform_core.training_setup_api import resolve_training_reusable_benchmark
 
-    for function in (
-        app_module._training_reusable_benchmark,
-        app_module._training_supplement_candidate_set,
+    for function, project_path in (
+        (resolve_training_reusable_benchmark, "project"),
+        (app_module._training_supplement_candidate_set, "project_dir(project_id)"),
     ):
         source = inspect.getsource(function)
         assert "materials.get_many(" in source
         assert "materials.get(" not in source
-        assert "AnnotationRepository(project_dir(project_id)).get_many(" in source
+        assert f"AnnotationRepository({project_path}).get_many(" in source
 
 
 def test_explicit_training_rejects_cleaned_unannotated_selection_before_snapshot(
@@ -3536,24 +3546,31 @@ def test_sel01b_derived_train_reference_reaches_real_prepare(client, seeded_proj
 
 
 def test_sel02b_union_references_reach_real_prepare(client, seeded_project, monkeypatch, tmp_path, isolated_training_runtime):
-    """Train and Test unions of ordinary plus pool negatives reach the real prepare worker."""
+    """A mixed frozen selection reaches the report and automatic cleanup through one task."""
     from uuid import uuid4
 
     import app as platform
+    from platform_core import training_tasks
     from platform_core.annotation_repository import open_annotation_repository
     from platform_core.negative_pool import open_negative_pool
     from platform_core.remote_training_tasks import TrainingPrepareHandler
-    from platform_core.task_runtime import ArtifactStore, Scheduler, TaskKind, TaskRepository
+    from platform_core.task_runtime import ArtifactStore, Scheduler, TaskKind, TaskRepository, TaskStatus
     from platform_core.training_material_usage import TrainingMaterialUsage
+    from platform_core.training_workspace_lifecycle import TrainingWorkspaceLifecycle
 
     repository = TaskRepository(tmp_path / 'tasks.sqlite3')
     artifacts = ArtifactStore(tmp_path / 'artifacts')
     monkeypatch.setattr(platform, 'shared_task_repository', lambda: repository)
     monkeypatch.setattr(platform, 'shared_task_artifacts', lambda: artifacts)
     project_id, request = _training_create_replay_fixture(client, seeded_project)
+    request.update(history_policy='new_for_algorithm', epochs=1, imgsz=128)
     TaskRepository(platform.DATA_DIR / 'task_runtime' / 'tasks.sqlite3')
     usage = TrainingMaterialUsage(platform.DATA_DIR / 'task_runtime' / 'tasks.sqlite3')
     usage.mark_coverage(project_id, request['algorithm_asset_id'], complete=True)
+    materials = platform.material_store(project_id)
+    historical_positive = _upload_training_ready(client, project_id, 'sel02b-positive-historical.jpg', (77, 101, 143))['id']
+    materials.patch({image_id: {'filename': f'sel02b-positive-{index}.jpg'}
+                     for index, image_id in enumerate(request['train_image_ids'])})
 
     def upload_negative(name: str, color: tuple[int, int, int]) -> dict:
         image = client.post(
@@ -3561,22 +3578,46 @@ def test_sel02b_union_references_reach_real_prepare(client, seeded_project, monk
             files=[('files', (name, _image_bytes(color), 'image/jpeg'))],
             data={'dataset_id': 'default'},
         ).json()['uploaded'][0]
-        store = platform.material_store(project_id)
-        open_annotation_repository(store.project_path).upsert(
+        open_annotation_repository(materials.project_path).upsert(
             image['id'], boxes=[], annotation_state='confirmed_empty', annotation_scope=['fire'])
-        store.patch({image['id']: {'processing_status': 'processed'}})
+        materials.patch({image['id']: {'processing_status': 'processed'}})
         return image
 
     train_negative = upload_negative('sel02b-bg-train.jpg', (12, 120, 60))
     test_negative = upload_negative('sel02b-bg-test.jpg', (120, 12, 60))
-    open_negative_pool(platform.material_store(project_id)).members(
+    pool = open_negative_pool(materials)
+    category_id = pool.category(name='验收背景')['id']
+    pool.members(
         [train_negative['id'], test_negative['id']], action='add',
-        algorithm_id=request['algorithm_asset_id'], require_empty_gt=True)
+        category_ids=[category_id], require_empty_gt=True)
+    historical_task = f"historical-{request['task_id']}"
+    usage.record_selected(project_id, request['algorithm_asset_id'], historical_task, {
+        'snapshot_id': 'sel02b-history',
+        'images': [{'image_id': image_id, 'role': 'train',
+                    'content_sha256': materials.get(image_id)['content_sha256']}
+                   for image_id in (historical_positive, test_negative['id'])],
+    })
+    usage.record_execution(historical_task, first_batch=True, completed_epoch=True)
 
     endpoint = f'/api/v62/projects/{project_id}/training-materials'
-    train_union = {**request, 'role': 'train',
-                   'positive_ids': list(request['train_image_ids']),
-                   'negative_ids': [train_negative['id']]}
+    picker_context = {key: request[key] for key in ('algorithm_asset_id', 'framework', 'train_labels', 'history_policy')}
+    positive_scope = {**picker_context, 'role': 'train', 'query': 'sel02b-positive-', 'annotation_state': 'annotated'}
+    negative_scope = {**picker_context, 'role': 'train', 'negative_pool_only': True, 'negative_pool_scope': 'project',
+                      'negative_category_ids': [category_id], 'sample_role': 'confirmed_negative'}
+    positive_page = client.post(endpoint + '/role-page', json={**positive_scope, 'sample_role': 'positive', 'browse_only': False})
+    assert positive_page.status_code == 200, positive_page.text
+    assert {row['id'] for row in positive_page.json()['items']} == set(request['train_image_ids'])
+    negative_page = client.post(endpoint + '/role-page', json={**negative_scope, 'browse_only': False})
+    assert negative_page.status_code == 200, negative_page.text
+    assert [(row['id'], row['box_count']) for row in negative_page.json()['items']] == [(train_negative['id'], 0)]
+    positive_ref = client.post(endpoint + '/selection-reference', json=positive_scope)
+    negative_ref = client.post(endpoint + '/selection-reference', json=negative_scope)
+    assert positive_ref.status_code == 200 and positive_ref.json()['count'] == 2, positive_ref.text
+    assert negative_ref.status_code == 200 and negative_ref.json()['count'] == 1, negative_ref.text
+    train_union = {**request, 'role': 'train', 'source_refs': [
+        {'kind': 'ordinary', 'selection_ref': positive_ref.json()['selection_ref']},
+        {'kind': 'project', 'selection_ref': negative_ref.json()['selection_ref']},
+    ]}
     train_response = client.post(endpoint + '/selection-union',
                                  json={**train_union, 'request_id': str(uuid4())})
     assert train_response.status_code == 200, train_response.text
@@ -3627,10 +3668,18 @@ def test_sel02b_union_references_reach_real_prepare(client, seeded_project, monk
     parent_id = started.json()['task']['id']
     prepare_id = started.json()['preparation_task_id']
     handler = TrainingPrepareHandler(platform.DATA_DIR)
-    monkeypatch.setattr(handler, '_resolve_local_resources', lambda _context, _target, payload, *_args: payload)
+
+    def resolve_fixture_resources(context, target, payload, *_args):
+        resolved = {'resource_strategy': payload.get('resource_strategy') or 'auto',
+                    'resolved_batch': 2, 'resolved_workers': 0, 'resolved_cache': False}
+        context.artifacts.atomic_write_json(target.task_id, 'resolved-resources.json', resolved)
+        return {**payload, 'resolved_resources': resolved, **resolved}
+
+    monkeypatch.setattr(handler, '_resolve_local_resources', resolve_fixture_resources)
     assert Scheduler(repository, artifacts, 'sel02b-worker',
                      {TaskKind.TRAINING_PREPARE: handler}, {'training.prepare'}).run_once()
-    assert repository.get(prepare_id).status.value == 'SUCCEEDED'
+    prepared = repository.get(prepare_id)
+    assert prepared.status is TaskStatus.SUCCEEDED, prepared.error
     payload = artifacts.read_json(parent_id, repository.get(parent_id).payload_ref)
     assert payload['train_selection_ref'] == train_response.json()['selection_ref']
     assert payload['test_selection_ref'] == test_response.json()['selection_ref']
@@ -3643,6 +3692,77 @@ def test_sel02b_union_references_reach_real_prepare(client, seeded_project, monk
     assert split['test_image_ids'] and not set(split['test_image_ids']) & {
         train_negative['id'], test_negative['id']}
     assert train_members.isdisjoint(split['test_image_ids'])
+    assert payload['training_input_state'] == 'READY'
+    bundle = artifacts.artifact_path(parent_id, 'work/bundle')
+    assert not bundle.exists()
+    project = platform.project_dir(project_id)
+    original_paths = [project / materials.get(image_id)['object_key']
+                      for image_id in train_members | set(split['test_image_ids'])]
+    originals = {path: path.read_bytes() for path in original_paths}
+
+    def complete_fixture_training(context, argv, job_file):
+        assert context.task.task_id == parent_id
+        assert argv[argv.index('--device') + 1] == 'cpu'
+        manifest = artifacts.read_json(parent_id, 'work/bundle/manifest.json')
+        assert [row['image_id'] for row in manifest['splits']['test']] == split['test_image_ids']
+        for role, members in manifest['splits'].items():
+            for row in members:
+                labels = (bundle / row['label_ref']).read_text(encoding='utf-8').strip()
+                if row['image_id'] == train_negative['id']:
+                    assert role == 'train' and labels == ''
+                else:
+                    assert labels.startswith('0 ')
+                if role == 'test':
+                    assert row['label_ref'].startswith('evaluation/ground_truth/test/')
+        model = project / 'models' / 'isolated-worker-result.pt'
+        model.parent.mkdir(exist_ok=True)
+        model.write_bytes(b'fixture model evidence')
+        job = json.loads(job_file.read_text(encoding='utf-8'))
+        job.update(status='done', artifact_verified=True, verified_models=[str(model)], best_path=str(model),
+                   training_outcome='completed', finished_at='2026-09-15T01:02:03+00:00',
+                   training_report={'metrics': {'metrics/mAP50(B)': .83},
+                                    'test_result': {'status': 'succeeded', 'image_count': len(manifest['splits']['test']),
+                                                    'metrics': {'metrics/mAP50(B)': .65}}})
+        job_file.write_text(json.dumps(job), encoding='utf-8')
+        return job
+
+    monkeypatch.setattr(training_tasks, 'validate_training_device', lambda _python, device: {
+        'requested_device': device, 'assigned_device': device, 'actual_device': device,
+        'torch_version': 'isolated fixture', 'cuda_available': False, 'gpus': [],
+    })
+    assert Scheduler(repository, artifacts, 'sel02b-trainer', {TaskKind.TRAINING: training_tasks.TrainingHandler(
+        platform.DATA_DIR, process_runner=complete_fixture_training)}, {'training.ultralytics'}).run_once()
+    completed = repository.get(parent_id)
+    assert completed.status is TaskStatus.SUCCEEDED, completed.error
+    result = artifacts.read_json(parent_id, completed.result_ref)
+    assert result['snapshot_id'] == frozen['snapshot_id']
+    assert result['counts'] == {'train': 2, 'validation': 1, 'test': 1, 'total': 4}
+    report_url = f'/api/v44/projects/{project_id}/jobs/{parent_id}/report'
+    before = client.get(report_url, params={'reader_view': 'true'})
+    assert before.status_code == 200, before.text
+    report = before.json()
+    assert report['source'] == 'DURABLE_FINALIZED'
+    assert report['job_id'] == parent_id and report['version_id']
+    assert report['val_metrics']['map50'] == .83 and report['test_metrics']['map50'] == .65
+    assert report['sample_distribution'] == {
+        'train': {'positive': 1, 'confirmed_negative': 1},
+        'validation': {'positive': 1, 'confirmed_negative': 0},
+        'test': {'positive': 1, 'confirmed_negative': 0},
+    }
+
+    lifecycle = TrainingWorkspaceLifecycle(platform.DATA_DIR, repository, artifacts)
+    assert lifecycle.inspect(project_id, parent_id)['eligible'] is True
+    assert lifecycle.maintain() == {'examined': 1, 'deleted': 1}
+    receipt = artifacts.read_json(parent_id, 'workspace-cleanup.json')
+    assert receipt['status'] == 'deleted' and receipt['actor'] == 'automatic-workspace-maintenance'
+    assert receipt['snapshot_id'] == frozen['snapshot_id'] and receipt['attempt'] == completed.attempt
+    assert not bundle.exists() and not (bundle.parent / '.bundle-reclaim').exists()
+    assert artifacts.artifact_path(parent_id, result['verified_models'][0]['ref']).is_file()
+    assert {path: path.read_bytes() for path in original_paths} == originals
+    after = client.get(report_url, params={'reader_view': 'true'})
+    assert after.status_code == 200, after.text
+    for field in ('source', 'job_id', 'version_id', 'val_metrics', 'test_metrics', 'sample_distribution'):
+        assert after.json()[field] == report[field]
 
 
 def test_sel03_multi_source_union_references_reach_real_prepare(

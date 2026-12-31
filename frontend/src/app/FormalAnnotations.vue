@@ -15,7 +15,7 @@ import {safeReturnHref} from '../views/native-workspace';
 const route=useRoute(),router=useRouter(),projectId=String(route.params.projectId);
 const returnToHref=computed(()=>safeReturnHref(route.query.returnTo));
 const controller=new AbortController(),reads=useReadScope(controller),api=materialsApi({projectId,get:request,signal:controller.signal,memory:{}});
-const filters:MaterialFilters={query:'',labels:[],annotation_state:'',processing_status:'',quality_status:'',storage_source_id:'',source_batch_id:'',created_from:'',created_to:'',dataset_id:''};
+const filters:MaterialFilters={query:'',labels:[],annotation_state:'',sample_kind:'',processing_status:'',quality_status:'',storage_source_id:'',source_batch_id:'',created_from:'',created_to:'',dataset_id:''};
 for(const key of Object.keys(filters) as (keyof MaterialFilters)[]){
   if(key==='labels')continue;
   const value=route.query[key];
@@ -42,7 +42,7 @@ const hasNext=computed(()=>index.value>=0&&!!page.value&&(index.value+1<page.val
 const queueStatus:Record<string,string>={annotated:'已标注',unannotated:'待标注',confirmed_empty:'已确认无目标',partial:'范围不完整',needs_review:'待审核'};
 function returnQuery(){
   const query:Record<string,string|string[]>={};
-  for(const key of ['query','annotation_state','processing_status','quality_status','storage_source_id','source_batch_id','created_from','created_to','dataset_id','page','layout','detail','return_scroll']){
+  for(const key of ['query','annotation_state','sample_kind','processing_status','quality_status','storage_source_id','source_batch_id','created_from','created_to','dataset_id','page','layout','detail','return_scroll']){
     const value=route.query[key];if(typeof value==='string'&&value)query[key]=value;
   }
   const label=route.query.label;
@@ -75,7 +75,7 @@ async function loadPage(number:number,edge?:'first'|'last',nextFilters=filters){
   if(controller.signal.aborted)return;
   page.value=loaded;pageNumber.value=loaded.page;Object.assign(filters,nextFilters);
 }
-async function refreshAfterSave(id:string,advance:boolean){
+async function refreshAfterSave(id:string,advance:boolean,cleared:boolean){
   if(active.value!==id||queueSettling.value)return;
   queueSettling.value=true;
   const requested=pageNumber.value;
@@ -91,6 +91,7 @@ async function refreshAfterSave(id:string,advance:boolean){
       if(advance)await moveWithinFreshPage(current);
       return;
     }
+    if(cleared&&!advance)return;
     const following=new Set(oldIndex<0?[]:prior.slice(oldIndex+1).map(row=>row.id));
     const next=fresh.items.find(row=>following.has(row.id))||fresh.items[0];
     await select(next?.id||'');

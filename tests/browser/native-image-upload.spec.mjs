@@ -91,7 +91,14 @@ image.save(sys.stdout.buffer, "JPEG")
 `]);
     await chooseAndUpload(page, files(5).map(file=>({...file,buffer:sample})));
     await expect(page.getByText(/服务器已确认 5 \/ 5 张/)).toBeVisible({timeout: 90000});
-    await expect(page.locator('.upload-confirmation')).toContainText('成功入库', {timeout: 30000});
+    await expect(page.locator('.upload-confirmation')).toContainText('等待处理', {timeout: 30000});
+    await expect(page.locator('.upload-confirmation .uc-summary')).toContainText(/等待处理\s*5\s*张/);
+    await expect(page.locator('.upload-confirmation .uc-card img').first()).toHaveJSProperty('complete', true);
+    expect(await page.locator('.upload-confirmation .uc-card img').first().evaluate(image => image.naturalWidth)).toBeGreaterThan(0);
+    await page.screenshot({path:info.outputPath('confirmed-upload-receipt.png'),animations:'disabled'});
+    await expect(page.locator('.uppy-Dashboard')).toBeHidden();
+    await expect(page.locator('.upload-progress')).toHaveCount(0);
+    await expect(page.getByText(/原上传请求尚未核验/)).toHaveCount(0);
     const stored = await session(page);
     expect(stored.status).toBe('SUCCEEDED');
     expect(stored.requestIds).toHaveLength(1);
@@ -173,6 +180,46 @@ image.save(sys.stdout.buffer, "JPEG")
   } finally { child.kill(); }
 });
 
+test('the native image uploader shows one untallied progress bar until the original response arrives', async ({page, request}, info) => {
+  const data = mkdtempSync(join(tmpdir(), 'xjalgo-native-upload-pending-'));
+  const env = {...process.env, MC_TRAIN_DATA_DIR: data, MC_PLATFORM_VERSION: 'browser-test',
+    MC_ALLOW_MULTIPLE_PROJECTS_FOR_TESTS: '1', YOLO_CONFIG_DIR: join(data, 'ultralytics')};
+  const {origin, child} = await startIsolated(env);
+  let release;
+  const gate = new Promise(resolve => { release=resolve; });
+  try {
+    const project = await newProject(request, origin, '图片回执延迟');
+    let serverResponse;
+    await page.route(`**/api/projects/${project.id}/images`, async route => {
+      serverResponse = await route.fetch();
+      await gate;
+      await route.fulfill({response:serverResponse}).catch(() => {});
+    });
+    await openUpload(page, origin, project.id);
+    await chooseAndUpload(page, files(2, 'pending'));
+    await expect.poll(() => serverResponse?.status()).toBe(200);
+    const progress=page.getByRole('progressbar', {name:'服务端确认进度'});
+    await expect(progress).toBeVisible();
+    await expect(progress).toHaveAttribute('aria-valuenow','0');
+    await expect(page.locator('.uppy-StatusBar')).toBeVisible();
+    await expect(page.locator('.uppy-StatusBar-progress')).toBeHidden();
+    await expect(page.locator('.uppy-StatusBar-status')).toBeHidden();
+    await expect(page.locator('.uppy-Dashboard')).toBeVisible();
+    await expect(page.locator('.upload-progress').getByRole('status')).toContainText(/正在上传图片|正在确认上传结果/);
+    await expect(page.locator('.upload-progress')).toContainText('服务器已确认 0 / 2 张');
+    await expect(page.locator('.upload-result')).toHaveCount(0);
+    await page.screenshot({path:info.outputPath('waiting-for-upload-response.png'),animations:'disabled'});
+    release();
+    await expect(page.locator('.upload-result')).toHaveText('服务器已确认 2 / 2 张 · 成功 2 · 失败 0');
+    await expect(progress).toHaveCount(0);
+    await expect(page.getByRole('heading',{name:'确认素材用途'})).toBeVisible();
+    await expect(page.getByRole('button',{name:'继续处理上传确认'})).toHaveCount(0);
+  } finally {
+    release();
+    child.kill();
+  }
+});
+
 test('a partially failed server batch keeps the confirmed successes and exposes failures', async ({page, request}) => {
   test.setTimeout(180_000);
   const data = mkdtempSync(join(tmpdir(), 'xjalgo-native-upload-fail-'));
@@ -190,6 +237,7 @@ test('a partially failed server batch keeps the confirmed successes and exposes 
     await page.getByRole('button', {name: '重试失败文件', exact: true}).click();
     await expect(page.locator('.uppy-Dashboard')).toBeVisible({timeout: 30000});
     await expect(page.getByText(/仅允许重试服务器已确认失败的文件名/)).toBeVisible();
+    await expect(page.locator('.upload-confirmation')).toContainText('bad.jpg');
     const stored = await session(page);
     expect(stored.failed).toBe(1);
     const receipt = await (await request.get(
@@ -225,6 +273,9 @@ test('a lost upload response is recovered by the original request_id without a s
     await chooseAndUpload(page, files(3, 'recover'));
     await expect(page.getByText(/服务器已确认 3 \/ 3 张/)).toBeVisible({timeout: 120000});
     await expect(page.getByText(/失败 0/).first()).toBeVisible();
+    await expect(page.locator('.uppy-Dashboard')).toBeHidden();
+    await expect(page.locator('.upload-progress')).toHaveCount(0);
+    await expect(page.locator('.upload-confirmation')).toContainText('等待处理', {timeout: 30000});
     expect(posts).toBe(1);
     expect(receipts).toBeGreaterThanOrEqual(1);
     const list = await (await request.get(
@@ -232,6 +283,7 @@ test('a lost upload response is recovered by the original request_id without a s
     expect(list.total).toBe(3);
     const stored = await session(page);
     expect(stored.status).toBe('SUCCEEDED');
+    expect(stored.requestIds).toHaveLength(1);
   } finally { child.kill(); }
 });
 
@@ -555,10 +607,28 @@ test('two upload sessions are indexed while another account and owner-less legac
     await openUpload(page, origin, project.id);
     await chooseAndUpload(page, files(1, 'first'));
     await expect(page.getByText(/服务器已确认 1 \/ 1 张/)).toBeVisible({timeout: 90000});
+    await expect(page.locator('.upload-result')).toHaveText('服务器已确认 1 / 1 张 · 成功 1 · 失败 0');
+    await expect(page.locator('.uppy-Dashboard')).toBeHidden({timeout: 30000});
+    await expect(page.locator('.upload-progress')).toHaveCount(0);
+    await expect(page.locator('.upload-confirmation')).toContainText('等待处理', {timeout: 30000});
+    const firstId = (await session(page)).requestIds[0];
     await page.getByRole('button', {name: '再选一批', exact: true}).click();
     await expect(page.locator('.uppy-Dashboard')).toBeVisible({timeout: 45000});
+    await expect(page.locator('.upload-result')).toHaveCount(0);
     await chooseAndUpload(page, files(1, 'second'));
     await expect(page.getByText(/服务器已确认 1 \/ 1 张/)).toBeVisible({timeout: 90000});
+    await expect(page.locator('.upload-result')).toHaveText('服务器已确认 1 / 1 张 · 成功 1 · 失败 0');
+    await expect(page.locator('.uppy-Dashboard')).toBeHidden({timeout: 30000});
+    await expect(page.locator('.upload-progress')).toHaveCount(0);
+    await expect(page.locator('.upload-confirmation')).toContainText('等待处理', {timeout: 30000});
+    const secondId = (await session(page)).requestIds[0];
+    expect(secondId).not.toBe(firstId);
+    for (const requestId of [firstId, secondId]) {
+      const receipt = await (await request.get(
+        `${origin}/api/v55/projects/${project.id}/upload-batches/${requestId}`)).json();
+      expect(receipt.upload_request_status).toBe('SUCCEEDED');
+      expect(receipt.items).toHaveLength(1);
+    }
 
     const actorKey = await actorKeyFor(request, origin);
     const indexKey = `material-upload-index:v1:${encodeURIComponent(actorKey)}:${encodeURIComponent(project.id)}`;

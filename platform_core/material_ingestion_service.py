@@ -46,9 +46,11 @@ class MaterialIngestionDependencies:
     _v19_prepare_scan: Callable[..., Any]
     _v19_accept_worker_multipart_finalize: Callable[..., Any]
     _v19_recover_multipart_finalize: Callable[..., Any]
+    _v19_rearm_finalize_task_for_retry: Callable[..., Any]
     _v19_schedule_multipart_finalize: Callable[..., Any]
     _v19_stop_fence: Callable[..., Any]
     _v19_store_folder_scan: Callable[..., Any]
+    _v19_sync_finalize_task_outcome: Callable[..., Any]
     _v19_write_job_locked: Callable[..., Any]
     _v33_get_task: Callable[..., Any]
     _v36_detect_source_annotation_formats: Callable[..., Any]
@@ -1261,6 +1263,18 @@ class MaterialIngestionService:
             'examples': examples, 'errors': [{'folder_key': key, 'error': reason} for key, reason in errors.items()],
         }
 
+    def _sync_v19_finalize_task_outcome(self, project_id: str, job_id: str) -> None:
+        callback = getattr(self.dependencies, "_v19_sync_finalize_task_outcome", None)
+        if callable(callback):
+            callback(project_id, job_id)
+
+    def _rearm_v19_finalize_task_for_retry(self, project_id: str, job_id: str) -> Dict[str, Any]:
+        callback = getattr(self.dependencies, "_v19_rearm_finalize_task_for_retry", None)
+        if not callable(callback):
+            return {"action": "no_action", "reason": "no_rearm_owner"}
+        result = callback(project_id, job_id)
+        return result if isinstance(result, dict) else {"action": "no_action"}
+
     def _v19_cancel_import_job(self, project_id: str, job_id: str) -> Dict[str, Any]:
         self.dependencies.get_project(project_id)
         schedule_finalize = False
@@ -1270,13 +1284,17 @@ class MaterialIngestionService:
             phase = str(job.get("phase") or "").strip().upper()
 
             if status in {"cancelled", "canceled"} and job.get("cleanup_status") == "complete":
+                self._sync_v19_finalize_task_outcome(project_id, job_id)
                 return self.v19_public_job(project_id, job)
             if status == "done" or phase == "DB_COMMIT":
+                if status == "done":
+                    self._sync_v19_finalize_task_outcome(project_id, job_id)
                 raise HTTPException(
                     status_code=409,
                     detail="该任务已进入正式提交或已完成，不能伪装为取消；如需撤销必须使用独立的安全撤销流程。",
                 )
             if status == "failed" and job.get("cleanup_status") != "failed":
+                self._sync_v19_finalize_task_outcome(project_id, job_id)
                 raise HTTPException(
                     status_code=409,
                     detail="失败任务可能已产生正式数据，必须先完成完整性审计，不能直接取消清理。",
@@ -1311,6 +1329,7 @@ class MaterialIngestionService:
                     project_id, job_id,
                     message="已取消上传并清理本任务尚未提交的 ZIP 分片缓存",
                 )
+                self._sync_v19_finalize_task_outcome(project_id, job_id)
                 return self.v19_public_job(project_id, job)
 
             if status == "selecting" or cleanup_retry:
@@ -1318,6 +1337,7 @@ class MaterialIngestionService:
                     project_id, job_id,
                     message="已取消导入并清理本任务尚未提交的 ZIP 与扫描缓存",
                 )
+                self._sync_v19_finalize_task_outcome(project_id, job_id)
                 return self.v19_public_job(project_id, job)
 
             if status in {"merging", "validating"}:
@@ -1393,6 +1413,8 @@ class MaterialIngestionService:
 
     def _v19_start_import_job_locked(self, project_id: str, job_id: str, payload: V19ImportStartReq, *, actor='', sign_impact=None):
         job = self.dependencies.v19_read_job(project_id, job_id)
+        if str(job.get('status') or '').lower() in {'done', 'cancelled', 'canceled'}:
+            self._sync_v19_finalize_task_outcome(project_id, job_id)
         if job.get('status') == 'failed' and job.get('impact_accepted'):
             raise HTTPException(409, detail='已受理的签名任务只能按原任务恢复证据重新核对')
         if job.get("history_hidden"):
@@ -1413,6 +1435,8 @@ class MaterialIngestionService:
               or payload.group_purposes is not None or payload.image_purposes is not None or payload.impact_token):
             raise HTTPException(409, detail='该任务没有文件夹扫描证据')
         if job.get("status") == "running":
+            self._rearm_v19_finalize_task_for_retry(project_id, job_id)
+            self._sync_v19_finalize_task_outcome(project_id, job_id)
             return self.v19_public_job(project_id, job)
         if job.get("status") not in {"selecting", "failed"}:
             raise HTTPException(status_code=400, detail="当前导入任务状态不允许重新开始")
@@ -1559,6 +1583,18 @@ class MaterialIngestionService:
             if not selected_paths:
                 raise HTTPException(status_code=400, detail="没有选择有效图片")
         import threading
+        rearm = self._rearm_v19_finalize_task_for_retry(project_id, job_id)
+        action = str(rearm.get("action") or "")
+        if action == "conflict":
+            raise HTTPException(
+                status_code=409,
+                detail="ZIP 任务状态与后台任务记录不一致，已拒绝启动；请先核验任务状态。",
+            )
+        if action == "error":
+            raise HTTPException(
+                status_code=503,
+                detail="ZIP 后台任务状态暂时无法核验，请稍后重试。",
+            )
         highest_sequence = max(
             (int(self.dependencies.read_json(filename, {}).get("enqueue_sequence") or 0)
              for filename in self.dependencies.v19_import_jobs_dir(project_id).glob("*/job.json")),
@@ -1617,6 +1653,7 @@ class MaterialIngestionService:
             except OSError as error:
                 self._v19_job_diagnostic(project_id, job_id, error, operation="history_archive", job=job)
                 raise HTTPException(status_code=503, detail="历史归档未完成，证据仍保留；请按同一任务 ID 重试清理") from error
+            self._sync_v19_finalize_task_outcome(project_id, job_id)
             return {"ok": True, "id": job_id, "history_hidden": True,
                     "evidence_retained": True, "cleanup": cleanup}
 

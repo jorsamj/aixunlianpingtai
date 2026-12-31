@@ -18,7 +18,7 @@ def catalog():
 
 def live():
     return {"id":"s","kind":"sophon","status":"ready","targets":["sophon"],
-            "version":"v1.30.2-20260831","supported_chips":["bm1684","bm1688"],
+            "version":"v1.30.2-20260831","supported_chips":["bm1684","bm1688"],"supported_precisions":["fp16","fp32"],
             "sophon_probe":{"available":True,"version":"v1.30.2-20260831",
                             "supported_chips":["bm1684","bm1688"],"supported_precisions":["fp16","fp32"],
                             "chip_capabilities":{"bm1684":{"precisions":["fp32"],"chip_option":"--chip"},
@@ -83,6 +83,8 @@ def test_explicit_illegal_precision_not_silently_replaced():
 
 @pytest.mark.parametrize("sdk_version", ["v1.30.2", "v1.30.2-20260831"])
 def test_probe_keeps_declared_targets_but_not_cartesian_precision(tmp_path, sdk_version):
+    from platform_core.conversion_resource_probes import probe_local_conversion_resource
+    from platform_core.sophon_runtime import sophon_resource_capabilities
     resource=_tool_fixture(tmp_path,chips="bm1684,bm1684x,bm1688,bm1690,unproved")
     deploy=tmp_path/"model_deploy.py"
     text=deploy.read_text().replace("1.18.0-fixture",sdk_version).replace("{F16,INT8}","{F32,F16,INT8}")
@@ -94,6 +96,11 @@ def test_probe_keeps_declared_targets_but_not_cartesian_precision(tmp_path, sdk_
     assert facts["chip_capabilities"]["bm1684"]["precisions"] == ["fp32"]
     assert "fp16" not in facts["chip_capabilities"]["bm1684"]["precisions"]
     assert "unproved" not in facts["chip_capabilities"]
+    row = probe_local_conversion_resource({**resource, "kind":"sophon"}, now_iso=lambda: "2026-12-29T00:00:00Z",
+        find_binary=lambda *_: "", command_version=lambda _: "", probe_ultralytics=lambda _: {},
+        probe_paddle=lambda _: {}, probe_rknn=lambda _: {}, run_command=lambda *_: None)
+    assert row["status"] == "ready"
+    assert row["chip_capabilities"] == facts["chip_capabilities"] == sophon_resource_capabilities(row)
 
 def test_bm1684_command_uses_real_target_precision_and_file_identity(tmp_path, monkeypatch):
     import deployment_worker as worker
@@ -170,12 +177,17 @@ def test_generic_rknn_worker_uses_verified_new_sdk_target(tmp_path,monkeypatch):
     source=tmp_path/"model.onnx";source.write_bytes(b"onnx")
     monkeypatch.setattr(worker,"preflight_vendor_tool",lambda *a:None)
     commands=[]
+    observed_timeouts=[]
     def run(argv,*a,**k):
-        commands.append(argv);Path(argv[argv.index("--output")+1]).write_bytes(b"compiled-rknn-fixture")
+        commands.append(argv);observed_timeouts.append(k.get("timeout"))
+        Path(argv[argv.index("--output")+1]).write_bytes(b"compiled-rknn-fixture")
         return ""
     monkeypatch.setattr(worker,"run_cmd",run)
-    result=worker.build_rockchip(source,tmp_path,{},{"chip":"rk3588","precision":"fp16","constraint_id":"rknn-verified"},None,tmp_path/"log")
+    result=worker.build_rockchip(source,tmp_path,{},{"chip":"rk3588","precision":"fp16",
+        "constraint_id":"rknn-verified","timeout":1},None,tmp_path/"log")
     assert result.is_file() and commands[0][commands[0].index("--chip")+1]=="rk3588"
+    # Legacy params.timeout=1 no longer caps RKNN compilation.
+    assert observed_timeouts==[None]
 
 def test_atlas_remote_health_soc_evidence_is_used_without_external_mapping():
     data={"vendors":[{"id":"atlas","name":"Atlas","template_id":"atlas-atc"}],
@@ -219,7 +231,7 @@ def test_chip_constraints_are_resolved_from_version_and_never_invent_fp32():
     unproved=resolve_conversion_contract(data,vendor_id="local-s",chip_id="chip-84",resource=r,version={},params={})
     assert not unproved["ready"] and unproved["status"]=="pending_detection"
     fallback=resolve_conversion_contract(data,vendor_id="local-s",chip_id="chip-88",resource=r,version={},params={"precision":"fp32"})
-    assert not fallback["ready"] and fallback["allowed_precisions"]==["fp16"]
+    assert not fallback["ready"] and fallback["status"]=="pending_detection"
     data["chips"][1]["constraint_id"]="sophon-fp16-verified"
     r=live();r["sophon_probe"]["supported_precisions"]=["fp16","fp32"]
     r["sophon_probe"]["chip_capabilities"]["bm1688"]["precisions"]=["fp16","fp32"]
@@ -276,9 +288,9 @@ def test_existing_vendor_template_cannot_reinterpret_historical_chips(tmp_path):
 ])
 def test_automatic_constraint_uses_actual_sdk_evidence_instead_of_manual_reference(version,configured,expected):
     data=catalog();data["chips"][0].update(name="BM1684X",sdk_code="bm1684x",constraint_id=configured)
-    resource=live();resource["supported_chips"]=["bm1684x"]
+    resource=live();resource.update(version=version,supported_chips=["bm1684x"],supported_precisions=expected)
     resource["sophon_probe"].update(version=version,supported_chips=["bm1684x"],supported_precisions=["fp16","fp32"],
-        chip_capabilities={"bm1684x":{"precisions":["fp16","fp32"],"chip_option":"--chip"}})
+        chip_capabilities={"bm1684x":{"precisions":expected,"chip_option":"--chip"}})
     result=resolve_conversion_contract(data,vendor_id="local-s",chip_id="chip-84",resource=resource,version={},params={})
     assert result["ready"] and result["allowed_precisions"]==expected
     effective="tpu-mlir-1.30.2" if "1.30.2" in version else "sophon-fp16-verified"
@@ -292,6 +304,7 @@ def test_automatic_constraint_uses_actual_sdk_evidence_instead_of_manual_referen
 @pytest.mark.parametrize('source,allowed,expected',[('fp32',['fp16','fp32'],'fp32'),('fp16',['fp16','fp32'],'fp16'),('fp32',['fp16'],'fp16'),('fp16',['fp32'],'fp32')])
 def test_conversion_default_inherits_actual_training_precision_with_sdk_constraints(source,allowed,expected):
     resource=live();resource['sophon_probe']['chip_capabilities']['bm1688']['precisions']=allowed
+    resource['supported_precisions']=sorted({'fp32',*allowed})
     version={'training_lineage':{'parameters':{'actual':{'effective_precision':source,'imgsz':800}}}}
     result=resolve_conversion_contract(catalog(),vendor_id='local-s',chip_id='chip-88',resource=resource,version=version,params={})
     assert result['ready'] and result['params']['precision']==expected

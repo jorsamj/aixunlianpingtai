@@ -244,3 +244,13 @@ def test_noop_pixels_cannot_be_counted_as_successful_augmentation(tmp_path):
         augment_bundle(root,{'ids':{'train':['a']},'images':[]},splits,policy,safety_reserve_bytes=0)
     assert splits['train']==[row] and image.read_bytes()==before and label.read_bytes()==b''
     assert not list((root/'dataset/images/train').glob('robustness_*.png'))
+
+
+def test_manual_robustness_selection_keeps_only_explicit_members_from_100():
+    train_ids = [f'img-{index:03d}' for index in range(100)]
+    policy = normalize_policy({'mode': 'enabled', 'selection': {'mode': 'manual', 'image_ids': ['img-000', 'img-042']}})
+    assert select_train_ids(train_ids, policy) == ['img-000', 'img-042']
+    empty = normalize_policy({'mode': 'enabled', 'selection': {'mode': 'manual', 'image_ids': []}})
+    assert select_train_ids(train_ids, empty) == []
+    reversed_policy = normalize_policy({'mode': 'enabled', 'selection': {'mode': 'manual', 'image_ids': ['img-042', 'img-000', 'img-042']}})
+    assert select_train_ids(train_ids, reversed_policy) == ['img-000', 'img-042']

@@ -63,6 +63,14 @@ def version_record(row,decode):
 
 def conversion_record(job,root):
     result=fields(job,('id','target','target_name','status','stage','progress','task_id','task_status','durable_status','worker_id','created_at','started_at','finished_at','conversion_status','validation_status','runtime_verified','hardware_verified','numeric_status','publication_status','resource_wait_reason','queue_rank','resource_queue_position','source_name','error_code','error','message','solution'))
+    from .deployment.sophon_warning import public_warning as public_sophon_warning
+    from .deployment.sophon_candidate import public_candidate_projection
+    warning=public_sophon_warning(job.get('sophon_quality_warning'))
+    if warning is not None:result['sophon_quality_warning']=warning
+    numeric_warning=public_sophon_warning(job.get('numeric_quality_warning'))
+    if numeric_warning is not None:result['numeric_quality_warning']=numeric_warning
+    candidate=public_candidate_projection(job.get('sophon_candidate'))
+    if candidate is not None:result['sophon_candidate']=candidate
     result.setdefault('numeric_status',None);result.setdefault('publication_status',None)
     result['resource_name']=text((job.get('resource') or {}).get('name'))
     result['params']=fields(job.get('params'),CONVERSION_PARAMS)

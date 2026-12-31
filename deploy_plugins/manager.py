@@ -35,7 +35,7 @@ _PLUGINS: List[Dict[str, Any]] = [
         'chips':[],'description':'将 ONNX 编译为当前 TensorRT/CUDA 环境可加载的 Engine。'
     },
     {
-        'id':'cambricon','name':'寒武纪 MagicMind','vendor':'Cambricon','output':'.mm_model',
+        'id':'cambricon','name':'寒武纪 MagicMind','vendor':'Cambricon','output':'.magicmind',
         'source_formats':['.pt','.onnx'],'targets':['cambricon'],'sdk':'MagicMind 1.14.2',
         'environment':'local_linux_x86_64','chips':[],
         'description':'MLU370-S4 本机离线编译，产物需在目标板卡上验证。',

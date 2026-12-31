@@ -102,8 +102,13 @@ test('native upload task center keeps image receipts, ZIP jobs and project ident
     await expect(zipRow).toContainText('等待标签确认');
     await expect(zipRow).toContainText(`import_job_id ${uploadId}`);
     await expect(zipRow).toContainText('查看 / 标签确认');
-    await page.setViewportSize({width: 1280, height: 720});
-    await page.screenshot({path: info.outputPath('upload-task-center-1280x720.png'), animations: 'disabled'});
+    for (const [width, height] of [[1440, 900], [1366, 768], [1280, 720]]) {
+      await page.setViewportSize({width, height});
+      await expect(imageRow).toBeVisible();
+      await expect(zipRow).toBeVisible();
+      await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+      await page.screenshot({path: info.outputPath(`upload-task-center-${width}x${height}.png`), animations: 'disabled'});
+    }
 
     await zipRow.getByRole('button', {name: '查看 / 标签确认'}).click();
     await expect(page).toHaveURL(new RegExp(`/materials\\?.*job=${uploadId}`));

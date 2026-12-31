@@ -78,6 +78,9 @@ let current:MaterialMemory={
   selectionRevision:restoredScope?filteredScope?.selectionRevision:undefined,
 };
 const library=ref<InstanceType<typeof MaterialLibrary>>();
+watch(()=>route.query.sample_kind,kind=>{
+  if(kind==='positive'&&current.filters.sample_kind!=='positive')library.value?.setTab('positive');
+});
 const governance=ref(false),governanceOperation=ref<'usage'|'ready'>('usage');
 const governanceScope=ref<{ids:string[];filters:MaterialFilters;excluded?:string[];revision?:number}>();
 const datasets=ref(false),datasetSelection=ref<string[]>([]);
@@ -126,24 +129,36 @@ function openDatasets(){
   datasetExclusions.value=current.filteredAll?[...(current.excludedItems||[])]:undefined;
   datasets.value=true;
 }
+const uploadSourcesFailed=ref(false);
 function uploadSourceOptions(){
-  const rows=uploadSources.value.length?uploadSources.value:[{id:'default_local',name:'平台本地存储',enabled:true,is_default:true}];
+  const rows=uploadSources.value;
   const options=rows.filter(row=>row.enabled).map(row=>({id:row.id,name:row.name||row.id}));
-  if(!options.length)options.push({id:'default_local',name:'平台本地存储'});
-  return options;
+  if(options.length)return options;
+  if(uploadSourcesFailed.value||uploadSourcesError.value)return [];
+  return [{id:'default_local',name:'平台本地存储'}];
 }
+function retryUploadSources(){uploadSourcesLoaded.value=false;uploadSourcesFailed.value=false;uploadSourcesError.value='';void loadUploadSources()}
 async function loadUploadSources(){
   if(uploadSourcesLoaded.value)return;
-  uploadSourcesLoaded.value=true;uploadSourcesError.value='';
+  uploadSourcesLoaded.value=true;uploadSourcesError.value='';uploadSourcesFailed.value=false;
+  const requested=typeof route.query.target_storage_source_id==='string'?route.query.target_storage_source_id:'';
+  const explicitRequest=requested||(uploadSource.value!=='default_local'?uploadSource.value:'');
   try{
     const result=await request<{items:StorageSource[]}>(storageSourcesUrl,{signal:controller.signal});
+    if(controller.signal.aborted)return;
     if(!Array.isArray(result.items))throw new Error('存储来源响应无效');
     uploadSources.value=result.items.map(row=>({id:row.id,name:row.name||row.id,enabled:row.enabled!==false,is_default:row.is_default===true}));
     const options=uploadSourceOptions();
-    if(!options.some(row=>row.id===uploadSource.value))uploadSource.value=(options.find(row=>row.id==='default_local')||options.find(row=>row.id==='default_local')||options[0]||{id:'default_local'}).id;
+    if(explicitRequest&&!options.some(row=>row.id===explicitRequest)){
+      uploadSource.value=explicitRequest;
+      uploadSourcesError.value='所选保存位置不可用或未启用，请重新选择保存位置。';
+      return;
+    }
+    if(!options.some(row=>row.id===uploadSource.value))uploadSource.value=(options.find(row=>row.id==='default_local')||options[0]||{id:'default_local'}).id;
   }catch(cause){
-    uploadSourcesError.value='保存位置读取失败，将使用平台本地存储。';
-    if(!controller.signal.aborted)uploadSources.value=[];
+    if(controller.signal.aborted)return;
+    uploadSourcesError.value='保存位置读取失败，请重新选择保存位置后再上传。';
+    uploadSources.value=[];uploadSourcesFailed.value=true;uploadSourcesLoaded.value=false;
   }
 }
 function openUploadDialog(){
@@ -169,7 +184,19 @@ function clearUploadRoute(){
   preserveUploadRuntime=true;
   void router.replace({name:'materials',params:{projectId},query});
 }
-function closeUploadDialog(){uploadDialog.value=false;clearUploadRoute()}
+function releaseUploadRuntimeAfterClose(){
+  if(uploadView.value?.hasActiveWork?.())return;
+  // Only release the image upload initialization host here. ZIP keeps its
+  // original host lifetime so local pending files and task mirror survive
+  // closing and reopening the upload dialog.
+  uploadMounted.images=false;
+}
+function onUploadDialogClose(){
+  uploadDialog.value=false;
+  releaseUploadRuntimeAfterClose();
+  clearUploadRoute();
+}
+function closeUploadDialog(){onUploadDialogClose()}
 function closeAiCreate(){
   const query={...route.query};delete query.create;delete query.material_scope;delete query.zip_batch;
   void router.replace({name:'materials',params:{projectId},query});
@@ -413,7 +440,7 @@ async function locationFor(action:string){
         :'无法核对或保存本次转入范围：'+browseError(cause)+'；当前选择已保留。';
       return;
     }
-    await router.push({name:'public-negative-pool',params:{projectId},query:{pool_transfer:transferId,back:materialBack.value,...(returnToHref.value?{returnTo:returnToHref.value}:{})}});
+    await router.push({name:'public-negative-pool',params:{projectId},query:{pool_transfer:transferId,back:materialBack.value,return_scroll:String(window.scrollY),...(returnToHref.value?{returnTo:returnToHref.value}:{})}});
     return;
   }
   if(action==='material-manage'){openGovernance('usage');return}
@@ -482,7 +509,7 @@ function onCard(action:'annotate'|'review'|'ai'|'quality'|'negative',id:string){
   if(action==='annotate'||action==='review'){openAnnotation(id,action==='review');return}
   if(action==='ai'){pushAiForImage(id);return}
   if(action==='quality'){void pushCleaning({scope:'SELECTED',image_ids:[id]},1);return}
-  if(action==='negative'){void router.push({name:'public-negative-pool',params:{projectId},query:{material_id:id,back:materialBack.value,...(returnToHref.value?{returnTo:returnToHref.value}:{})}})}
+  if(action==='negative'){void router.push({name:'public-negative-pool',params:{projectId},query:{material_id:id,back:materialBack.value,return_scroll:String(window.scrollY),...(returnToHref.value?{returnTo:returnToHref.value}:{})}})}
 }
 function onBulk(action:BulkAction){
   if(action==='annotate'){
@@ -499,7 +526,7 @@ function moreAction(command:string){
   if(command==='refresh'){void library.value?.refresh();return}
   if(command==='upload-tasks'){void router.push({name:'upload-tasks',params:{projectId},query:{...routeQuery(current),back:materialBack.value}});return}
   if(command==='datasets'){openDatasets();return}
-  if(command==='public-negative'){void router.push({name:'public-negative-pool',params:{projectId},query:{back:materialBack.value,...(returnToHref.value?{returnTo:returnToHref.value}:{})}});return}
+  if(command==='public-negative'){void router.push({name:'public-negative-pool',params:{projectId},query:{back:materialBack.value,return_scroll:String(window.scrollY),...(returnToHref.value?{returnTo:returnToHref.value}:{})}});return}
   if(command==='labels'){void locationFor('material-labels');return}
   if(command==='governance'){openGovernance('usage');return}
   if(command==='quality'){void locationFor('material-clean');return}
@@ -565,7 +592,7 @@ onMounted(()=>{
     :ids="governanceScope.ids" :filters="governanceScope.filters" :filter-exclusions="governanceScope.excluded" :filter-revision="governanceScope.revision" @changed="library?.refresh()" />
   <MaterialDatasets v-model:open="datasets" :project-id="projectId" :actor-key="actorKey"
     :selected="datasetSelection" :filters="datasetFilters" :filter-exclusions="datasetExclusions" @changed="library?.refresh()" />
-  <el-dialog v-model="uploadDialog" title="上传素材" width="min(780px,calc(100vw - 32px))" align-center append-to-body class="material-upload-dialog" :destroy-on-close="false" @close="clearUploadRoute">
+  <el-dialog v-model="uploadDialog" title="上传素材" width="min(780px,calc(100vw - 32px))" align-center append-to-body class="material-upload-dialog" :destroy-on-close="false" @close="onUploadDialogClose">
     <div class="upload-kind-tabs" role="tablist" aria-label="上传方式">
       <button type="button" role="tab" :aria-selected="uploadKind==='images'" :class="{active:uploadKind==='images'}" @click="uploadKind='images'"><el-icon><Upload/></el-icon><span>图片上传</span></button>
       <button type="button" role="tab" :aria-selected="uploadKind==='zip'" :class="{active:uploadKind==='zip'}" @click="uploadKind='zip'"><el-icon><Files/></el-icon><span>ZIP 导入</span></button>
@@ -575,7 +602,9 @@ onMounted(()=>{
         <label for="material-upload-source">保存位置</label>
         <el-select id="material-upload-source" v-model="uploadSource" aria-label="保存位置" :disabled="!uploadSourceOptions().length">
           <el-option v-for="row in uploadSourceOptions()" :key="row.id" :label="row.name" :value="row.id"/>
+          <el-option v-if="uploadSourcesError&&uploadSource&&!uploadSourceOptions().some(row=>row.id===uploadSource)" :label="`原保存位置（不可用：${uploadSource}）`" :value="uploadSource" disabled/>
         </el-select>
+        <el-button v-if="uploadSourcesFailed" size="small" @click="retryUploadSources">重新读取保存位置</el-button>
         <el-alert v-if="uploadSourcesError" :title="uploadSourcesError" type="warning" :closable="false"/>
       </div>
       <MaterialUploadView ref="uploadView" :key="'images-'+uploadMountKey" embedded :target-source="uploadSource" @close="closeUploadDialog" @selected="onUploadedSelection"/>

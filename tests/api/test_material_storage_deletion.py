@@ -187,6 +187,52 @@ def test_filtered_delete_estimate_keeps_exclusions_in_frozen_range(client, tmp_p
     assert "清空项目" in str(clear.json().get("detail"))
 
 
+def test_public_pool_filtered_delete_uses_material_plan_and_rechecks_scope(client, tmp_path):
+    from platform_core.annotation_repository import AnnotationRepository
+    from platform_core.negative_pool import NegativePool
+
+    project_id, source_id, root, first = create_external_material(client, tmp_path)
+    second = client.post(f'/api/projects/{project_id}/images',
+        files=[('files', ('b.jpg', jpg(), 'image/jpeg'))], data={'storage_source_id':source_id}).json()['uploaded'][0]
+    materials = app_module.material_store(project_id)
+    pool = NegativePool(materials)
+    annotations = AnnotationRepository(materials.project_path)
+    category = pool.category(name='background')['id']
+    pool.members([first['id'], second['id']], category_ids=[category])
+    base = f'/api/v62/projects/{project_id}/material-batches'
+
+    def preview(excluded):
+        pool_scope = {'filters':{'category_ids':[category]}, 'excluded_image_ids':excluded,
+            'revisions':{'material_revision':materials.current_revision(), 'annotation_revision':annotations.current_revision(),
+                         'negative_pool_revision':pool.revision()}}
+        return client.post(base+'/estimate', json={'operation':'DELETE_INDEX', 'selection_spec':{'scope':'FILTERED'},
+                                                   'options':{'negative_pool_scope':pool_scope}})
+
+    def confirm(result):
+        data = result.json()
+        proof = data['deletion_preview']
+        return client.post(base, json={'operation':'DELETE_INDEX', 'selection_spec':data['selection_spec'],
+            'options':{'deletion_plan_id':proof['plan_id'], 'confirmation_credential':proof['confirmation_credential']}})
+
+    clear = preview([])
+    assert clear.status_code == 409 and '清空项目' in clear.json()['detail']
+    plan = preview([second['id']])
+    assert plan.status_code == 200, plan.text
+    proof = plan.json()['deletion_preview']
+    assert plan.json()['count'] == proof['delete_count'] == 1
+    assert [item['image_id'] for item in proof['preview_items']] == [first['id']]
+    assert proof['negative_pool_scope']['excluded_image_ids'] == [second['id']]
+    pool.category(name='other')
+    assert confirm(plan).status_code == 409
+    assert app_module.shared_task_repository().get(proof['plan_id']) is None
+    fresh = preview([second['id']])
+    result = confirm(fresh)
+    assert result.status_code == 202, result.text
+    assert result.json()['task_id'] == fresh.json()['deletion_preview']['plan_id']
+    assert (root / first['object_key']).is_file()
+    assert materials.get(second['id']) is not None
+
+
 def governed_delete_selection(client, pid, selection):
     import app as app_module
     from platform_core.task_runtime import Scheduler, TaskStatus

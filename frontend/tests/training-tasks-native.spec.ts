@@ -114,7 +114,11 @@ test('native training tasks preserve cursor, detail identity and cancellation tr
   const parentRow=page.getByRole('row').filter({has:page.getByRole('checkbox',{name:'选择当前行',exact:true})});
   await expect(parentRow).toHaveCount(1);
   await expect(parentRow.getByRole('cell',{name:'已请求取消',exact:true})).toBeVisible();
-  await expect(parentRow.getByRole('cell',{name:/^100% · 正在停止/})).toBeVisible();
+  const progressCell=parentRow.locator('.task-progress-cell');
+  await expect(progressCell).toBeVisible();
+  await expect(progressCell.locator('.task-progress-phase')).toHaveText('正在停止');
+  await expect(progressCell.locator('.task-progress-pct')).toHaveText('100%');
+  await expect(progressCell).not.toHaveClass(/is-complete/);
   await expect(parentRow.getByRole('cell',{name:'已完成',exact:true})).toHaveCount(0);
   await page.getByRole('button',{name:'下一页'}).click();
   await expect(page.getByRole('cell',{name:'trainprep_t',exact:true})).toBeVisible();
@@ -295,6 +299,48 @@ test('native training recovery posts only a server-authorized checkpoint revalid
   await expect(recover).toBeDisabled();
   expect(posts).toBe(1);
   await expect(drawer).toContainText('FAILED');
+});
+
+test('training task durations keep second-level truth for 0, 1, 42, 59, 60 and 61 seconds', async ({page}) => {
+  const rows=[
+    {project_id:'p',task_id:'sec-0',kind:'TRAINING',algorithm_name:'0 秒任务',status:'SUCCEEDED',phase:'validation',progress_percent:100,started_at:'2026-12-23T01:00:00Z',finished_at:'2026-12-23T01:00:00Z'},
+    {project_id:'p',task_id:'sec-1',kind:'TRAINING',algorithm_name:'1 秒任务',status:'SUCCEEDED',phase:'validation',progress_percent:100,started_at:'2026-12-23T01:00:00Z',finished_at:'2026-12-23T01:00:01Z'},
+    {project_id:'p',task_id:'sec-42',kind:'TRAINING',algorithm_name:'42 秒任务',status:'SUCCEEDED',phase:'validation',progress_percent:100,started_at:'2026-12-23T01:00:00Z',finished_at:'2026-12-23T01:00:42Z'},
+    {project_id:'p',task_id:'sec-59',kind:'TRAINING',algorithm_name:'59 秒任务',status:'SUCCEEDED',phase:'validation',progress_percent:100,started_at:'2026-12-23T01:00:00Z',finished_at:'2026-12-23T01:00:59Z'},
+    {project_id:'p',task_id:'sec-60',kind:'TRAINING',algorithm_name:'60 秒任务',status:'SUCCEEDED',phase:'validation',progress_percent:100,started_at:'2026-12-23T01:00:00Z',finished_at:'2026-12-23T01:01:00Z'},
+    {project_id:'p',task_id:'sec-61',kind:'TRAINING',algorithm_name:'61 秒任务',status:'SUCCEEDED',phase:'validation',progress_percent:100,started_at:'2026-12-23T01:00:00Z',finished_at:'2026-12-23T01:01:01Z'},
+    {project_id:'p',task_id:'eta-42',kind:'TRAINING',algorithm_name:'ETA 42 秒任务',status:'RUNNING',phase:'training',progress_percent:40,started_at:'2026-12-23T01:00:00Z',training_display_progress:{phase:'training',eta_seconds:42}},
+  ];
+  await serveApp(page);
+  await page.route('**/api/**',route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'测试'}}});
+    if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+    if(path==='/api/v62/projects/p/tasks')return route.fulfill({json:{ok:true,project_id:'p',items:rows,next_cursor:null,filter_options:{status:['RUNNING','SUCCEEDED'],kind:['TRAINING']}}});
+    if(path==='/api/v62/projects/p/tasks/eta-42')return route.fulfill({json:{ok:true,project_id:'p',task:rows[6]}});
+    if(path==='/api/v62/projects/p/training-tasks/eta-42/recovery')return route.fulfill({json:{ok:true,project_id:'p',recovery:{task_id:'eta-42',project_id:'p',task_status:'RUNNING',available:false,recoverable:false}}});
+    if(path==='/api/projects/p/jobs/eta-42')return route.fulfill({json:{id:'eta-42',project_id:'p',runtime_metrics:{epochs:[]}}});
+    if(path==='/api/projects/p/jobs/eta-42/log')return route.fulfill({contentType:'text/plain',body:''});
+    if(path==='/api/projects/p/jobs/eta-42/report')return route.fulfill({status:404,json:{detail:'未生成报告'}});
+    if(path==='/api/v62/projects/p/tasks/eta-42/model-initialization')return route.fulfill({status:404,json:{detail:'未提供'}});
+    return route.fulfill({status:404,json:{detail:'unhandled '+path}});
+  });
+  await page.setViewportSize({width:1440,height:900});
+  await page.goto('/app/#/projects/p/training/tasks');
+  const table=page.locator('.training-tasks .el-table');
+  const row=(id:string)=>table.locator('.el-table__body-wrapper tr').filter({hasText:id});
+  await expect(row('sec-0')).toContainText('终态 0 秒');
+  await expect(row('sec-1')).toContainText('终态 1 秒');
+  await expect(row('sec-42')).toContainText('终态 42 秒');
+  await expect(row('sec-59')).toContainText('终态 59 秒');
+  await expect(row('sec-60')).toContainText('终态 1 分钟');
+  await expect(row('sec-61')).toContainText('终态 1 分钟 1 秒');
+  await expect(row('eta-42').getByText('约 42 秒',{exact:true})).toBeVisible();
+  await expect(row('eta-42').getByText('约 42 秒',{exact:true})).toHaveAttribute('title','约 42 秒（服务端训练 ETA）');
+  await row('eta-42').getByRole('button',{name:'详情',exact:true}).click();
+  const detail=page.getByRole('dialog',{name:'任务详情'});
+  await expect(detail.getByRole('region',{name:'当前任务状态'})).toContainText('约 42 秒（服务端训练 ETA）');
+  await page.keyboard.press('Escape');
 });
 
 async function serveApp(page) {
@@ -567,7 +613,9 @@ test('training task table keeps progress, elapsed, ETA and actions readable at d
   for(const label of ['类型','优先级','运行设备','创建时间'])await expect(headings.filter({hasText:label})).toHaveCount(0);
   for(const label of ['状态','进度 / 阶段','耗时','预计剩余','操作'])await expect(table.getByRole('columnheader',{name:label,exact:true})).toBeInViewport();
   const running=table.locator('.el-table__body-wrapper tr').filter({hasText:'t-running'});
-  await expect(running).toContainText('40% · 模型训练');
+  await expect(running.locator('.task-progress-phase')).toHaveText('模型训练');
+  await expect(running.locator('.task-progress-pct')).toHaveText('40%');
+  await expect(running.locator('.task-progress-cell')).toBeVisible();
   await expect(running).not.toContainText(' · training');
   await expect(running.getByText('约 7 分',{exact:true})).toBeVisible();
   await expect(running.getByText('约 7 分',{exact:true})).toHaveAttribute('title','约 7 分（服务端训练 ETA）');

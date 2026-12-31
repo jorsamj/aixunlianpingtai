@@ -14,12 +14,14 @@ const emit=defineEmits<{close:[]}>();
 const projectId=props.projectId,route=useRoute(),router=useRouter(),controller=new AbortController();
 const reads=useReadScope(controller);
 const catalog=ref<ConversionCatalog|null>(null),sources=ref<ConversionSource[]>([]),blockedSources=ref<ConversionSource[]>([]),resources=ref<DeployResource[]>([]);
+const chosenSource=ref<ConversionSource>(),browseSources=ref(false),sourceSearch=ref(''),nextSourceOffset=ref<number|null>(null);
 const sourceId=ref(''),targetId=ref('onnx'),vendorId=ref(''),chipId=ref(''),resourceId=ref(''),precision=ref(''),inputSize=ref('');
 const precisionEdited=ref(false),advanced=ref<Record<string,string|number|boolean>>({}),confirmed=ref(false);
 const contract=ref<ConversionContractResult|null>(null),contractError=ref(''),contractSignature=ref(''),resolving=ref(false);
 const submitting=ref(false),error=ref(''),notice=ref('');
 let contractController:AbortController|null=null,contractTimer:number|undefined,contractTicket=0;
 let mutationController:AbortController|null=null;
+let resourceTimer:number|undefined;
 const actorKey=useWorkspace().actorKey;
 const legacyPendingKey=`native-conversion-pending:${projectId}`;
 const pendingKey='native-conversion-pending:'+JSON.stringify([actorKey,projectId]);
@@ -32,6 +34,8 @@ onBeforeUnmount(()=>{
   contractController?.abort();
   mutationController?.abort();
   window.clearTimeout(contractTimer);
+  window.clearTimeout(resourceTimer);
+  document.removeEventListener('visibilitychange', onResourceVisibility);
   controller.abort();
 });
 function readPending():PendingConversion|null{
@@ -76,7 +80,10 @@ const targetOptions=computed(()=>{
   }
   return rows;
 });
-const source=computed(()=>sources.value.find(row=>row.id===sourceId.value));
+const source=computed(()=>sources.value.find(row=>row.id===sourceId.value)||
+  (chosenSource.value?.id===sourceId.value?chosenSource.value:undefined));
+const sourceOptions=computed(()=>chosenSource.value&&!sources.value.some(row=>row.id===chosenSource.value?.id)
+  ?[chosenSource.value,...sources.value]:sources.value);
 const blockedForAlgorithm=computed(()=>algorithmId?blockedSources.value.filter(row=>row.algorithm_id===algorithmId).slice(0,5):[]);
 const sourceLoaded=ref(false),sourceLookupError=ref('');
 const sourceError=computed(()=>reads.errors.sources||'');
@@ -105,9 +112,42 @@ const vendorOptions=computed(()=>{
     return !adapter||item?.adapter===adapter;
   });
 });
-const chipOptions=computed(()=>(catalog.value?.chips||[]).filter(row=>row.vendor_id===vendorId.value));
+const chipOptions=computed(()=>{
+  const rows=(catalog.value?.chips||[]).filter(row=>row.vendor_id===vendorId.value);
+  if(target.value!=='cambricon')return rows;
+  const selected=rows.find(row=>row.id===chipId.value&&isMlu370ChipRow(row));
+  if(selected)return [selected];
+  const preferred=rows.find(row=>isMlu370ChipRow(row)&&String(row.code||'').trim().toLowerCase()==='mlu370'&&String(row.sdk_code||'').trim().toLowerCase()==='mlu370')||
+    rows.find(row=>isMlu370ChipRow(row)&&String(row.name||'').trim().toLowerCase()==='mlu370')||
+    rows.find(row=>isMlu370ChipRow(row));
+  return preferred?[preferred]:[];
+});
 const resourceOptions=computed(()=>resources.value.filter(row=>target.value&&((row.targets||[]).includes(target.value)||String(row.kind||'')===target.value)));
-const precisionOptions=computed(()=>contract.value?.allowed_precisions?.length?contract.value.allowed_precisions:(chipCapability.value?.allowed_precisions||[]));
+const precisionOptions=computed(()=>{
+  if(target.value==='sophon'&&resource.value){
+    const allowed=contract.value?.allowed_precisions??chipCapability.value?.allowed_precisions??[];
+    const proven=resourceChipPrecisions(resource.value)||[];
+    return allowed.filter(value=>proven.includes(value));
+  }
+  return contract.value?.allowed_precisions?.length?contract.value.allowed_precisions:(chipCapability.value?.allowed_precisions||[]);
+});
+const cambriconChoices=computed(()=>{
+  if(target.value!=='cambricon'||!catalog.value)return [];
+  const candidates=catalog.value.chips.filter(candidate=>
+    candidate.enabled!==false&&isMlu370ChipRow(candidate)&&
+    vendorOptions.value.some(vendor=>vendor.id===candidate.vendor_id)).map(candidate=>{
+    const available=catalog.value?.chip_capabilities?.[candidate.id]?.resources||[];
+    const matches=resourceOptions.value.filter(row=>row.detection?.state==='available'&&row.status==='ready'&&
+      available.some(evidence=>evidence.resource_id===row.id&&evidence.ready===true&&evidence.allowed_precisions?.includes('fp16')));
+    return {chip:candidate,resources:matches};
+  });
+  const usable=candidates.filter(item=>item.resources.length);
+  if(!usable.length)return [];
+  const preferred=usable.find(item=>String(item.chip.code||'').trim().toLowerCase()==='mlu370'&&String(item.chip.sdk_code||'').trim().toLowerCase()==='mlu370')||
+    usable.find(item=>String(item.chip.name||'').trim().toLowerCase()==='mlu370')||usable[0];
+  const resources=[...new Map(usable.flatMap(item=>item.resources).map(row=>[row.id,row])).values()];
+  return [{chip:preferred.chip,resources}];
+});
 const cscCapability=computed(()=>contract.value?.csc_capabilities||(target.value?catalog.value?.csc_capabilities_by_target?.[target.value]:undefined));
 const inputSizeError=computed(()=>{
   if(target.value==='cambricon')return '';
@@ -146,6 +186,12 @@ function resourceOptionDetail(row:DeployResource){
 }
 function chipIdentityCandidates(){
   return [...new Set([chipId.value,chip.value?.sdk_code,chip.value?.code].filter(Boolean).map(String))];
+}
+function resourceChipPrecisions(row:DeployResource){
+  const matrix=row.chip_capabilities||row.precision_capabilities;
+  const candidates=chipIdentityCandidates().map(code=>code.toLowerCase());
+  const entry=Object.entries(matrix||{}).find(([code])=>candidates.includes(code.toLowerCase()))?.[1];
+  return Array.isArray(entry)?entry:entry?.precisions;
 }
 function resourceTargetChips(row:DeployResource){
   const direct=(row.supported_chips||[]).map(String).filter(Boolean);
@@ -186,6 +232,7 @@ function resourceBlockReason(row:DeployResource){
   const detection=row.detection;
   const reason=detection?.reason||detection?.error||row.message||'';
   if(!detection){
+    if(target.value==='sophon')return '尚未完成可核验的 SDK 检测';
     // Older/legacy fixtures omit the observation envelope. Keep their original
     // status gate; authoritative resolve/submit still checks current evidence.
     return row.status==='ready'?'':`当前资源状态：${row.status||'未提供'}${reason?` · ${reason}`:''}`;
@@ -201,7 +248,9 @@ function resourceBlockReason(row:DeployResource){
   if(!target.value)return '';
   if(!Array.isArray(row.targets)||!row.targets.includes(target.value))
     return `未声明支持目标格式 ${target.value}`;
-  if((target.value==='rockchip'||target.value==='cambricon')&&chipId.value){
+  if(target.value==='sophon'&&chipId.value&&!resourceChipPrecisions(row)?.length)
+    return '缺少所选芯片的有效 SDK 精度证据，请重新检测';
+  if((target.value==='rockchip'||target.value==='cambricon'||target.value==='sophon')&&chipId.value){
     const evidence=chipCapability.value?.resources?.find(item=>item.resource_id===row.id);
     if(typeof evidence?.ready==='boolean'){
       if(!evidence.ready)return evidence.errors?.[0]||'该资源尚未确认所选芯片及精度';
@@ -211,8 +260,8 @@ function resourceBlockReason(row:DeployResource){
   }
   if(requiresSilicon.value&&chipId.value){
     const chips=resourceTargetChips(row);
-    const candidates=chipIdentityCandidates();
-    if(chips.length&&!chips.some(value=>candidates.includes(value)))return '工具链未声明支持目标芯片';
+    const candidates=chipIdentityCandidates().map(value=>value.toLowerCase());
+    if(chips.length&&!chips.some(value=>candidates.includes(value.toLowerCase())))return '工具链未声明支持目标芯片';
     if(!chips.length)return '工具链未声明目标芯片，请核验后再选择';
     if(row.mode==='agent'){
       if(!Array.isArray(row.agent_nodes)||!row.agent_nodes.length)return '未提供节点级芯片候选证据，待核验';
@@ -220,17 +269,15 @@ function resourceBlockReason(row:DeployResource){
     }else{
       const matrix=row.chip_capabilities||row.precision_capabilities;
       if(matrix){
-        const entry=matrix[chipId.value]||matrix[String(chipId.value).toLowerCase()];
-        const values=Array.isArray(entry)?entry:Array.isArray(entry?.precisions)?entry.precisions:[];
+        const values=resourceChipPrecisions(row)||[];
         if(!values.length)return '该芯片未上报逐芯片有效精度证据，待核验';
       }else if(chips.length>1)return '多芯片资源仅上报工具级精度，缺少逐芯片证据，待核验';
     }
   }
   if(requiresSilicon.value&&precision.value){
-    const matrix=row.chip_capabilities||row.precision_capabilities;
-    const entry=matrix&&chipId.value?(matrix[chipId.value]||matrix[String(chipId.value).toLowerCase()]):undefined;
+    const entry=chipId.value?resourceChipPrecisions(row):undefined;
     const explicit=row.supported_precisions||[];
-    const reported=matrix&&entry?(Array.isArray(entry)?entry:entry.precisions||[])
+    const reported=entry?entry
       :explicit.length?explicit:(row.kind==='ascend'?['fp16','fp32']:[]);
     const precisions=reported.map(value=>String(value).toLowerCase());
     if(!precisions.includes(String(precision.value).toLowerCase()))return '工具链未声明支持目标精度';
@@ -240,7 +287,17 @@ function resourceBlockReason(row:DeployResource){
 function resourceOptionLabel(row:DeployResource){
   return [row.name||row.id,resourceOptionDetail(row)].filter(Boolean).join(' · ');
 }
+function mlu370Family(value:unknown){
+  const text=String(value||'').trim().toLowerCase().replace(/[\s_]+/g,'-');
+  return ['mlu370','mlu370-s4','mlu370-s8','mlu370-x4','mlu370-x8'].includes(text)?'mlu370':'';
+}
+function isMlu370ChipRow(row:{name?:string;code?:string;sdk_code?:string;id?:string}){
+  const code=mlu370Family(row.code)||mlu370Family(row.name);
+  const sdk=mlu370Family(row.sdk_code)||(String(row.sdk_code||'').trim().toLowerCase()==='mtp_372'?'mlu370':'');
+  return code==='mlu370'&&sdk==='mlu370';
+}
 function chipDisplayName(row:{id:string;name?:string;code?:string;sdk_code?:string;vendor_id?:string}){
+  if(isMlu370ChipRow(row))return 'MLU370';
   const name=String(row.name||row.code||row.id||'');
   if(/^[0-9a-f]{8}-[0-9a-f-]{20,}$/i.test(name)||/^[0-9a-f]{16,}$/i.test(name)){
     const code=String(row.code||row.sdk_code||'').trim();
@@ -404,25 +461,61 @@ async function retryPending(){
     if(!controller.signal.aborted)notice.value=`原请求仍未确认：${browseError(cause)}。已保留原请求 ID。`;
   }finally{retrying.value=false}
 }
-onMounted(()=>{
-  void (async()=>{
-    await Promise.all([reads.run('catalog',loadConversionCatalog,value=>{catalog.value=value}),
-      reads.run('resources',loadConversionResources,value=>{resources.value=value}),
-      readSources()]);
-    if(controller.signal.aborted)return;
-    if(sourceLoaded.value&&!sourceError.value)chooseLoadedSource();
-  })();
-});
-function applySources(value:Awaited<ReturnType<typeof loadConversionSources>>){
-  sources.value=value.items;blockedSources.value=value.blocked;sourceLoaded.value=true;
+function readCatalog(){
+  return reads.run('catalog',loadConversionCatalog,value=>{catalog.value=value},
+    {projectId,group:'conversion-catalog',identity:'catalog',ttlMs:30_000});
 }
-function readSources(){
-  return reads.run('sources',signal=>loadConversionSources(projectId,signal),applySources);
+async function readResources(){
+  window.clearTimeout(resourceTimer);
+  if(reads.busy.resources||controller.signal.aborted)return;
+  await reads.run('resources',loadConversionResources,value=>{resources.value=value},
+    {projectId,group:'conversion-resources',identity:'available',ttlMs:30_000,showCached:resources.value.length===0});
+  if(!controller.signal.aborted && !document.hidden)
+    resourceTimer=window.setTimeout(readResources,15_000);
+}
+function onResourceVisibility(){
+  if(document.hidden)window.clearTimeout(resourceTimer);
+  else void readResources();
+}
+onMounted(()=>{
+  document.addEventListener('visibilitychange',onResourceVisibility);
+  browseSources.value=!requestedSource.value;
+  void readCatalog();
+  void readResources();
+  void readSources();
+});
+async function readSources(offset=0){
+  const wanted=browseSources.value?'':requestedSource.value;
+  await reads.run('sources',signal=>loadConversionSources(projectId,signal,wanted
+    ?{sourceId:wanted}:{search:sourceSearch.value,offset}),value=>{
+    sources.value=offset?[...sources.value,...value.items]:value.items;
+    blockedSources.value=offset?[...blockedSources.value,...value.blocked]:value.blocked;
+    nextSourceOffset.value=value.nextOffset;
+    sourceLoaded.value=true;
+    if(wanted)chooseLoadedSource();
+    else if(!requestedSource.value&&!sourceId.value&&!sourceSearch.value)selectSource(value.items[0]?.id||'');
+  });
+}
+function selectSource(id:string){
+  const row=sources.value.find(item=>item.id===id);
+  if(row)chosenSource.value=row;
+  sourceId.value=id;
+  if(id)sourceLookupError.value='';
+}
+function searchSources(query:string){
+  sourceSearch.value=query;
+  nextSourceOffset.value=null;
+  void readSources();
+}
+function openSourceBrowser(){
+  if(browseSources.value)return;
+  browseSources.value=true;
+  void readSources();
 }
 function chooseLoadedSource(){
   sourceLookupError.value='';
   const wanted=requestedSource.value;
-  if(wanted&&sources.value.some(row=>row.id===wanted)){sourceId.value=wanted;return}
+  if(wanted&&sources.value.some(row=>row.id===wanted)){selectSource(wanted);return}
   if(wanted){
     sourceId.value='';
     const blocked=blockedSources.value.find(row=>row.id===wanted);
@@ -431,18 +524,25 @@ function chooseLoadedSource(){
       : '指定的源模型版本没有可转换的模型文件，请选择其他源模型，或回到算法库检查该版本产物。';
     return;
   }
-  if(!sourceId.value||!sources.value.some(row=>row.id===sourceId.value))sourceId.value=sources.value[0]?.id||'';
 }
 async function retrySources(){
   if(reads.busy.sources)return;
   sourceLookupError.value='';
   await readSources();
-  if(controller.signal.aborted||!sourceLoaded.value||sourceError.value)return;
-  chooseLoadedSource();
 }
 watch(targetId,()=>{vendorId.value='';chipId.value='';resourceId.value='';precision.value='';precisionEdited.value=false;advanced.value={};confirmed.value=false});
 watch(vendorId,()=>{chipId.value='';precision.value='';precisionEdited.value=false;confirmed.value=false;resetAdvanced()});
 watch(chipId,()=>{precision.value='';precisionEdited.value=false;confirmed.value=false});
+watch([cambriconChoices,vendorId,chipId,resourceId],()=>{
+  if(cambriconChoices.value.length!==1)return;
+  const [recommendation]=cambriconChoices.value;
+  if(!vendorId.value){vendorId.value=recommendation.chip.vendor_id;return}
+  if(vendorId.value!==recommendation.chip.vendor_id)return;
+  if(!chipId.value){chipId.value=recommendation.chip.id;return}
+  if(chipId.value!==recommendation.chip.id)return;
+  precision.value='fp16';
+  if(!resourceId.value&&recommendation.resources.length===1)resourceId.value=recommendation.resources[0].id;
+},{flush:'post'});
 watch([resourceId,resourceOptions,chipId,precision,targetId],()=>{
   if(!resourceId.value)return;
   const row=resourceOptions.value.find(item=>item.id===resourceId.value);
@@ -473,7 +573,9 @@ watch(formSignature,scheduleResolve);
     <el-alert v-if="error" :title="error" type="error" :closable="false"/>
     <el-alert v-if="notice&&!pending" :title="notice" type="info" :closable="false"/>
     <el-alert v-for="area in (['catalog','resources'] as const)" v-show="reads.errors[area]" :key="area"
-      :title="reads.errors[area]" type="error" :closable="false"/>
+      :title="reads.errors[area]" type="error" :closable="false">
+      <el-button size="small" :loading="reads.busy[area]" @click="area==='catalog'?readCatalog():readResources()">重新读取</el-button>
+    </el-alert>
    <el-alert v-if="catalogIncomplete" title="当前缺少可用的厂商或芯片配置" type="warning" :closable="false">
     请在模型转换环境中配置厂商、芯片与 SDK。
    </el-alert>
@@ -482,7 +584,7 @@ watch(formSignature,scheduleResolve);
      <section aria-label="源模型">
       <h3><el-icon><Document/></el-icon>源模型</h3>
       <el-alert v-if="sourceLookupError" class="conversion-source-lookup-error" :title="sourceLookupError" type="error" :closable="false" show-icon/>
-      <div v-if="sourceLoading" class="conversion-source-loading" role="status">
+      <div v-if="sourceLoading&&!sourceLoaded" class="conversion-source-loading" role="status">
        <el-skeleton :rows="1" animated/>
        <span>正在读取源模型…</span>
       </div>
@@ -490,10 +592,13 @@ watch(formSignature,scheduleResolve);
        <div><strong>{{ sourceErrorTitle }}</strong><p>{{ sourceError }}</p></div>
        <el-button :loading="reads.busy.sources" @click="retrySources">重新读取</el-button>
       </div>
-      <label v-else-if="sources.length" class="source-field">
+      <p v-else-if="sourceLoaded&&!sourceError&&!requestedSource&&!sourceSearch&&!sourceOptions.length" class="conversion-source-empty" role="status">当前项目没有可转换的源模型。</p>
+      <label v-if="sourceLoaded&&(sourceOptions.length||browseSources)" class="source-field">
        <span class="sr-only">源模型</span>
-       <el-select v-model="sourceId" filterable aria-label="源模型" placeholder="搜索模型或版本" fit-input-width popper-class="conversion-options" @change="sourceLookupError=''">
-        <el-option v-for="row in sources" :key="row.id" :label="sourceOptionLabel(row)" :value="row.id">
+       <el-select :model-value="sourceId" filterable :remote="browseSources" :remote-method="browseSources?searchSources:undefined"
+         :loading="reads.busy.sources" :no-data-text="sourceSearch?'没有匹配的源模型':'当前项目没有可转换的源模型'"
+         aria-label="源模型" placeholder="搜索模型或版本" fit-input-width popper-class="conversion-options" @change="selectSource">
+        <el-option v-for="row in sourceOptions" :key="row.id" :label="sourceOptionLabel(row)" :value="row.id">
          <div class="conversion-option" :title="sourceOptionLabel(row)">
           <strong>{{ row.label||row.name||row.id }}</strong>
           <span>{{ [row.algorithm_name||row.algorithm_id,row.version_name||row.version_id].filter(Boolean).join(' · ') }}</span>
@@ -501,7 +606,9 @@ watch(formSignature,scheduleResolve);
         </el-option>
        </el-select>
       </label>
-      <p v-else-if="!sourceLookupError" class="conversion-muted">当前项目没有可转换的源模型。</p>
+      <el-button v-if="!browseSources&&sourceLoaded" size="small" @click="openSourceBrowser">选择其他源模型</el-button>
+      <el-button v-if="nextSourceOffset!==null" size="small" :loading="reads.busy.sources"
+        @click="readSources(nextSourceOffset)">加载更多源模型</el-button>
       <div v-if="blockedForAlgorithm.length" class="conversion-blocked" role="status">
        <strong>部分版本暂不可转换</strong>
        <p v-for="row in blockedForAlgorithm" :key="row.id">
@@ -519,10 +626,13 @@ watch(formSignature,scheduleResolve);
      <section aria-label="输出配置">
       <h3><el-icon><Setting/></el-icon>输出配置</h3>
       <div v-if="target==='cambricon'" class="magicmind-profile">
-       <strong>MLU370-S4 离线编译</strong>
-       <span>YOLO11s 单类检测 · 640 × 640 · 批量 1</span>
-       <span>FP16 编译 · FP32 输入与输出 · 生成 .mm_model</span>
+       <strong>MLU370 离线编译</strong>
+       <span>MLU370 系列 · mtp_372 · 640 / 800 静态输入 · 批量 1</span>
+       <span>FP16 编译 · FP16 输入与输出 · 生成 .magicmind</span>
        <small>产物可归档下载，板端推理与正式交付仍需验证。</small>
+       <router-link v-if="!cambriconChoices.length" :to="{name:'conversion-environment',params:{projectId}}">
+        查看转换资源与重新检测
+       </router-link>
       </div>
       <div class="form-grid" :class="{'magicmind-fields':target==='cambricon'}">
        <label>目标格式
@@ -534,7 +644,7 @@ watch(formSignature,scheduleResolve);
         <el-select v-model="vendorId" aria-label="目标厂商" placeholder="选择厂商" popper-class="conversion-options">
          <el-option v-for="row in vendorOptions" :key="row.id" :label="row.name" :value="row.id" :disabled="!catalog?.templates.find(item=>item.id===row.template_id)?.implemented"/>
         </el-select>
-        <small v-if="target==='cambricon'&&!vendorOptions.length">请先在「厂商与芯片字典」登记寒武纪及 MLU370-S4。</small>
+        <small v-if="target==='cambricon'&&!vendorOptions.length">请先在「厂商与芯片字典」登记寒武纪及 MLU370。</small>
        </label>
        <label v-if="requiresSilicon">芯片
         <el-select v-model="chipId" filterable :disabled="!vendorId" aria-label="目标芯片" placeholder="搜索芯片" popper-class="conversion-options">
@@ -668,6 +778,7 @@ watch(formSignature,scheduleResolve);
 .conversion-source-read-error :deep(.el-button) { flex:none; }
 .conversion-source-loading { display:grid; gap:6px; min-width:0; }
 .conversion-source-loading>span { color:var(--workspace-muted); font-size:12px; }
+.conversion-source-empty { margin:0; color:var(--workspace-muted); font-size:13px; }
 .conversion-review { padding:16px; background:var(--workspace-page,#f7f8fa); border:1px solid var(--workspace-line); border-radius:12px; min-width:0; }
 .conversion-source { display:grid; gap:4px; padding-bottom:12px; border-bottom:1px solid var(--workspace-line); overflow-wrap:anywhere; }
 .conversion-source small,.conversion-source span { color:var(--workspace-muted); font-size:12px; }

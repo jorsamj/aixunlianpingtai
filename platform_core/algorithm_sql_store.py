@@ -844,6 +844,44 @@ class AlgorithmSqlStore:
         with closing(self._connect()) as conn:
             return self._read_one_conn(conn, str(algorithm_id))
 
+    def conversion_source_version(self, algorithm_id: str, version_id: str):
+        """Read the source contract for a single version without opening its siblings."""
+        self.ensure_ready()
+        with closing(self._connect()) as conn:
+            row = conn.execute(
+                """SELECT v.*, a.name AS algorithm_name, a.current_version_id
+                   FROM algorithm_versions v JOIN algorithms a ON a.id=v.algorithm_id
+                   WHERE a.project_id=? AND a.id=? AND v.id=?""",
+                (self.project_id, algorithm_id, version_id),
+            ).fetchone()
+            if row is None:
+                return None, None
+            return {"id": row["algorithm_id"], "name": row["algorithm_name"],
+                    "current_version_id": row["current_version_id"]}, self._version_from_row(row)
+
+    def conversion_source_page(self, search: str, *, offset: int, limit: int):
+        """Search metadata first, then hydrate only rows on the requested page."""
+        self.ensure_ready()
+        with closing(self._connect()) as conn:
+            rows = conn.execute(
+                """SELECT v.*, a.name AS algorithm_name, a.current_version_id
+                   FROM algorithm_versions v JOIN algorithms a ON a.id=v.algorithm_id
+                   WHERE a.project_id=? AND (
+                       ?='' OR instr(lower(a.name || ' ' || a.id || ' ' ||
+                           coalesce(v.version_name, '') || ' ' || v.id || ' ' ||
+                           coalesce(v.model_name, '')), ?) > 0
+                   )
+                   ORDER BY a.sort_index, a.created_at DESC, a.id,
+                            (v.id=a.current_version_id) DESC, v.sort_index, v.id
+                   LIMIT ? OFFSET ?""",
+                (self.project_id, search, search, limit, offset),
+            ).fetchall()
+            return [
+                ({"id": row["algorithm_id"], "name": row["algorithm_name"],
+                  "current_version_id": row["current_version_id"]}, self._version_from_row(row))
+                for row in rows
+            ]
+
     def training_display_refs(self, task_ids):
         """One bounded index query for visible tasks; no version/report hydration."""
         ids=list(dict.fromkeys(str(value) for value in task_ids))

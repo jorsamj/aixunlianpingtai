@@ -1132,6 +1132,46 @@ def _local_rknn_resource(chips=None, status="ready"):
     }
 
 
+def test_algorithm_version_omitted_precision_only_int8_rknn_is_blocked_before_calibration(
+    tmp_path, monkeypatch
+):
+    transport = FakeTransport(result=_rknn_contract())
+    model, jobs, artifacts, repository = _patch_creation(monkeypatch, tmp_path, transport)
+    resource = _local_rknn_resource(chips=["rk3568"], status="ready")
+    resource.update(
+        supported_precisions=["int8"],
+        chip_capabilities={"rk3568": {"precisions": ["int8"]}},
+    )
+    monkeypatch.setattr(app_module, "_deploy_resource_by_id", lambda _id: dict(resource))
+    monkeypatch.setattr(
+        app_module,
+        "_resolve_deploy_source",
+        lambda _project_id, _source_id: {**_source(model), "kind": "algorithm_version"},
+    )
+    monkeypatch.setattr(
+        ConversionManagementService,
+        "_deploy_prepare_calibration",
+        staticmethod(lambda *_args, **_kwargs: pytest.fail(
+            "blocked algorithm-version INT8 must not build live calibration images"
+        )),
+    )
+    with pytest.raises(app_module.HTTPException) as failure:
+        app_module.v39_create_deploy_job(
+            "p1",
+            app_module.DeployJobReq(
+                source_id="version::algorithm-a::version-1",
+                target="rockchip",
+                resource_id="a800-rknn",
+                params={"chip": "rk3568"},
+            ),
+        )
+    assert failure.value.status_code == 409
+    assert "Snapshot" in str(failure.value.detail)
+    assert repository.created == [] and jobs == {}
+    assert transport.calls == [] and transport.calibration_calls == []
+    assert not (tmp_path / "deploy" / "jobs").exists()
+
+
 def test_local_rknn_fp16_creation_uses_exact_resource_chip_and_python(tmp_path, monkeypatch):
     transport = FakeTransport(result=_rknn_contract())
     _model, jobs, _artifacts, repository = _patch_creation(monkeypatch, tmp_path, transport)

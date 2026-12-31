@@ -7,6 +7,7 @@ import {legacyUrl} from './navigation';
 import {trainingReaderApi,type ModelInitializationEvidence,type TrainingJobTelemetry,type TrainingTask,type TaskPage} from '../api/training-reader';
 import {deleteTrainingTaskRecord,deleteTrainingTaskRecords,fetchTrainingRecovery,readTrainingDeletionStatus,requestTrainingRecovery,runTrainingLifecycleAction,stopTrainingTask,type TrainingRecoveryTruth} from '../api/training-actions';
 import {useReadScope} from '../composables/useReadScope';
+import {useVisibleRefresh} from '../composables/useVisibleRefresh';
 import {batchActions,eligibleTrainingLifecycle,useTrainingLifecycleBatch,type BatchLifecycleAction} from '../composables/useTrainingLifecycleBatch';
 import ReadOnlyFacts from '../components/ReadOnlyFacts.vue';
 import TaskStatusTag from '../components/TaskStatusTag.vue';
@@ -17,7 +18,7 @@ import {useWorkspace} from './main';
 import {trainingDisplayStatus} from '../../../static/modules/task-runtime-truth.js';
 const route=useRoute(),router=useRouter(),projectId=String(route.params.projectId),controller=new AbortController();
 const reads=useReadScope(controller),api=trainingReaderApi({projectId,get:request,memory:{}});
-const TrainingCreate=defineAsyncComponent(()=>import('./TrainingCreate.vue'));
+const TrainingCreateDialog=defineAsyncComponent(()=>import('./TrainingCreateDialog.vue'));
 const NativeTrainingReport=defineAsyncComponent(()=>import('./NativeTrainingReport.vue'));
 const NativeReportCharts=defineAsyncComponent(()=>import('./NativeReportCharts.vue'));
 const creating=ref(false);
@@ -89,6 +90,8 @@ const status = ref('');
 const kind = ref('');
 const algorithmFilter=ref('');
 const priorityFilter=ref('');
+let filterTimer:number|undefined;
+onBeforeUnmount(()=>window.clearTimeout(filterTimer));
 const narrowTable=ref(false);
 const compactTable=ref(false);
 const tightTable=ref(false);
@@ -126,15 +129,21 @@ function navigate(values: Record<string, string>) {
   });
 }
 function search() {
+  window.clearTimeout(filterTimer);
   previousCursors.clear();
   navigate({query:query.value,status:status.value,kind:kind.value,group:param('group')||'all',
     algorithm:algorithmFilter.value,priority:priorityFilter.value});
+}
+function scheduleTaskSearch(){
+  window.clearTimeout(filterTimer);
+  filterTimer=window.setTimeout(search,300);
 }
 function pickGroup(group:string){
   previousCursors.clear();
   navigate({...listParams(),group,status:'',kind:'',cursor:''});
 }
 function resetFilters(){
+  window.clearTimeout(filterTimer);
   previousCursors.clear();
   navigate({});
 }
@@ -221,9 +230,11 @@ function bridge(action = '', id = '') {
   if (!id) return base;
   return base + '&' + new URLSearchParams({...listParams(),previous:param('previous'),task_id:id});
 }
-function loadList() {
+function loadList(showCached=false) {
   const filters=listParams();
-  return reads.run('tasks',signal=>api.tasks({...filters,wall_view:'true'},signal),value=>{page.value=value});
+  return reads.run('tasks',signal=>api.tasks({...filters,wall_view:'true'},signal),value=>{page.value=value},{
+    projectId,group:'training-tasks',identity:JSON.stringify(filters),ttlMs:5000,showCached,
+  });
 }
 function loadInitialization(id:string) {
   if (param('task')!==id||task.value?.task_id!==id||task.value.kind!=='TRAINING') return;
@@ -311,6 +322,12 @@ const verifiedCount=computed(()=>actionJournal.value?.items.filter(item=>item.st
 const rejectedCount=computed(()=>actionJournal.value?.items.filter(item=>item.state==='rejected').length??0);
 const pendingCount=computed(()=>actionJournal.value?.items.filter(item=>item.state==='pending').length??0);
 const actionBlocked=computed(()=>actionBatchBusy.value||actionBatchPending.value||batchBusy.value||!!pendingBatch.value||!!lifecycleBusy.value||stopBusy.value);
+useVisibleRefresh(
+  ()=>!reads.busy.tasks&&!creating.value&&!param('task')&&!param('report')&&!actionBlocked.value&&
+    !managingLifecycle.value&&!batchSelected.value.length&&
+    !!page.value?.items.some(row=>!row.legacy_only&&!TERMINAL_STATUSES.includes(row.status)),
+  ()=>loadList(),8000,
+);
 function toggleLifecycleMode(){
   managingLifecycle.value=!managingLifecycle.value;
   selectedLifecycle.value.clear();
@@ -742,13 +759,14 @@ function refresh() {
   loadDetail();
 }
 watch(()=>Object.values(listParams()).join('\0'),()=>{
+  window.clearTimeout(filterTimer);
   const filters=listParams();
   query.value=filters.query;
   status.value=filters.status;
   kind.value=filters.kind;
   algorithmFilter.value=filters.algorithm;
   priorityFilter.value=filters.priority;
-  void loadList();
+  void loadList(true);
 },{immediate:true});
 watch(()=>param('task'),(task,previous)=>{if(task&&!previous)detailInstance.value++;detailTab.value=param('detail')==='data'?'data':'curves';void loadDetail()},{immediate:true});
 watch(detailTab,tab=>{if((tab==='curves'||tab==='resources')&&task.value?.kind==='TRAINING'&&!reads.busy.curves&&!telemetry.value&&!detailHistory.value.length)loadCurves(task.value)});
@@ -771,12 +789,13 @@ const labels:Record<string,string> = {
 };
 const kinds:Record<string,string> = {TRAINING:'训练',TRAINING_PREPARE:'训练准备'};
 function duration(milliseconds:number){
-  const minutes=Math.floor(milliseconds/60000);
-  if(minutes<1)return '不足 1 分钟';
+  const totalSeconds=Math.max(0,Math.floor(milliseconds/1000));
+  if(totalSeconds<60)return `${totalSeconds} 秒`;
+  const minutes=Math.floor(totalSeconds/60),seconds=totalSeconds%60;
   const hours=Math.floor(minutes/60),days=Math.floor(hours/24);
-  if(days>0)return `${days} 天 ${hours%24} 小时`;
-  if(hours>0)return `${hours} 小时 ${minutes%60} 分`;
-  return `${minutes} 分钟`;
+  if(days>0)return `${days} 天${hours%24?` ${hours%24} 小时`:''}${minutes%60?` ${minutes%60} 分`:''}`;
+  if(hours>0)return `${hours} 小时${minutes%60?` ${minutes%60} 分`:''}${seconds?` ${seconds} 秒`:''}`;
+  return `${minutes} 分钟${seconds?` ${seconds} 秒`:''}`;
 }
 // Only the server timeline is evidence: started_at/finished_at plus the status.
 // A running task has no confirmed training duration, so it is labelled as the
@@ -839,7 +858,7 @@ function epochText(row:TrainingTask){
 }
 const phaseLabels:Record<string,string>={
   training:'模型训练',final_validation:'最终验证',validation:'验证',
-  preparing:'准备训练',waiting_resource:'等待资源',cancelling:'正在停止',stopping:'正在停止',
+  finished:'已完成',completed:'已完成',preparing:'准备训练',waiting_resource:'等待资源',cancelling:'正在停止',stopping:'正在停止',
 };
 function knownPhase(row:TrainingTask){
   const phase=(row.status==='FAILED'?recovery.value?.failure_stage:undefined)||row.training_display_progress?.phase||row.phase;
@@ -860,8 +879,10 @@ const detailState=computed(()=>{
 });
 function durationText(seconds:number){
   const total=Math.max(0,Math.round(seconds));
-  const hours=Math.floor(total/3600),minutes=Math.floor((total%3600)/60);
-  return hours?`${hours} 小时 ${minutes} 分`:`${minutes} 分`;
+  if(total<60)return `${total} 秒`;
+  const hours=Math.floor(total/3600),minutes=Math.floor((total%3600)/60),remainder=total%60;
+  if(hours)return `${hours} 小时${minutes?` ${minutes} 分`:''}${remainder?` ${remainder} 秒`:''}`;
+  return remainder?`${minutes} 分 ${remainder} 秒`:`${minutes} 分`;
 }
 function eta(row:TrainingTask){
   if(TERMINAL_STATUSES.includes(row.status))return '不适用（已结束）';
@@ -992,11 +1013,11 @@ async function deleteTask(){
     {{label}} <span>{{groupCounts?.[key]??'—'}}</span>
   </button>
 </nav>
-<form @submit.prevent="search"><el-input v-model="query" aria-label="搜索任务 ID 或阶段" placeholder="搜索任务 ID 或阶段"/><div class="task-filters" role="group" aria-label="任务筛选"><el-select v-model="status" aria-label="状态" placeholder="状态"><el-option label="全部状态" value=""/><el-option v-for="v in page?.filter_options.status||[]" :key="v" :label="labels[v]||v" :value="v"/></el-select><el-select v-model="algorithmFilter" aria-label="所属算法" placeholder="所属算法" filterable>
+<form @submit.prevent="search"><el-input v-model="query" @input="scheduleTaskSearch" aria-label="搜索任务 ID 或阶段" placeholder="搜索任务 ID 或阶段"/><div class="task-filters" role="group" aria-label="任务筛选"><el-select v-model="status" @change="search" aria-label="状态" placeholder="状态"><el-option label="全部状态" value=""/><el-option v-for="v in page?.filter_options.status||[]" :key="v" :label="labels[v]||v" :value="v"/></el-select><el-select v-model="algorithmFilter" @change="search" aria-label="所属算法" placeholder="所属算法" filterable>
   <el-option value="" label="全部算法"/><el-option v-for="[id,name] in algorithmOptions" :key="id" :value="id" :label="name"/>
-</el-select><el-select v-model="priorityFilter" aria-label="优先级" placeholder="优先级">
+</el-select><el-select v-model="priorityFilter" @change="search" aria-label="优先级" placeholder="优先级">
   <el-option value="" label="全部优先级"/><el-option v-for="value in priorityOptions" :key="value" :value="String(value)" :label="String(value)"/>
-</el-select><el-select v-model="kind" aria-label="类型"  placeholder="类型"><el-option label="全部类型" value=""/><el-option v-for="v in page?.filter_options.kind||[]" :key="v" :label="kinds[v]||v" :value="v"/></el-select></div><el-button native-type="submit" class="workspace-action-secondary">查询</el-button><el-button class="workspace-action-ghost" @click="resetFilters">重置</el-button><el-button class="workspace-action-icon" :icon="Refresh" :loading="reads.busy.tasks" aria-label="刷新任务" title="刷新任务" @click="refresh"/></form>
+</el-select><el-select v-model="kind" @change="search" aria-label="类型"  placeholder="类型"><el-option label="全部类型" value=""/><el-option v-for="v in page?.filter_options.kind||[]" :key="v" :label="kinds[v]||v" :value="v"/></el-select></div><div class="task-filter-actions" role="group" aria-label="查询操作"><el-button native-type="submit" class="workspace-action-secondary">查询</el-button><el-button class="workspace-action-ghost" @click="resetFilters">重置</el-button><el-button class="workspace-action-icon" :icon="Refresh" :loading="reads.busy.tasks" aria-label="刷新任务" title="刷新任务" @click="refresh"/></div></form>
 <div v-if="managingLifecycle&&selectedLifecycle.size" class="training-batch-bar" role="group" aria-label="训练任务批量操作">
   <span>已选 {{selectedLifecycle.size}} 项，选择跨页保留</span>
   <el-button v-for="item in selectedActions" :key="item.action" size="small"
@@ -1029,12 +1050,18 @@ async function deleteTask(){
     :disabled="row.legacy_only||!hasLifecycleAction(row)||actionBlocked||reads.busy.tasks||!!reads.errors.tasks"
     @change="(value:unknown)=>selectLifecycle(row,!!value)"/></template>
 </el-table-column>
-<el-table-column v-else type="selection" width="44" :selectable="(row:TrainingTask)=>!reads.busy.tasks&&!reads.errors.tasks&&!actionBlocked&&deletableRow(row)"/><el-table-column label="算法 / 任务" :min-width="narrowTable?(tightTable?108:118):180">
+<el-table-column v-else type="selection" width="44" :selectable="(row:TrainingTask)=>!reads.busy.tasks&&!reads.errors.tasks&&!actionBlocked&&deletableRow(row)"/><el-table-column label="算法 / 任务" :min-width="narrowTable?(tightTable?108:118):196">
   <template #default="{row}">
     <strong class="task-list-name" :title="row.algorithm_name||row.algorithm_id">{{row.algorithm_name||row.algorithm_id||'—'}}</strong>
     <small v-if="row.task_name||row.version_id" class="task-version" :title="row.task_name||row.version_id">{{row.task_name||row.version_id}}</small>
   </template>
-</el-table-column><el-table-column label="状态" :min-width="narrowTable?90:100"><template #default="{row}"><TaskStatusTag :status="row.status"/></template></el-table-column><el-table-column v-if="!narrowTable" prop="task_id" label="任务 ID" min-width="146" show-overflow-tooltip/><el-table-column v-if="!compactTable" label="类型" min-width="88"><template #default="{row}">{{ kinds[row.kind]||row.kind }}</template></el-table-column><el-table-column v-if="!compactTable" label="优先级" width="80"><template #default="{row}">{{row.queue_priority??'—'}}</template></el-table-column><el-table-column label="进度 / 阶段" :min-width="narrowTable?(tightTable?126:140):150"><template #default="{row}">{{row.progress_percent==null?'未提供':row.progress_percent+'%'}} · {{rowPhase(row)||'—'}}<small v-if="row.error" class="task-error">{{taskTableIssue(row)}}</small></template></el-table-column><el-table-column v-if="!compactTable" label="运行设备" min-width="105" show-overflow-tooltip><template #default="{row}">{{row.worker_id||row.resource_key||'未提供'}}</template></el-table-column><el-table-column label="耗时" min-width="118" show-overflow-tooltip><template #default="{row}"><span :title="`${elapsed(row)} · ${elapsedHint(row)}`">{{elapsed(row)}}</span></template></el-table-column><el-table-column label="预计剩余" min-width="150" show-overflow-tooltip><template #default="{row}"><span :title="eta(row)">{{etaCell(row)}}</span></template></el-table-column><el-table-column v-if="!compactTable" prop="created_at" label="创建时间" min-width="170" show-overflow-tooltip/><el-table-column label="操作" :width="narrowTable?104:112" fixed="right">
+</el-table-column><el-table-column label="状态" :min-width="narrowTable?90:100"><template #default="{row}"><TaskStatusTag :status="row.status"/></template></el-table-column><el-table-column v-if="!narrowTable" prop="task_id" label="任务 ID" min-width="146" show-overflow-tooltip/><el-table-column v-if="!compactTable" label="类型" min-width="88"><template #default="{row}">{{ kinds[row.kind]||row.kind }}</template></el-table-column><el-table-column v-if="!compactTable" label="优先级" width="80"><template #default="{row}">{{row.queue_priority??'—'}}</template></el-table-column><el-table-column label="进度 / 阶段" :min-width="narrowTable?(tightTable?126:140):160"><template #default="{row}">
+  <div class="task-progress-cell" :class="{'is-complete':row.status==='SUCCEEDED'}">
+   <div class="task-progress-line"><span class="task-progress-phase">{{rowPhase(row)||'—'}}</span><strong class="task-progress-pct">{{detailProgress(row)===null?'未提供':progressText(row)}}</strong></div>
+   <el-progress v-if="detailProgress(row)!==null" :percentage="detailProgress(row)!" :stroke-width="4" :show-text="false" aria-label="任务进度"/>
+   <small v-if="row.error" class="task-error" :title="row.error">{{taskTableIssue(row)}}</small>
+  </div>
+ </template></el-table-column><el-table-column v-if="!compactTable" label="运行设备" min-width="105" show-overflow-tooltip><template #default="{row}">{{row.worker_id||row.resource_key||'未提供'}}</template></el-table-column><el-table-column label="耗时" min-width="118" show-overflow-tooltip><template #default="{row}"><span class="task-time" :title="`${elapsed(row)} · ${elapsedHint(row)}`">{{elapsed(row)}}</span></template></el-table-column><el-table-column label="预计剩余" min-width="150" show-overflow-tooltip><template #default="{row}"><span class="task-time" :title="eta(row)">{{etaCell(row)}}</span></template></el-table-column><el-table-column v-if="!compactTable" prop="created_at" label="创建时间" min-width="170" show-overflow-tooltip/><el-table-column label="操作" :width="narrowTable?104:112" fixed="right">
   <template #default="{row}">
     <div class="task-row-actions">
       <el-button link type="primary" @click="open(row.task_id)">详情</el-button>
@@ -1045,11 +1072,8 @@ async function deleteTask(){
     </div>
   </template>
 </el-table-column></el-table><footer v-if="page"><span>本页 {{page.items.length}} 条<template v-if="page.total!=null"> · 共 {{page.total}} 条</template></span><el-button :disabled="reads.busy.tasks||!(page.previous_cursor??param('cursor'))" @click="prev">上一页</el-button><el-button :disabled="reads.busy.tasks||!page?.next_cursor" @click="next">下一页</el-button></footer>
-<el-dialog v-model="creating" append-to-body destroy-on-close class="training-workflow-dialog training-create-dialog"
-  title="创建训练任务" width="min(1160px, calc(100vw - 24px))" align-center :close-on-click-modal="false">
-  <TrainingCreate :key="createAlgorithm" embedded :algorithm="createAlgorithm"
-    @cancel="creating=false" @algorithm="createAlgorithm=$event" @created="loadList" @view-task="viewCreatedTask"/>
-</el-dialog>
+<TrainingCreateDialog v-if="creating" :visible="creating" :algorithm="createAlgorithm"
+  @close="creating=false" @algorithm="createAlgorithm=$event" @created="()=>loadList()" @view-task="viewCreatedTask"/>
 <el-dialog :key="detailInstance" :model-value="!!param('task')" append-to-body destroy-on-close class="training-workflow-dialog"
   title="任务详情" width="min(1000px, calc(100vw - 24px))" align-center :close-on-click-modal="false" @close="close">
   <template v-if="param('task')===lifecycleTaskId">
@@ -1177,18 +1201,31 @@ async function deleteTask(){
 </section>
 </template>
 <style scoped>
-.task-list-name,.task-version{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.task-list-name{line-height:1.4}
+.task-list-name,.task-version{display:block;overflow:hidden;text-overflow:ellipsis}
+.task-list-name{color:var(--ui-text);font-size:var(--ui-font-body);font-weight:var(--ui-weight-card);line-height:1.4;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;white-space:normal;overflow-wrap:anywhere}
+.task-progress-cell{display:grid;gap:4px;min-width:0}
+.task-progress-line{display:flex;align-items:baseline;justify-content:space-between;gap:8px;min-width:0;white-space:nowrap;font-variant-numeric:tabular-nums}
+.task-progress-pct{flex:none;font-weight:600;color:var(--ui-text)}
+.task-progress-cell.is-complete{--el-color-primary:var(--ui-text-secondary)}
+.task-progress-cell.is-complete .task-progress-pct{font-weight:400;color:var(--ui-text-secondary)}
+.task-progress-phase{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ui-text-secondary)}
+.task-progress-cell :deep(.el-progress){min-width:64px}
+.task-time{font-variant-numeric:tabular-nums;white-space:nowrap}
 
-.training-status-groups{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}
-.training-status-groups button{cursor:pointer;border:1px solid transparent;border-radius:8px;padding:7px 11px;background:transparent;color:var(--workspace-muted)}
-.training-status-groups button:hover{background:var(--el-fill-color-light)}
-.training-status-groups button[aria-pressed="true"]{border-color:var(--el-color-primary-light-8);background:var(--el-color-primary-light-9);color:var(--el-color-primary);font-weight:600}
-.training-status-groups span{margin-inline-start:4px;font-variant-numeric:tabular-nums}
+.training-status-groups{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px;margin:10px 0}
+.training-status-groups button{display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0;min-height:36px;cursor:pointer;border:1px solid var(--ui-border-soft);border-radius:var(--ui-radius-control);padding:0 12px;background:var(--ui-surface);color:var(--ui-text);font:inherit;font-size:var(--ui-font-secondary);text-align:start}
+.training-status-groups button:hover{background:var(--ui-action-neutral-hover)}
+.training-status-groups button[aria-pressed="true"]{border-color:var(--ui-primary);background:var(--ui-primary-soft);color:var(--ui-primary-strong);font-weight:600}
+.training-status-groups button:focus-visible{outline:2px solid var(--ui-focus);outline-offset:2px}
+.training-status-groups span{margin-inline-start:auto;color:var(--ui-text-secondary);font-variant-numeric:tabular-nums}
+.training-status-groups button[aria-pressed="true"] span{color:var(--ui-primary-strong)}
+@media(max-width:700px){.training-status-groups{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:420px){.training-status-groups{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .task-filters{flex-wrap:wrap}
 .training-scroll-hint{margin:4px 0;color:var(--workspace-muted);font-size:12px}
 
 .task-identity{overflow-wrap:anywhere}
+.task-identity code{overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
 .task-observed-metric{margin:0;padding:0 16px 12px;color:var(--workspace-muted)}
 .task-observed-metric strong{color:var(--workspace-text)}
 
@@ -1196,7 +1233,6 @@ async function deleteTask(){
 :global(.training-workflow-dialog > .el-dialog__header){padding:16px 48px 14px 20px;margin:0;border-bottom:1px solid var(--el-border-color-lighter)}
 :global(.training-workflow-dialog > .el-dialog__body){padding:16px 20px;min-height:0;overflow:auto;overscroll-behavior:contain}
 @media(max-width:600px){:global(.training-workflow-dialog > .el-dialog__body){padding:12px}}
-@media(max-width:600px){:global(.el-dialog.training-create-dialog > .el-dialog__body){display:flex;flex-direction:column;overflow:hidden;padding:0}}
 
 .training-tasks{padding:0}
 .training-tasks-heading{display:flex;align-items:center;justify-content:space-between;gap:var(--ui-space-4);margin-block-end:var(--ui-space-4);flex-wrap:wrap}
@@ -1207,7 +1243,7 @@ async function deleteTask(){
 .detail-toolbar .detail-actions{padding:0;border-top:0}
 .detail-section-heading{justify-content:space-between}
 .task-brief{border:1px solid var(--workspace-line);border-radius:12px;background:var(--workspace-surface);box-shadow:var(--ui-shadow-panel);overflow:hidden}
-.task-brief-header{display:flex;align-items:flex-start;justify-content:space-between;gap:var(--ui-space-3);padding:var(--ui-space-4);background:var(--workspace-page)}
+.task-brief-header{display:flex;align-items:flex-start;justify-content:space-between;gap:var(--ui-space-3);padding:var(--ui-space-4);background:var(--ui-field-bg)}
 .task-brief-header h2{margin:2px 0 0;font-size:19px;letter-spacing:-.02em;overflow-wrap:anywhere}
 .task-brief-header p,.task-brief-kind{margin:4px 0 0;color:var(--workspace-muted);font-size:12px}
 .task-state-context,.task-problem,.task-notice{margin:var(--ui-space-3) var(--ui-space-4);overflow-wrap:anywhere}
@@ -1238,9 +1274,12 @@ header{justify-content:space-between}
 .task-row-actions{display:flex;align-items:center;gap:var(--ui-space-2)}
 .task-row-actions .el-button{margin:0}
 form{margin:12px 0;padding:12px;background:var(--workspace-surface);border:1px solid var(--workspace-line);border-radius:var(--workspace-radius)}
-form .el-input{max-width:280px}
-form .el-select{width:150px}
-.task-filters{display:flex;flex-wrap:wrap;gap:8px}
+form > .el-input{flex:1 1 160px;max-width:280px}
+.task-filters{display:grid;flex:1 1 440px;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.task-filters :deep(.el-select){width:100%;min-width:0}
+.task-filter-actions{margin-inline-start:auto;display:flex;flex:none;align-items:center;gap:8px}
+.task-filter-actions .el-button{margin:0}
+@media(max-width:620px){.task-filters{flex-basis:100%;grid-template-columns:repeat(2,minmax(0,1fr))}}
 .diagnostic-section{margin:16px 0;padding:12px;border:1px solid var(--workspace-line);border-radius:var(--workspace-radius);background:var(--workspace-surface)}
 .diagnostic-section h3{margin-top:0}
 footer{justify-content:flex-end;margin-top:12px;color:var(--workspace-muted);font-size:12px}
@@ -1257,10 +1296,9 @@ footer{justify-content:flex-end;margin-top:12px;color:var(--workspace-muted);fon
 @media(min-width:800px) and (max-height:620px){
   .training-tasks-heading{margin-block-end:8px}
   .training-tasks > form{
-    display:grid;grid-template-columns:minmax(0,1fr) repeat(3,auto);
+    display:grid;grid-template-columns:minmax(0,1fr) auto;
     gap:6px;margin:6px 0;padding:6px
   }
-  .training-tasks > form > .el-button{margin:0}
   .training-tasks > form > .task-filters{
     grid-column:1/-1;grid-row:2;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px
   }
@@ -1274,7 +1312,7 @@ footer{justify-content:flex-end;margin-top:12px;color:var(--workspace-muted);fon
 .training-batch-bar .training-batch-danger{margin-inline-start:auto}
 .training-batch-pending{background:var(--el-color-warning-light-9);border:1px solid var(--el-color-warning-light-7)}
 .task-error{display:block;margin-top:2px;max-inline-size:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--el-color-danger);font-size:12px}
-.task-version{display:block;color:var(--workspace-subtle);font-size:11px;overflow-wrap:anywhere}
+.task-version{display:block;color:var(--ui-text-secondary);font-size:var(--ui-font-small);overflow-wrap:anywhere;margin-top:1px}
 pre:focus-visible{outline:2px solid var(--el-color-primary);outline-offset:2px}
 pre{white-space:pre-wrap;overflow:auto;max-height:300px;background:var(--workspace-page);padding:12px;border:1px solid var(--workspace-line);border-radius:6px}
 </style>

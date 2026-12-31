@@ -35,7 +35,13 @@ export async function mountImageUppyView({target, runtime, projectId, getProject
             const chunk = selected.filter(file => event.files.includes(file.data));
             const successful = [...(event.response?.uploaded || [])];
             const failed = [...(event.response?.failed || [])];
+            const counts = new Map();
+            for (const file of chunk) counts.set(file.name, (counts.get(file.name) || 0) + 1);
             for (const file of chunk) {
+              if (counts.get(file.name) > 1) {
+                terminal(file, '同名文件无法逐个匹配，请查看批次回执');
+                continue;
+              }
               const bad = failed.findIndex(row => String(row.name || row.filename) === file.name);
               if (bad >= 0) terminal(file, String(failed.splice(bad,1)[0].reason || '入库失败'));
               else {

@@ -238,13 +238,15 @@ onMounted(()=>{void loadCore();void loadTraining();void loadAi();void loadFailed
 .overview-heading h2{margin:0;font-size:16px}
 .overview-heading small,.overview-id{color:var(--el-text-color-secondary)}
 .overview-id{display:block;overflow-wrap:anywhere}
-.overview-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(112px,1fr));gap:12px;margin:0}
-.overview-metrics>div{padding:var(--ui-space-3);border-top:2px solid var(--workspace-line);background:var(--workspace-page);border-radius:var(--ui-radius-control)}
-.overview-metrics>div.is-primary{border-top-color:var(--ui-primary);background:var(--ui-primary-soft)}
-.overview-metrics>div.is-primary dd{font-size:28px;line-height:1.25}
+.overview-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(112px,1fr));gap:0;margin:0;padding:8px 4px;border:1px solid var(--ui-border-soft);border-radius:var(--ui-radius-panel);background:var(--ui-surface)}
+.overview-metrics>div{min-width:0;padding:8px 12px;border-inline-start:1px solid var(--ui-border-soft);background:transparent;border-radius:0}
+.overview-metrics>div:first-child{border-inline-start:0}
+.overview-metrics>div.is-primary{border-inline-start:0;background:var(--ui-primary-soft);border-radius:var(--ui-radius-control);box-shadow:inset 0 2px 0 var(--ui-primary)}
+.overview-metrics>div.is-primary dd{font-size:28px;line-height:1.25;color:var(--ui-primary-strong)}
+.overview-metrics>div.is-primary dt{color:var(--ui-primary-strong)}
 .overview-metrics>div.is-secondary dd{font-size:20px}
-.overview-metrics dt{font-size:13px;color:var(--el-text-color-secondary)}
-.overview-metrics dd{margin:6px 0 0;font-size:23px;font-weight:600;font-variant-numeric:tabular-nums}
+.overview-metrics dt{font-size:13px;color:var(--ui-text-secondary)}
+.overview-metrics dd{margin:6px 0 0;font-size:22px;font-weight:600;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .overview-hint{margin:0 0 10px;font-size:12px;color:var(--el-text-color-secondary)}
 .overview-trend{display:flex;flex-wrap:wrap;gap:4px 12px;margin:0 0 10px;font-size:12px;color:var(--workspace-muted,#52525b)}
 .overview-trend span{white-space:nowrap}

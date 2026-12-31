@@ -3,7 +3,7 @@ import {
   createMaterialDeletion,estimateMaterialDeletion,getMaterialBatch,
   getMaterialBatchResults,
 } from '../api/material-batches';
-import type {MaterialBatchEstimate,MaterialBatchSelection,MaterialBatchTask} from '../api/material-batches';
+import type {MaterialBatchEstimate,MaterialBatchSelection,MaterialBatchTask,PublicPoolDeleteScope} from '../api/material-batches';
 
 const TERMINAL = new Set([
   'SUCCEEDED', 'PARTIAL_SUCCESS', 'FAILED', 'CANCELLED',
@@ -422,10 +422,19 @@ export function useMaterialDelete(options: {
     });
   }
 
-  async function prepareFiltered(selection: MaterialBatchSelection) {
+  const poolScopeIdentity = ({filters,excluded_image_ids,revisions}:PublicPoolDeleteScope) => JSON.stringify([
+    filters.query, [...filters.category_ids].sort(), filters.uncategorized, filters.review_status || null,
+    [...excluded_image_ids].sort(), revisions.material_revision, revisions.annotation_revision, revisions.negative_pool_revision,
+  ]);
+
+  async function prepareFiltered(selection: MaterialBatchSelection, poolScope?:PublicPoolDeleteScope) {
     if (!options.enabled() || state.busy) return;
     if (selection.scope !== 'FILTERED') {
       state.error = '全选删除必须使用服务端筛选范围';
+      return;
+    }
+    if (!Number.isSafeInteger(selection.repository_revision) || Number(selection.repository_revision) < 0) {
+      state.error = '筛选范围缺少素材修订，请刷新并重新全选筛选结果';
       return;
     }
     if ((selection.excluded_image_ids?.length || 0) > 500) {
@@ -455,6 +464,7 @@ export function useMaterialDelete(options: {
     try {
       const estimate = await estimateMaterialDeletion(
         options.projectId(), selection, new AbortController().signal,
+        poolScope ? {negative_pool_scope:poolScope} : {},
       );
       if (!estimate.supported || !estimate.deletion_preview || estimate.count < 1)
         throw new Error(estimate.message || '当前筛选范围暂不支持删除');
@@ -463,6 +473,10 @@ export function useMaterialDelete(options: {
         throw new Error('全选删除预检身份不完整，请重新预检');
       if (canonicalSelection(selection) !== canonicalSelection(estimate.selection_spec))
         throw new Error('预检返回的筛选或排除范围与本次请求不一致，请重新预检');
+      const frozenPoolScope = estimate.deletion_preview.negative_pool_scope;
+      if (poolScope && (!frozenPoolScope || poolScopeIdentity(poolScope)!==poolScopeIdentity(frozenPoolScope)
+          || frozenPoolScope.selected_count!==estimate.count || !/^[a-f0-9]{64}$/.test(frozenPoolScope.selection_digest)))
+        throw new Error('公共池删除预检的筛选、排除范围或修订不一致，请重新预检');
       const previewCount = Number(estimate.deletion_preview.delete_count
         ?? estimate.deletion_preview.selected_count ?? -1);
       const digestCount = Number(estimate.deletion_preview.selection_digest.split(':').at(-1));

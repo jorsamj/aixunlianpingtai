@@ -162,7 +162,9 @@
         open.textContent = '查看详情';
         const originalActions = [...actions.children].filter(node => node.matches('button,a'));
         // Prioritize the verified acceptance report in the visible action area.
-        const primary = originalActions.find(node => /板端验证|验收报告/.test(node.textContent || '')) ||
+        const primary = originalActions.find(node => node.matches('[data-risk-trigger],[data-risk-reconcile]')) ||
+          originalActions.find(node => /确认风险并继�?/.test(node.textContent || '')) ||
+          originalActions.find(node => /板端验证|验收报告/.test(node.textContent || '')) ||
           originalActions.find(node => /下载/.test(node.textContent || '')) ||
           originalActions.find(node => node.dataset.conversionNumeric === '1') ||
           originalActions.find(node => /查看日志|日志/.test(node.textContent || ''));

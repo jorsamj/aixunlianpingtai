@@ -34,6 +34,7 @@ from platform_core.training_bundle_cache import (
     training_bundle_cache_maintenance_interval_seconds,
 )
 from platform_core.training_workspace_lifecycle import TrainingWorkspaceLifecycle
+from platform_core.v19_finalize_task_sync import reconcile_v19_finalize_tasks
 from platform_core.worker_registry import resolve_worker_registration
 from platform_core.worker_supervisor import run_isolated_all_roles
 
@@ -218,12 +219,31 @@ def main(argv=None) -> int:
     workspace_lifecycle = TrainingWorkspaceLifecycle(data_dir, repository, artifacts)
     bundle_cache_interval = training_bundle_cache_maintenance_interval_seconds()
     last_bundle_cache_sweep = [0.0]
+    v19_reconcile_cursor = [None]
 
     def maintenance():
         # Workspace reclamation stays frequent; the bundle-cache sweep is
         # idle-gated and throttled so a busy Worker never scans the cache tree
-        # on every maintenance tick.
+        # on every maintenance tick.  The v19 finalize reconciliation is one
+        # bounded indexed page per tick and never declares a genuinely waiting
+        # task complete without trusted job evidence.
         result = {"workspace": workspace_lifecycle.maintain()}
+        try:
+            v19_result = reconcile_v19_finalize_tasks(
+                repository=repository,
+                artifacts=artifacts,
+                projects_root=data_dir / "projects",
+                limit=20,
+                cursor=v19_reconcile_cursor[0],
+                apply=True,
+            )
+            v19_reconcile_cursor[0] = v19_result.get("next_cursor")
+            result["v19_finalize_reconcile"] = v19_result
+        except Exception as error:  # maintenance must never stop execution
+            result["v19_finalize_reconcile"] = {
+                "applied": True, "ran": False,
+                "error": f"{type(error).__name__}: {error}",
+            }
         if bundle_cache_interval <= 0:
             return result
         now = time.monotonic()

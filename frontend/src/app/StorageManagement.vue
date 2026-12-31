@@ -441,7 +441,7 @@ onUnmounted(() => { scope.abort(); clearCredentials(); });
       </header>
       <p v-if="importRecoveryId" class="storage-note">已记录原导入任务 <code>{{ importRecoveryId }}</code>，刷新后可在这里重新核验，不会自动重扫。</p>
     </section>
-    <el-dialog v-model="editOpen" :title="editing ? '编辑存储源' : '新增存储源'" width="min(680px, 94vw)"
+    <el-dialog align-center v-model="editOpen" :title="editing ? '编辑存储源' : '新增存储源'" width="min(680px, 94vw)"
       :close-on-click-modal="!busy" :close-on-press-escape="!busy" :show-close="!busy" @opened="resetEditorScroll" @closed="closeEditor">
       <form ref="editorBody" class="algorithm-form" @submit.prevent="save">
         <fieldset class="storage-form-group">
@@ -494,7 +494,7 @@ onUnmounted(() => { scope.abort(); clearCredentials(); });
   color: var(--workspace-muted, #666);
   overflow-wrap: anywhere;
 }
-.storage-address{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.storage-address{display:block;min-width:0;overflow-wrap:anywhere;word-break:break-word;line-height:1.5;white-space:normal}
 .storage-row-actions{display:flex;align-items:center;justify-content:flex-end;flex-wrap:nowrap;gap:6px;min-width:0}
 .storage-status-cell{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:4px}
 .storage-form-group{display:grid;gap:10px;min-inline-size:0;margin:0;padding:10px 12px;border:1px solid var(--ui-border-soft);border-radius:var(--ui-radius-control)}
@@ -527,14 +527,20 @@ onUnmounted(() => { scope.abort(); clearCredentials(); });
 .storage-summary {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
-  gap: 8px;
+  gap: 0;
   margin: 12px 0;
+  padding: 10px 4px;
+  border: 1px solid var(--ui-border-soft);
+  border-radius: var(--ui-radius-panel);
+  background: var(--ui-surface);
 }
 .storage-summary > div {
-  padding: 10px 12px;
-  background: var(--workspace-surface, #fff);
-  border: 1px solid var(--workspace-line, #e4e4e7);
-  border-radius: 8px;
+  min-width: 0;
+  padding: 4px 12px;
+  border-inline-start: 1px solid var(--ui-border-soft);
+}
+.storage-summary > div:first-child {
+  border-inline-start: 0;
 }
 .storage-summary dt {
   font-size: 12px;
@@ -550,7 +556,7 @@ onUnmounted(() => { scope.abort(); clearCredentials(); });
   color: var(--el-color-warning);
 }
 @media(min-width:1000px){
- .storage-summary.workspace-inline-facts{display:flex;flex-wrap:wrap;gap:8px 20px}
+ .storage-summary.workspace-inline-facts{display:flex;flex-wrap:wrap;gap:8px 20px;padding:0;border:0;background:transparent}
  .storage-summary.workspace-inline-facts>div{display:flex;align-items:baseline;gap:6px;border:0;padding:0}
  .storage-summary.workspace-inline-facts dd{font-size:14px;margin:0}
 }

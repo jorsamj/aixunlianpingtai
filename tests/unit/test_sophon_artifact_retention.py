@@ -1,7 +1,9 @@
 """P0 Sophon: SDK cleanup must not remove TPU reference evidence needed by independent validation."""
 from __future__ import annotations
 
+import hashlib
 import json
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -11,8 +13,59 @@ import deployment_worker as worker
 from platform_core.sophon_runtime import SOPHON_RETENTION_1302, sophon_artifact_retention_verified
 
 
+def test_sophon_wheel_retention_binds_wrapper_to_its_interpreter_package(tmp_path, monkeypatch):
+    from platform_core import sophon_runtime as runtime
+
+    launcher = tmp_path / "bin" / "model_deploy.py"
+    launcher.parent.mkdir()
+    launcher.write_text(
+        "import sys\nfrom tpu_mlir.entry import model_deploy\n"
+        "if __name__ == '__main__':\n"
+        "    sys.argv[0] = sys.argv[0].removesuffix('.exe')\n"
+        "    sys.exit(model_deploy())\n", encoding="utf-8")
+    site_packages = tmp_path / "site-packages"
+    package = site_packages / "tpu_mlir"
+    tools = package / "python" / "tools"
+    utils = package / "python" / "utils"
+    tools.mkdir(parents=True)
+    utils.mkdir()
+    metadata = site_packages / "tpu_mlir-1.30.2.dist-info"
+    metadata.mkdir()
+    (metadata / "METADATA").write_text("Name: tpu_mlir\nVersion: 1.30.2\n", encoding="utf-8")
+    (package / "__init__.py").write_text("raise AssertionError('probe imported SDK')", encoding="utf-8")
+    entry = package / "entry.py"
+    entry.write_text(
+        'def model_deploy():\n'
+        '    file_name = f"{os.getenv(\'TPUC_ROOT\')}/python/tools/model_deploy.py"\n'
+        '    run_subprocess_py(file_name)\n',
+        encoding="utf-8",
+    )
+    proof = {"protocol": runtime._WHEEL_RETENTION_1302["protocol"]}
+    for source in (tools / "model_deploy.py", utils / "auto_remove.py", utils / "mlir_shell.py"):
+        body = f"# exact approved fixture for {source.name}\n".encode()
+        source.write_bytes(body)
+        proof[f"{source.stem}_sha256"] = hashlib.sha256(body).hexdigest()
+    monkeypatch.setattr(runtime, "_WHEEL_RETENTION_1302", proof)
+    env = dict(runtime.sophon_subprocess_env({"python_path": sys.executable}), PYTHONPATH=str(site_packages))
+    env.pop("TPUC_ROOT", None)
+
+    def inspect(path=launcher, **extra):
+        return runtime.sophon_retention_proof(str(path), python_path=sys.executable, env={**env, **extra}, timeout=10)
+
+    assert inspect() == proof
+    assert inspect(tools / "model_deploy.py") == proof
+    assert inspect(TPUC_ROOT=str(tmp_path / "different-sdk")) is None
+    launcher.write_text("from tpu_mlir.entry import model_deploy\n", encoding="utf-8")
+    assert inspect() is None
+    entry.write_text("def model_deploy(): pass\n", encoding="utf-8")
+    assert inspect() is None
+    (utils / "auto_remove.py").write_bytes(b"# changed")
+    assert inspect(tools / "model_deploy.py") is None
+
+
 @pytest.mark.parametrize("mode", [
     "retained", "unsupported-cleanup", "empty-after-cleanup", "stale-npz-cleanup", "simulation-timeout",
+    "missing-after-verified-retention", "insufficient-workspace", "insufficient-after-top",
     "top-output-missing", "top-output-shape", "top-output-dtype", "top-output-nonfinite",
     "input-replaced", "tpu-output-missing", "fp16-top-tpu-different", "fp32-top-tpu-different",
     "bmodel-output-different", "stale-report",
@@ -41,7 +94,8 @@ def test_sophon_cleanup_lifecycle_keeps_original_input_and_only_uses_current_tas
         "retained", "simulation-timeout", "empty-after-cleanup", "top-output-missing",
         "top-output-shape", "top-output-dtype", "top-output-nonfinite", "input-replaced",
         "tpu-output-missing", "fp16-top-tpu-different", "fp32-top-tpu-different",
-        "bmodel-output-different", "stale-report",
+        "bmodel-output-different", "stale-report", "stale-npz-cleanup", "missing-after-verified-retention",
+        "insufficient-workspace", "insufficient-after-top",
     }
 
     def arg(argv, flag):
@@ -90,7 +144,7 @@ def test_sophon_cleanup_lifecycle_keeps_original_input_and_only_uses_current_tas
                 np.savez(tpu, **{output_name: expected + 0.25})
             elif mode == "empty-after-cleanup":
                 tpu.write_bytes(b"")
-            elif mode not in {"unsupported-cleanup", "stale-npz-cleanup"}:
+            elif mode not in {"unsupported-cleanup", "stale-npz-cleanup", "missing-after-verified-retention"}:
                 np.savez(tpu, **{output_name: expected})
             # Unsupported/empty/stale modes model official auto_remove: the file is
             # not present after a successful exit, and any old task file cannot be used.
@@ -160,7 +214,24 @@ def test_sophon_cleanup_lifecycle_keeps_original_input_and_only_uses_current_tas
         assert (out / "fixture_bm1688_f16_tpu_outputs.npz").is_file()
         assert not (out / "fixture_gen_in.npz").exists()
         return
-    if mode in {"unsupported-cleanup", "empty-after-cleanup", "stale-npz-cleanup"}:
+    if mode in {"insufficient-workspace", "insufficient-after-top"}:
+        from types import SimpleNamespace
+        free = iter([1024 * 1024 * 1024, 0] if mode == "insufficient-after-top" else [0])
+        monkeypatch.setattr(worker.shutil, "disk_usage", lambda _: SimpleNamespace(free=next(free)))
+        with pytest.raises(worker.ConversionError) as raised:
+            build()
+        assert raised.value.code == "SOPHON_WORKSPACE_SPACE_INSUFFICIENT"
+        assert actions == (["transform"] if mode == "insufficient-after-top" else [])
+        return
+    if mode == "unsupported-cleanup":
+        with pytest.raises(worker.ConversionError) as raised:
+            build()
+        assert raised.value.code == "SOPHON_TPU_REFERENCE_MISSING"
+        assert "预检" in str(raised.value)
+        assert actions == []
+        assert not (out / "sophon_candidate.json").exists()
+        return
+    if mode in {"empty-after-cleanup", "stale-npz-cleanup", "missing-after-verified-retention"}:
         with pytest.raises(worker.ConversionError) as raised:
             build()
         assert raised.value.code == "SOPHON_TPU_REFERENCE_MISSING"
@@ -185,25 +256,37 @@ def test_sophon_cleanup_lifecycle_keeps_original_input_and_only_uses_current_tas
         assert not (out / "sophon_validation.json").exists()
         return
 
-    if mode in {"top-output-missing", "top-output-shape", "top-output-dtype", "top-output-nonfinite"}:
+    if mode == "top-output-missing":
         with pytest.raises(worker.ConversionError) as raised:
             build()
-        assert raised.value.code == "SOPHON_TRANSFORM_NUMERIC_FAILED"
+        assert raised.value.code == "SOPHON_OUTPUT_BINDING_FAILED"
+        assert "TOP 参考输出归档" in str(raised.value)
+        assert actions == ["transform"]
+    elif mode in {"top-output-shape", "top-output-dtype", "top-output-nonfinite"}:
+        with pytest.raises(worker.ConversionError) as raised:
+            build()
+        assert raised.value.code == "SOPHON_OUTPUT_STRUCTURE_FAILED"
         assert actions == ["transform"]
     elif mode == "input-replaced":
         with pytest.raises(worker.ConversionError) as raised:
             build()
-        assert raised.value.code == "SOPHON_TRANSFORM_NUMERIC_FAILED"
+        assert raised.value.code == "SOPHON_NUMERIC_EVIDENCE_FAILED"
         assert actions == ["transform"]
     elif mode == "tpu-output-missing":
         with pytest.raises(worker.ConversionError) as raised:
             build()
-        assert raised.value.code == "SOPHON_TPU_IR_NUMERIC_FAILED"
+        assert raised.value.code == "SOPHON_OUTPUT_BINDING_FAILED"
+        assert "TPU IR" in str(raised.value)
         assert actions == ["transform", "deploy"]
-    elif mode in {"fp16-top-tpu-different", "fp32-top-tpu-different", "stale-report"}:
+    elif mode in {"fp16-top-tpu-different", "fp32-top-tpu-different"}:
         with pytest.raises(worker.ConversionError) as raised:
             build()
         assert raised.value.code == "SOPHON_TPU_IR_NUMERIC_FAILED"
+        assert actions == ["transform", "deploy"]
+    elif mode == "stale-report":
+        with pytest.raises(worker.ConversionError) as raised:
+            build()
+        assert raised.value.code == "SOPHON_NUMERIC_EVIDENCE_FAILED"
         assert actions == ["transform", "deploy"]
     elif mode == "bmodel-output-different":
         with pytest.raises(worker.ConversionError) as raised:

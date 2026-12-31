@@ -339,7 +339,7 @@ onBeforeUnmount(() => controller.abort());
         </template>
       </el-table-column>
     </el-table>
-    <el-dialog v-model="open" :title="id ? '编辑模型标注模板' : '新增模型标注模板'" width="min(700px, 95vw)" :close-on-click-modal="false" :close-on-press-escape="!busy" :show-close="!busy" destroy-on-close>
+    <el-dialog align-center v-model="open" :title="id ? '编辑模型标注模板' : '新增模型标注模板'" width="min(700px, 95vw)" :close-on-click-modal="false" :close-on-press-escape="!busy" :show-close="!busy" destroy-on-close>
       <el-form label-position="top" class="prompt-form" :disabled="busy || !!pending" @submit.prevent="save">
         <el-form-item label="模板名称" required><el-input v-model="draft.name" /></el-form-item>
         <el-form-item label="关联模型">

@@ -13,6 +13,14 @@ const target=ref<HTMLElement|null>(null);
 const picker=ref<HTMLInputElement|null>(null);
 const files=ref<ZipUploadFile[]>([]), uploadReady=ref(false);
 const readyToUpload=computed(()=>files.value.some(file=>file.phase==='ready'));
+const zipUploadHint=computed(()=>{
+  if(!uploadReady.value)return initializationError.value||'正在准备 ZIP 上传界面…';
+  if(!files.value.length||readyToUpload.value)return '';
+  const phases=files.value.map(file=>file.phase);
+  if(phases.includes('paused')||phases.includes('failed'))return '请从对应文件行恢复或重试上传。';
+  if(phases.every(phase=>phase==='handed-off'))return '文件已转入下方导入任务。';
+  return '当前文件正在处理，暂时没有待传文件。';
+});
 const bySession=computed(()=>new Map(files.value.filter(file=>file.uploadId).map(file=>[file.uploadId,file])));
 const FILE_PHASE:Record<ZipUploadFile['phase'],string>={ready:'待上传',waiting:'准备上传',uploading:'传输中',pausing:'正在核验暂停',paused:'已暂停',processing:'已传输 · 服务端校验', 'handed-off':'转入导入任务',failed:'上传失败'};
 const sizeFormat=new Intl.NumberFormat('zh-CN',{style:'unit',unit:'megabyte',maximumFractionDigits:2});
@@ -35,7 +43,7 @@ function removeUpload(id:string){handle?.controls?.remove(id)}
 async function retryUpload(id:string){
   try{await handle?.controls?.retry(id)}catch(cause){error.value=(cause as Error).message}
 }
-const jobs=ref<ZipJob[]>([]),error=ref(''),notice=ref(''),busy=ref(false);
+const jobs=ref<ZipJob[]>([]),error=ref(''),notice=ref(''),busy=ref(false),initializationError=ref('');
 const detailJob=ref<ZipJob|null>(null),detailVisible=ref(false);
 const reviewJob=ref<ZipJob|null>(null);
 const cancelTarget=ref<ZipJob|null>(null),cancelVisible=ref(false);
@@ -180,9 +188,9 @@ onMounted(async()=>{
   if(target.value){
     try{
       handle=await mountUppyZipAdapter({target:target.value,runtime:runtime!,
-    projectId,onViewChange:rows=>{if(alive())files.value=rows},onFallback:()=>{error.value='ZIP 上传界面加载失败，请刷新后重试。'},notify:message=>{notice.value=String(message||'')}});
+    projectId,onViewChange:rows=>{if(alive())files.value=rows},onFallback:()=>{if(alive())initializationError.value='ZIP 上传界面加载失败，请刷新后重试。'},notify:message=>{if(alive())notice.value=String(message||'')}});
       if(alive())uploadReady.value=!!handle.controls;
-    }catch(cause){error.value=cause instanceof Error?cause.message:'ZIP 上传界面加载失败'}
+    }catch{if(alive())initializationError.value='ZIP 上传界面加载失败，请刷新后重试。'}
   }
   if(!alive()){handle?.destroy();handle=null;return}
   runtime?.subscribeTransfers?.((event:Record<string,unknown>)=>{
@@ -243,9 +251,10 @@ onBeforeUnmount(()=>{
      <el-icon class="zip-drop-icon" aria-hidden="true"><UploadFilled/></el-icon>
      <div class="zip-drop-copy"><h2>添加 ZIP 文件</h2><p>拖入或选择 .zip 文件。支持多文件上传。</p></div>
      <input ref="picker" type="file" accept=".zip" multiple aria-label="选择 ZIP 文件" hidden @change="pickFiles">
-     <el-button :disabled="!uploadReady" @click="picker?.click()">选择文件</el-button>
-     <el-button v-if="files.length" type="primary" :disabled="!readyToUpload" @click="startUpload">上传待传文件</el-button>
+     <el-button :disabled="!uploadReady" :aria-describedby="zipUploadHint?'zip-upload-hint':undefined" @click="picker?.click()">选择文件</el-button>
+     <el-button v-if="files.length" type="primary" :disabled="!readyToUpload" :aria-describedby="zipUploadHint?'zip-upload-hint':undefined" @click="startUpload">上传待传文件</el-button>
     </div>
+    <p v-if="zipUploadHint" id="zip-upload-hint" :role="initializationError?'alert':'status'">{{zipUploadHint}}</p>
     <ul v-if="files.length" class="zip-file-list" aria-label="本地文件传输">
      <li v-for="file in files" :key="file.id" class="zip-file" :data-phase="file.phase">
       <el-icon class="zip-file-icon" aria-hidden="true"><Document/></el-icon>

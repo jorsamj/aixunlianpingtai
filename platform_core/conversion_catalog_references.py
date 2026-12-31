@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -85,6 +86,242 @@ def _durable_contract_complete(payload, catalog):
     return complete_scope and bool(target in targets and (chip_id or codes))
 
 
+_JOB_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
+_NAMESPACES = ("deployment", "deploy")
+
+
+def _contract_identity(value):
+    values = {"target": set(), "local_chip_id": set(), "local_vendor_id": set(), "sdk": set()}
+    for node, target, chip_id, vendor_id in _nodes(value):
+        if target:
+            values["target"].add(target)
+        if chip_id:
+            values["local_chip_id"].add(chip_id)
+        if vendor_id:
+            values["local_vendor_id"].add(vendor_id)
+        for key in _SDK_CHIP_FIELDS:
+            if node.get(key):
+                values["sdk"].add(local_chip_key(node.get(key)))
+    return values
+
+
+def _path_belongs_to_job(raw, project, job_id):
+    """Path containment that also survives a supported data-root relocation."""
+    if not isinstance(raw, str) or not raw.strip():
+        return False
+    value = Path(raw)
+    parts = value.parts
+    if not parts or ".." in parts:
+        return False
+    for namespace in _NAMESPACES:
+        marker = ("projects", project, namespace, "jobs", job_id)
+        for index in range(0, len(parts) - len(marker)):
+            if parts[index:index + len(marker)] == marker and index + len(marker) < len(parts):
+                return True
+    return False
+
+
+def _job_relative(raw, project, job_id):
+    if not _path_belongs_to_job(raw, project, job_id):
+        return None
+    parts = Path(raw).parts
+    for namespace in _NAMESPACES:
+        marker = ("projects", project, namespace, "jobs", job_id)
+        for index in range(0, len(parts) - len(marker)):
+            if parts[index:index + len(marker)] == marker:
+                return tuple(parts[index + len(marker):])
+    return None
+
+
+def _job_algorithm_version(value):
+    sources = []
+    for key in ("source_trace", "source_meta"):
+        node = value.get(key)
+        if isinstance(node, dict):
+            sources.append((node.get("algorithm_id"), node.get("version_id")))
+    sources.append((value.get("algorithm_id"), value.get("version_id")))
+    source_id = value.get("source_id")
+    if isinstance(source_id, str):
+        trace = value.get("source_trace")
+        if isinstance(trace, dict) and trace.get("source_id"):
+            source_id = trace.get("source_id")
+        parts = source_id.split("::")
+        if len(parts) == 3 and parts[0] == "version":
+            sources.append((parts[1], parts[2]))
+    found = {}
+    for algorithm, version in sources:
+        algorithm = str(algorithm or "").strip()
+        version = str(version or "").strip()
+        if algorithm:
+            found.setdefault("algorithm_id", set()).add(algorithm)
+        if version:
+            found.setdefault("version_id", set()).add(version)
+    for key, values in found.items():
+        if len(values) > 1:
+            raise ValueError("NUMERIC_PARENT_IDENTITY_CONFLICT: " + key)
+    return {key: next(iter(values)) for key, values in found.items()}
+
+
+def _numeric_verification_evidence(root, row, payload, catalog):
+    """Resolve the immutable request evidence for one numeric-verification child task."""
+    task_id = str(row["task_id"])
+    project = str(row["project_id"])
+    raw = payload.get("verification_dir")
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError("NUMERIC_VERIFICATION_PATH_INVALID: missing verification_dir " + task_id)
+    parts = Path(raw).parts
+    if (
+        len(parts) < 5
+        or parts[-5:-2] not in (("projects", project, "deployment"), ("projects", project, "deploy"))
+        or parts[-2] != "numeric-validations"
+        or parts[-1] != task_id
+    ):
+        raise ValueError("NUMERIC_VERIFICATION_PATH_INVALID: " + task_id + " " + raw)
+    requested_namespace = parts[-3]
+    projects = (root / "projects").resolve()
+    project_root = (projects / project).resolve()
+    if projects not in project_root.parents:
+        raise ValueError("NUMERIC_VERIFICATION_PATH_INVALID: " + project_root.as_posix())
+    candidates = []
+    for namespace in dict.fromkeys((requested_namespace, *[n for n in _NAMESPACES if n != requested_namespace])):
+        directory = root / "projects" / project / namespace / "numeric-validations" / task_id
+        resolved = directory.resolve()
+        if project_root not in resolved.parents:
+            raise ValueError("NUMERIC_VERIFICATION_PATH_INVALID: " + str(directory))
+        request_path = directory / "request.json"
+        if request_path.is_file():
+            candidates.append((directory, request_path, _object(request_path)))
+    if not candidates:
+        raise ValueError("NUMERIC_VERIFICATION_EVIDENCE_MISSING: " + task_id)
+    if len(candidates) > 1 and any(item[2] != candidates[0][2] for item in candidates[1:]):
+        raise ValueError("NUMERIC_VERIFICATION_EVIDENCE_CONFLICT: " + task_id)
+    directory, request_path, receipt = candidates[0]
+    if (
+        str(receipt.get("id") or "") != task_id
+        or str(receipt.get("project_id") or "") != project
+        or str(receipt.get("conversion_job_id") or "") != str(payload.get("conversion_job_id") or "")
+    ):
+        raise ValueError("NUMERIC_VERIFICATION_EVIDENCE_IDENTITY_MISMATCH: " + task_id)
+    return directory, receipt
+
+
+def _numeric_verification_parent(root, row, payload, catalog):
+    """Bind a numeric-verification child to its authoritative conversion job record."""
+    task_id = str(row["task_id"])
+    project = str(row["project_id"])
+    job_id = payload.get("conversion_job_id")
+    if not isinstance(job_id, str) or not _JOB_ID.fullmatch(job_id):
+        raise ValueError("NUMERIC_PARENT_JOB_ID_INVALID: " + task_id + " " + str(job_id or ""))
+    projects = (root / "projects").resolve()
+    project_root = (projects / project).resolve()
+    if projects not in project_root.parents:
+        raise ValueError("NUMERIC_PARENT_PATH_INVALID: " + project_root.as_posix())
+    candidates = []
+    for namespace in _NAMESPACES:
+        directory = root / "projects" / project / namespace / "jobs" / job_id
+        path = directory / "job.json"
+        if not path.is_file():
+            continue
+        if project_root not in path.resolve().parents:
+            raise ValueError("NUMERIC_PARENT_PATH_INVALID: " + str(path))
+        value = _object(path)
+        if str(value.get("id") or "") != job_id or str(value.get("project_id") or "") != project:
+            raise ValueError("NUMERIC_PARENT_IDENTITY_MISMATCH: " + task_id + " " + str(path))
+        if not _durable_contract_complete(value, catalog):
+            raise ValueError("NUMERIC_PARENT_CONTRACT_INCOMPLETE: " + task_id + " " + str(path))
+        candidates.append((directory, path, value))
+    if not candidates:
+        raise ValueError("NUMERIC_PARENT_MISSING: " + task_id + " " + job_id)
+    if len(candidates) > 1 and any(item[2] != candidates[0][2] for item in candidates[1:]):
+        raise ValueError("NUMERIC_PARENT_RECORD_CONFLICT: " + task_id + " " + job_id)
+    parent_dir, parent_path, parent = candidates[0]
+    directory, receipt = _numeric_verification_evidence(root, row, payload, catalog)
+    # The child payload may carry algorithm/version from a version reservation;
+    # historical payloads omitted them. Existing fields must match the parent.
+    parent_identity = _job_algorithm_version(parent)
+    child_identity = {
+        key: str(payload.get(key) or "").strip()
+        for key in ("algorithm_id", "version_id")
+        if str(payload.get(key) or "").strip()
+    }
+    for key, value in child_identity.items():
+        expected = parent_identity.get(key)
+        if not expected or expected != value:
+            raise ValueError("NUMERIC_PARENT_IDENTITY_CONFLICT: " + task_id + " " + key)
+    for key, value in parent_identity.items():
+        if key in child_identity and child_identity[key] != value:
+            raise ValueError("NUMERIC_PARENT_IDENTITY_CONFLICT: " + task_id + " " + key)
+    for key in ("algorithm_id", "version_id"):
+        receipt_value = str(receipt.get(key) or "").strip()
+        if receipt_value and parent_identity.get(key) != receipt_value:
+            raise ValueError("NUMERIC_EVIDENCE_PARENT_CONFLICT: " + task_id + " " + key)
+    # Immutable request evidence must belong to the same parent job/project,
+    # and any paths it froze must remain inside that parent job directory.
+    parent_source = parent.get("source_path")
+    receipt_source = receipt.get("source_path")
+    if parent_source and receipt_source:
+        if _job_relative(receipt_source, project, job_id) != _job_relative(parent_source, project, job_id):
+            raise ValueError("NUMERIC_EVIDENCE_PARENT_CONFLICT: " + task_id + " source_path")
+    for field in ("source_path", "onnx_path", "bmodel_path"):
+        raw = receipt.get(field)
+        if raw and not _path_belongs_to_job(raw, project, job_id):
+            raise ValueError("NUMERIC_EVIDENCE_PATH_INVALID: " + task_id + " " + field)
+    parent_trace = parent.get("source_trace") if isinstance(parent.get("source_trace"), dict) else {}
+    parent_source_sha = str(parent_trace.get("sha256") or "").strip().lower()
+    receipt_source_sha = str(receipt.get("source_sha256") or "").strip().lower()
+    if parent_source_sha and receipt_source_sha and parent_source_sha != receipt_source_sha:
+        raise ValueError("NUMERIC_EVIDENCE_PARENT_CONFLICT: " + task_id + " source_sha256")
+    outputs = parent.get("outputs") if isinstance(parent.get("outputs"), list) else []
+    for suffix, path_field, sha_field in (
+        (".onnx", "onnx_path", "onnx_sha256"),
+        (".bmodel", "bmodel_path", "bmodel_sha256"),
+    ):
+        receipt_path = receipt.get(path_field)
+        if receipt_path:
+            receipt_rel = _job_relative(receipt_path, project, job_id)
+            rows = [
+                row for row in outputs
+                if isinstance(row, dict)
+                and (
+                    str(row.get("name") or "").lower().endswith(suffix)
+                    or str(row.get("path") or "").lower().endswith(suffix)
+                )
+            ]
+            if rows:
+                expected_rels = {
+                    _job_relative(str(row.get("path") or ""), project, job_id)
+                    for row in rows if row.get("path")
+                }
+                if expected_rels and receipt_rel not in expected_rels:
+                    raise ValueError("NUMERIC_EVIDENCE_PARENT_CONFLICT: " + task_id + " " + path_field)
+                expected_shas = {
+                    str(row.get("sha256") or "").strip().lower()
+                    for row in rows if str(row.get("sha256") or "").strip()
+                }
+                receipt_sha = str(receipt.get(sha_field) or "").strip().lower()
+                if expected_shas and receipt_sha and receipt_sha not in expected_shas:
+                    raise ValueError("NUMERIC_EVIDENCE_PARENT_CONFLICT: " + task_id + " " + sha_field)
+    if receipt.get("project_id") != project or receipt.get("conversion_job_id") != job_id:
+        raise ValueError("NUMERIC_EVIDENCE_IDENTITY_MISMATCH: " + task_id)
+    # If a historical child carries chip identity fields, they must describe
+    # the same parent contract instead of silently mixing two records.
+    child_has_contract = any(
+        node.get(key)
+        for node, _target, _chip, _vendor in _nodes(payload)
+        for key in ("target", "target_kind", "local_chip_id", "local_vendor_id", *_SDK_CHIP_FIELDS)
+    )
+    if child_has_contract:
+        if not _durable_contract_complete(payload, catalog):
+            raise ValueError("NUMERIC_CHILD_CONTRACT_INCOMPLETE: " + task_id)
+        parent_values = _contract_identity(parent)
+        child_values = _contract_identity(payload)
+        for key, values in child_values.items():
+            expected = parent_values.get(key) or set()
+            if values and (not expected or not values.issubset(expected)):
+                raise ValueError("NUMERIC_CHILD_PARENT_CONFLICT: " + task_id + " " + key)
+    return parent, parent_path
+
+
 def _durable_job(root, row, payload, catalog, diagnostics):
     raw=str(payload["job_dir"])
     parts=Path(raw).parts
@@ -158,6 +395,10 @@ def catalog_references(data_dir, catalog, entity, record):
             path=store.artifact_path(row["task_id"],row["payload_ref"])
             if not path.is_file(): raise ValueError("转换任务payload缺失："+row["task_id"])
             payload=_object(path)
+            if str(payload.get("execution_mode") or "").strip().lower()=="numeric_verification":
+                parent,_parent_path=_numeric_verification_parent(root,row,payload,catalog)
+                if matches(parent): add("DURABLE_CONVERSION_TASK",row["task_id"])
+                continue
             remote=payload.get("remote_execution") or {}
             if not isinstance(remote,dict): raise ValueError("转换任务remote_execution格式损坏："+row["task_id"])
             conversion=remote.get("conversion") or {}

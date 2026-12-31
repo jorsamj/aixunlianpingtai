@@ -111,7 +111,7 @@ onBeforeUnmount(()=>signal.abort());
 </script>
 
 <template>
- <el-dialog v-model="open" title="素材批量治理" width="min(560px,94vw)" :close-on-click-modal="false" :show-close="!busy" :close-on-press-escape="!busy">
+ <el-dialog align-center v-model="open" title="素材批量治理" width="min(560px,94vw)" :close-on-click-modal="false" :show-close="!busy" :close-on-press-escape="!busy">
   <el-alert v-if="error" type="error" :title="error" :closable="false" />
   <p v-if="note" role="status">{{note}}</p>
   <template v-if="task||pending">

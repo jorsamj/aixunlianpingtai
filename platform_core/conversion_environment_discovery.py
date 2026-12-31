@@ -130,23 +130,8 @@ def _from_resource(row: dict[str, Any], now: datetime) -> dict[str, Any]:
     thresholds = [str(p).lower() for p in raw_precisions if str(p).strip()] if isinstance(raw_precisions, list) else []
     capabilities: list[dict[str, Any]] = []
     if kind == "sophon":
-        remote = row.get("remote_health") if isinstance(row.get("remote_health"), dict) else {}
-        remote_tools = remote.get("tools") if isinstance(remote.get("tools"), dict) else {}
-        probe = row.get("sophon_probe") or remote_tools.get("sophon") or {}
-        if not isinstance(probe, dict):
-            probe = {}
-        from .sophon_runtime import sophon_chip_capabilities
-        matrix = sophon_chip_capabilities(probe)
-        explicit = probe.get("chip_capabilities") if isinstance(probe.get("chip_capabilities"), dict) else None
-        if explicit is not None:
-            matrix = {
-                code: {**cap, "precisions": [
-                    precision for precision in cap.get("precisions", [])
-                    if precision in ((explicit.get(code) or {}).get("precisions") or [])
-                ]}
-                for code, cap in matrix.items()
-                if ((explicit.get(code) or {}).get("precisions"))
-            }
+        from .sophon_runtime import sophon_resource_capabilities
+        matrix = sophon_resource_capabilities(row)
         for chip, item in matrix.items():
             capabilities.append(_capability(chip, list(item.get("precisions") or []), "sdk_probe"))
     elif kind == "ascend":
@@ -168,9 +153,12 @@ def _from_resource(row: dict[str, Any], now: datetime) -> dict[str, Any]:
         for chip, precisions in matrix.items():
             capabilities.append(_capability(chip, precisions, evidence_source))
     elif kind == "cambricon":
-        from .cambricon_runtime import BOARD, has_compatible_evidence
+        from .cambricon_runtime import TARGET_CHIP, has_compatible_evidence, normalize_mlu370_chip
         if has_compatible_evidence(row):
-            capabilities.append(_capability(BOARD, ["fp16"], "sdk_probe"))
+            chips = [chip for chip in (row.get("supported_chips") or [])
+                     if normalize_mlu370_chip(chip)]
+            for chip in dict.fromkeys(chips or [TARGET_CHIP]):
+                capabilities.append(_capability(chip, ["fp16"], "sdk_probe"))
     else:
         chips = list(row.get("supported_chips") or [])
         matrix = row.get("chip_capabilities") if isinstance(row.get("chip_capabilities"), dict) else (
@@ -186,6 +174,12 @@ def _from_resource(row: dict[str, Any], now: datetime) -> dict[str, Any]:
             else:
                 capabilities.append(_capability(chip, [], "tool_level_precision_needs_chip_evidence"))
     state, code, message = _resource_state(row, now)
+    if kind == "cambricon" and state != "available":
+        probe = row.get("cambricon_probe") if isinstance(row.get("cambricon_probe"), dict) else {}
+        if probe.get("reason_code"):
+            code = str(probe["reason_code"])
+        if row.get("solution"):
+            message = f"{message}；解决动作：{row['solution']}"
     if state == "available":
         version = reported_sdk_version(row.get("version"))
         if kind == "rockchip":

@@ -4,7 +4,7 @@ import {browseError} from '../api/model-browse';
 import {retirementStageLabel} from '../api/version-retirement';
 import {useVersionRetirement} from '../composables/useVersionRetirement';
 
-const props = defineProps<{projectId:string; algorithmId:string; currentVersionId?:string; versionId?:string}>();
+const props = defineProps<{projectId:string; algorithmId:string; algorithmName?:string; currentVersionId?:string; versionId?:string}>();
 const emit = defineEmits<{close:[]}>();
 
 // Requests are cancelled on unmount, on project switch and on a newer read.
@@ -31,16 +31,23 @@ onMounted(() => { void loadPreflight(); void loadStatus(); });
 </script>
 
 <template>
-  <el-drawer :model-value="true" title="外部版本退役预检" size="min(760px,100vw)"
-    class="retirement-drawer" :close-on-click-modal="false" @close="emit('close')">
+  <el-dialog :model-value="true" title="外部版本退役预检" width="min(840px, calc(100vw - 32px))"
+    align-center append-to-body class="retirement-dialog" :close-on-click-modal="false" @close="emit('close')">
     <div class="retirement-shell">
       <header class="retirement-head">
-        <div>
-          <p class="lead">
-            <template v-if="versionId">退役会删除所选版本及其可证明独占的存储产物。</template>
-            共享资产会被保留，无法证明独占的资产一律阻断。
-          </p>
+        <div class="retirement-identity">
+          <span class="retirement-eyebrow">算法身份</span>
+          <strong class="retirement-algorithm-name">{{ algorithmName || algorithmId }}</strong>
+          <code class="retirement-algorithm-id">{{ algorithmId }}</code>
+          <span class="retirement-version-scope">
+            <template v-if="versionId">目标版本 {{ versionId }}<template v-if="currentVersionId"> · 当前版本 {{ currentVersionId }}</template></template>
+            <template v-else>未指定退役版本 · 仅查看操作诊断</template>
+          </span>
         </div>
+        <p class="lead">
+          <template v-if="versionId">退役会删除所选版本及其可证明独占的存储产物。</template>
+          共享资产会被保留，无法证明独占的资产一律阻断。
+        </p>
       </header>
 
       <el-alert type="warning" :closable="false" show-icon
@@ -187,22 +194,31 @@ onMounted(() => { void loadPreflight(); void loadStatus(); });
         <p v-else-if="diagnosis" class="hint">该算法没有进行中的退役操作。</p>
       </section>
 
-      <footer class="retirement-foot">
+    </div>
+    <template #footer>
+      <div class="retirement-foot">
+        <span v-if="!canConfirm" class="hint">{{ confirmDisabledReason }}</span>
         <el-button @click="emit('close')">关闭</el-button>
         <el-tooltip :content="confirmDisabledReason" placement="top">
           <span class="confirm-wrap">
             <el-button type="primary" disabled>确认退役</el-button>
           </span>
         </el-tooltip>
-        <span class="hint">{{ canConfirm ? '' : confirmDisabledReason }}</span>
-      </footer>
-    </div>
-  </el-drawer>
+      </div>
+    </template>
+  </el-dialog>
 </template>
 
 <style scoped>
+:global(.retirement-dialog.el-dialog) { max-height:calc(100dvh - 32px); display:flex; flex-direction:column; }
+:global(.retirement-dialog > .el-dialog__body) { min-height:0; overflow:auto; }
 .retirement-shell { display: flex; flex-direction: column; gap: var(--ui-space-3); min-width: 0; }
-.retirement-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--ui-space-3); }
+.retirement-head { display: flex; flex-direction: column; gap: var(--ui-space-2); }
+.retirement-identity { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-width: 0; padding: 12px 14px; border: 1px solid var(--ui-border-soft); border-radius: var(--ui-radius-panel); background: var(--ui-surface); }
+.retirement-eyebrow { color: var(--ui-primary-strong); font-size: 11px; font-weight: 700; letter-spacing: .06em; }
+.retirement-algorithm-name { color: var(--ui-text); font-size: 15px; font-weight: var(--ui-weight-heading); overflow-wrap: anywhere; }
+.retirement-algorithm-id { color: var(--ui-text-secondary); font-family: var(--ui-font-code); font-size: 11px; overflow-wrap: anywhere; }
+.retirement-version-scope { flex-basis: 100%; color: var(--ui-text-secondary); font-size: var(--ui-font-small); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .retirement-head h2 { margin: 2px 0 4px; font-size: var(--ui-font-heading); font-weight: var(--ui-weight-heading); color: var(--ui-text); }
 .eyebrow { margin: 0; font-size: var(--ui-font-small); color: var(--ui-text-secondary); letter-spacing: .04em; }
 .lead { margin: 0; max-width: 58ch; font-size: 13px; color: var(--ui-text-secondary); line-height: var(--ui-leading); }
@@ -231,7 +247,7 @@ onMounted(() => { void loadPreflight(); void loadStatus(); });
 .section-grid h4 { margin: 0 0 var(--ui-space-1); font-size: 13px; color: var(--ui-text); }
 .list { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 2px; font-size: 13px; color: var(--ui-text); }
 .list small { display: block; color: var(--ui-text-secondary); font-size: var(--ui-font-small); }
-.list.mono { font-family: ui-monospace, monospace; font-size: 12px; }
+.list.mono { font-family: var(--ui-font-code); font-size: 12px; overflow-wrap: anywhere; }
 .blockers, .warnings { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: var(--ui-space-1); }
 .blockers li { border-left: 3px solid var(--ui-danger); padding: 4px 8px; background: var(--ui-surface-muted); border-radius: 4px; font-size: 13px; }
 .blockers small, .warnings small { display: block; color: var(--ui-text-secondary); font-size: var(--ui-font-small); }
@@ -243,7 +259,8 @@ onMounted(() => { void loadPreflight(); void loadStatus(); });
 .hint { margin: 0; font-size: var(--ui-font-small); color: var(--ui-text-secondary); }
 .error { margin: 0; font-size: 13px; color: var(--ui-danger); }
 .warning-text { margin: 0; font-size: 13px; color: var(--ui-warning); }
-.retirement-foot { position: sticky; bottom: 0; display: flex; align-items: center; gap: var(--ui-space-2); padding: var(--ui-space-3) 0; background: var(--ui-surface); border-top: 1px solid var(--ui-border); flex-wrap: wrap; }
+.retirement-foot { display:flex; align-items:center; justify-content:flex-end; gap:var(--ui-space-2); flex-wrap:wrap; }
+.retirement-foot > .hint { margin:0 auto 0 0; text-align:start; }
 .confirm-wrap { display: inline-flex; }
 @media (max-width: 640px) {
   .stat-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }

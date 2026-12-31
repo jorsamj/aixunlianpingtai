@@ -1,6 +1,6 @@
 """HTTP adapters registered at their original positions to retain matching order."""
-from typing import Callable, List
-from fastapi import APIRouter, Header, Query
+from typing import Any, Callable, List
+from fastapi import APIRouter, Body, Header, Query, Request
 from .conversion_management_service import ConversionManagementService
 from .conversion_management_contracts import DeployJobReq, DeployResourceReq, ModelExportReq
 
@@ -70,14 +70,40 @@ def create_conversion_management_router_2(service: Callable[[], ConversionManage
         return service().v39_detect_local_deploy_resources()
 
     @router.get('/api/v39/projects/{project_id}/deploy/source-models')
-    def v39_deploy_source_models(project_id: str):
-        return service().v39_deploy_source_models(project_id)
+    def v39_deploy_source_models(
+        project_id: str, source_id: str = Query("", max_length=512),
+        search: str = Query("", max_length=256), offset: int = Query(0, ge=0),
+        limit: int | None = Query(None, ge=1, le=50),
+    ):
+        return service().v39_deploy_source_models(
+            project_id, source_id=source_id, search=search, offset=offset, limit=limit,
+        )
 
     return router
 
 
-def create_conversion_management_router_3(service: Callable[[], ConversionManagementService]) -> APIRouter:
+def create_conversion_management_router_3(
+    service: Callable[[], ConversionManagementService],
+    actor_provider: Callable[[Request, str], dict[str, Any]] | None = None,
+) -> APIRouter:
     router = APIRouter()
+
+    def risk_actor(request: Request, project_id: str) -> str:
+        if actor_provider is not None:
+            return str(actor_provider(request, project_id).get("actor_id") or "")
+        claims = getattr(request.state, "changlian_user", None) or {}
+        return str(claims.get("username") or "").strip()
+
+    @router.post('/api/v39/projects/{project_id}/deploy/jobs/{job_id}/risk-continuation')
+    def v39_confirm_sophon_risk_continuation(project_id: str, job_id: str, request: Request,
+                                             payload: dict[str, Any] = Body(default={})):
+        return service().v39_confirm_sophon_risk_continuation(
+            project_id, job_id, payload, actor_id=risk_actor(request, project_id),
+        )
+
+    @router.get('/api/v39/projects/{project_id}/deploy/jobs/{job_id}/risk-continuation/preview')
+    def v39_preview_sophon_risk_continuation(project_id: str, job_id: str):
+        return service().v39_preview_sophon_risk_continuation(project_id, job_id)
 
     @router.post('/api/v39/projects/{project_id}/deploy/resolve')
     def v39_resolve_conversion(project_id: str, payload: DeployJobReq):
@@ -166,6 +192,10 @@ def create_conversion_management_router_4(service: Callable[[], ConversionManage
 
 def create_conversion_management_router_5(service: Callable[[], ConversionManagementService]) -> APIRouter:
     router = APIRouter()
+
+    @router.get('/api/v42/projects/{project_id}/algorithms/{algorithm_id}/training-totals')
+    def algorithm_training_totals(project_id: str, algorithm_id: str):
+        return service().algorithm_training_totals(project_id, algorithm_id)
 
     @router.get('/api/v42/projects/{project_id}/algorithms/{algorithm_id}/versions/{version_id}/deployments')
     def v423_version_deployments(project_id: str, algorithm_id: str, version_id: str, page: int=1, page_size: int=100, status: str='', target: str='', chip: str='', precision: str='', csc: str='', created_from: str='', created_to: str='', force: bool=False, asset_view: bool=False, import_page: int=1, import_page_size: int=20):

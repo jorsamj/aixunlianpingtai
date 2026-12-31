@@ -301,3 +301,70 @@ def test_delete_preview_rejects_material_change_while_history_is_scanned(tmp_pat
     with pytest.raises(BatchRequestError, match='变化'):
         estimate_batch('p', materials, payload, repository=repository,
                        artifacts=artifacts, actor={'actor_id':'u'})
+
+
+def test_filtered_delete_revision_rejects_swap_and_frozen_plan_only_removes_approved_members(tmp_path):
+    materials, repository, artifacts = runtime(tmp_path, 3)
+    materials.patch({
+        'i0000': {'filename': 'grp-a.jpg'},
+        'i0001': {'filename': 'grp-b.jpg'},
+        'i0002': {'filename': 'other-c.jpg'},
+    })
+    revision = materials.current_revision()
+    payload = {
+        'operation': 'DELETE_INDEX',
+        'selection_spec': {'scope': 'FILTERED', 'filters': {'query': 'grp'}, 'repository_revision': revision},
+        'options': {},
+    }
+    preview = estimate_batch('p', materials, payload, repository=repository, artifacts=artifacts,
+                             actor={'actor_id': 'u'}, project={'name': 'Project'})
+    assert preview['count'] == 2 and preview['repository_revision'] == revision
+    assert preview['selection_spec']['repository_revision'] == revision
+    plan = preview['deletion_preview']
+
+    # Same total, different members: A/B becomes A/C before the estimate.
+    materials.patch({'i0001': {'filename': 'moved-b.jpg'}, 'i0002': {'filename': 'grp-c.jpg'}})
+    assert materials.current_revision() != revision
+    with pytest.raises(BatchRequestError) as stale_estimate:
+        estimate_batch('p', materials, payload, repository=repository, artifacts=artifacts,
+                       actor={'actor_id': 'u'}, project={'name': 'Project'})
+    assert stale_estimate.value.code == 'BATCH_SELECTION_STALE' and stale_estimate.value.status_code == 409
+
+    frozen_stale = {
+        'operation': 'DELETE_INDEX', 'selection_spec': preview['selection_spec'],
+        'options': {'deletion_plan_id': plan['plan_id'], 'confirmation_credential': plan['confirmation_credential']},
+    }
+    with pytest.raises(BatchRequestError) as stale_create:
+        create_batch('p', materials, repository, artifacts, frozen_stale,
+                     actor={'actor_id': 'u'}, project={'name': 'Project'})
+    assert stale_create.value.code == 'MATERIAL_INTEGRITY_PLAN_STALE' and stale_create.value.status_code == 409
+    assert all(materials.get(image_id) is not None for image_id in ('i0000', 'i0001', 'i0002'))
+
+    # Fresh selection at the new revision freezes the current members A/C. A later
+    # rename (same content/annotation identities) must still delete only A/C.
+    current = materials.current_revision()
+    payload_current = {
+        'operation': 'DELETE_INDEX',
+        'selection_spec': {'scope': 'FILTERED', 'filters': {'query': 'grp'}, 'repository_revision': current},
+        'options': {},
+    }
+    current_preview = estimate_batch('p', materials, payload_current, repository=repository, artifacts=artifacts,
+                                     actor={'actor_id': 'u'}, project={'name': 'Project'})
+    assert current_preview['count'] == 2
+    current_plan = current_preview['deletion_preview']
+    frozen = {
+        'operation': 'DELETE_INDEX', 'selection_spec': current_preview['selection_spec'],
+        'options': {'deletion_plan_id': current_plan['plan_id'],
+                    'confirmation_credential': current_plan['confirmation_credential']},
+    }
+    task = create_batch('p', materials, repository, artifacts, frozen,
+                        actor={'actor_id': 'u'}, project={'name': 'Project'})
+    # The live filter now matches A/B again, but the approved frozen set is A/C.
+    materials.patch({'i0001': {'filename': 'grp-b.jpg'}, 'i0002': {'filename': 'other-c.jpg'}})
+    scheduler = Scheduler(repository, artifacts, 'worker',
+                          {TaskKind.MATERIAL_BATCH: MaterialBatchHandler(tmp_path)},
+                          {'materials.batch'}, lease_seconds=10)
+    assert scheduler.run_once()
+    assert repository.get(task.task_id).status is TaskStatus.SUCCEEDED
+    assert materials.get('i0000') is None and materials.get('i0002') is None
+    assert materials.get('i0001') is not None

@@ -18,8 +18,11 @@ const catalog = [
 
 test('iteration inherited labels query only the selected algorithm and keep the existing frozen-label owner', () => {
   const backend = readFileSync(new URL('../../app.py', import.meta.url), 'utf8');
-  const route = backend.slice(backend.indexOf('def training_inherited_labels_preview('), backend.indexOf('_TRAINING_TASK_ID_PATTERN ='));
-  assert.match(route, /list_algorithms_internal\(\s*project_id, algorithm_id=str\(algorithm_id or ""\), summary_only=True/);
+  const route = readFileSync(new URL('../../platform_core/training_setup_api.py', import.meta.url), 'utf8')
+    .split('def create_inherited_training_labels_router(')[1];
+  assert.match(backend, /def _load_training_setup_algorithm\([^\n]+\n\s+return next\(iter\(list_algorithms_internal\(project_id, algorithm_id=algorithm_id, summary_only=True/);
+  assert.match(backend, /include_router\(create_inherited_training_labels_router\(\s*lambda project_id: get_project\(project_id\),\s*_load_training_setup_algorithm,/);
+  assert.match(route, /algorithm = load_algorithm\(project_id, algorithm_id\)/);
   assert.match(route, /inherited_training_label_preview\(/);
   assert.doesNotMatch(route, /for row in list_algorithms_internal\(project_id\)/);
 });

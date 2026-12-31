@@ -333,40 +333,109 @@ def test_resolve_reads_observations_without_running_any_detector(tmp_path,monkey
 
 
 def test_version_resolve_reads_only_selected_sql_algorithm_not_project_history(tmp_path, monkeypatch):
+    import hashlib
+    from platform_core.algorithms import save_algorithms
     from platform_core.algorithm_sql_store import AlgorithmSqlStore
     from platform_core.model_artifacts import ModelArtifactRepository
     from platform_core.compute_platform_catalog import conversion_chip_status_label
     monkeypatch.setattr(api, 'DATA_DIR', tmp_path)
     ModelArtifactRepository(tmp_path).save_conversion_catalog(catalog(), expected_revision=0)
-    source = tmp_path / 'model.pt'; source.write_bytes(b'isolated model')
-    version = {'id':'v2','version_name':'second','stored_path':str(source),
-               'model_name':'model.pt','report':{'framework':'ultralytics'},
-               # A trained version carries its formal archive binding.
-               'task_id':'train-v2','job_id':'train-v2','training_job_id':'train-v2',
-               'snapshot_id':'snapshot-v2','artifact_verified':True,
-               'training_lineage':{'task_id':'train-v2','snapshot_id':'snapshot-v2'},
-               'verified_models':[{'ref':'outputs/00_model.pt',
-                   'sha256':__import__('hashlib').sha256(source.read_bytes()).hexdigest(),
-                   'size_bytes':source.stat().st_size}]}
-    calls = []
-    def one(self, algorithm_id):
-        calls.append(algorithm_id)
-        return {'id':'a1','name':'only selected','current_version_id':'v2',
-                'versions':[{'id':'v1','stored_path':str(source)},version]}
-    monkeypatch.setattr(AlgorithmSqlStore, 'read_one', one)
-    monkeypatch.setattr(api, 'get_project', lambda *_:{'id':'p'})
-    monkeypatch.setattr(ConversionManagementService, '_deploy_source_models', staticmethod(lambda *_:pytest.fail('version lookup must not browse entire project')))
-    monkeypatch.setattr(api, 'list_algorithms_internal', lambda *_:pytest.fail('no second full algorithm list'))
-    monkeypatch.setattr(api, 'list_models_internal', lambda *_:pytest.fail('no training job.json scan'))
-    monkeypatch.setattr(api, "_read_deploy_resource_snapshot", lambda: [live()])
+    def version_row(algorithm_id, version_id):
+        path = tmp_path / f'{algorithm_id}-{version_id}.pt'
+        path.write_bytes(f'isolated model {algorithm_id}/{version_id}'.encode('utf-8'))
+        task_id = f'train-{algorithm_id}-{version_id}'
+        snapshot_id = f'snapshot-{algorithm_id}-{version_id}'
+        return {'id': version_id, 'version_name': version_id, 'stored_path': str(path),
+                'model_name': path.name, 'report': {'framework': 'ultralytics'},
+                'task_id': task_id, 'job_id': task_id, 'training_job_id': task_id,
+                'snapshot_id': snapshot_id, 'artifact_verified': True,
+                'training_lineage': {'task_id': task_id, 'snapshot_id': snapshot_id},
+                'verified_models': [{'ref': 'outputs/00_model.pt',
+                    'sha256': hashlib.sha256(path.read_bytes()).hexdigest(),
+                    'size_bytes': path.stat().st_size}]}
+    # Real SQLite fixture through the existing repository API: two algorithms,
+    # two versions each, and no monkeypatched read_one shortcut.
+    save_algorithms(api.algorithms_file('p'), [
+        {'id': 'a1', 'name': 'only selected', 'current_version_id': 'v2',
+         'versions': [version_row('a1', 'v1'), version_row('a1', 'v2')]},
+        {'id': 'a2', 'name': 'other algorithm', 'current_version_id': 'w2',
+         'versions': [version_row('a2', 'w1'), version_row('a2', 'w2')]},
+    ])
+    repository = api.algorithm_repository('p')
+    assert repository.read_one('a1')['current_version_id'] == 'v2'
+    assert repository.read_one('a2')['current_version_id'] == 'w2'
+    direct_calls = []
+    read_one_calls = []
+    original_direct = AlgorithmSqlStore.conversion_source_version
+    original_read_one = AlgorithmSqlStore.read_one
+    def direct(self, algorithm_id, version_id):
+        direct_calls.append((algorithm_id, version_id))
+        return original_direct(self, algorithm_id, version_id)
+    def read_one(self, algorithm_id):
+        read_one_calls.append(algorithm_id)
+        return original_read_one(self, algorithm_id)
+    monkeypatch.setattr(AlgorithmSqlStore, 'conversion_source_version', direct)
+    monkeypatch.setattr(AlgorithmSqlStore, 'read_one', read_one)
+    monkeypatch.setattr(api, 'get_project', lambda *_: {'id': 'p'})
+    monkeypatch.setattr(ConversionManagementService, '_deploy_source_models', staticmethod(lambda *_: pytest.fail('version lookup must not browse entire project')))
+    monkeypatch.setattr(api, 'list_algorithms_internal', lambda *_: pytest.fail('no second full algorithm list'))
+    monkeypatch.setattr(api, 'list_models_internal', lambda *_: pytest.fail('no training job.json scan'))
+    monkeypatch.setattr(api, '_read_deploy_resource_snapshot', lambda: [live()])
     result = api.v39_resolve_conversion('p', api.DeployJobReq(source_id='version::a1::v2',
-        target='sophon', resource_id='s', params={'local_vendor_id':'local-s','local_chip_id':'chip-84'}))
-    assert result['ready'] and result['params']['local_chip_id']=='chip-84'
-    assert calls == ['a1']
+        target='sophon', resource_id='s', params={'local_vendor_id': 'local-s', 'local_chip_id': 'chip-84'}))
+    assert result['ready'] and result['params']['local_chip_id'] == 'chip-84'
+    assert direct_calls == [('a1', 'v2')]
+    assert read_one_calls == []
     assert conversion_chip_status_label('not_adapted') == '暂未适配'
+    resolved = api._resolve_deploy_source('p', 'version::a1::v2')
+    assert (resolved['algorithm_id'], resolved['version_id']) == ('a1', 'v2')
+    assert direct_calls == [('a1', 'v2'), ('a1', 'v2')]
+    assert read_one_calls == []
     with pytest.raises(HTTPException) as missing:
         api._resolve_deploy_source('p', 'version::a1::missing')
     assert missing.value.status_code == 404
+    with pytest.raises(HTTPException) as foreign:
+        api._resolve_deploy_source('p', 'version::a1::w2')
+    assert foreign.value.status_code == 404
+    other = api._resolve_deploy_source('p', 'version::a2::w2')
+    assert (other['algorithm_id'], other['version_id']) == ('a2', 'w2')
+    assert direct_calls == [('a1', 'v2'), ('a1', 'v2'), ('a1', 'missing'), ('a1', 'w2'), ('a2', 'w2')]
+    assert read_one_calls == []
+
+
+def test_selected_version_read_fallback_only_when_repository_lacks_indexed_reader():
+    from types import SimpleNamespace
+    service = object.__new__(ConversionManagementService)
+    version = {'id': 'v2', 'version_name': 'V2', 'report': {'framework': 'ultralytics'}}
+    selected = {'id': 'a1', 'name': 'A1', 'current_version_id': 'v2', 'versions': [{'id': 'v1'}, version]}
+    read_calls = []
+    direct_calls = []
+    class NoIndexedReader:
+        def read_one(self, algorithm_id):
+            read_calls.append(algorithm_id)
+            return selected if algorithm_id == 'a1' else None
+    class IndexedReaderMiss:
+        def conversion_source_version(self, algorithm_id, version_id):
+            direct_calls.append((algorithm_id, version_id))
+            return None, None
+        def read_one(self, algorithm_id):
+            pytest.fail('read_one fallback must stay limited to repositories without the indexed reader')
+    class Dependencies:
+        def get_project(self, project_id):
+            return {'id': project_id}
+        def __init__(self, repository):
+            self.repository = repository
+        def algorithm_repository(self, project_id):
+            return self.repository
+        def job_report(self, *args, **kwargs):
+            return None
+    service.dependencies = Dependencies(NoIndexedReader())
+    algorithm, resolved = service._deploy_selected_algorithm_version('p', 'a1', 'v2')
+    assert algorithm['id'] == 'a1' and resolved['id'] == 'v2'
+    assert read_calls == ['a1']
+    service.dependencies = Dependencies(IndexedReaderMiss())
+    assert service._deploy_selected_algorithm_version('p', 'a1', 'v2') == (None, None)
+    assert direct_calls == [('a1', 'v2')]
 
 
 def test_conversion_opt_in_diagnostics_scope_covers_resolve_but_not_job_creation():
@@ -564,33 +633,53 @@ def test_two_web_worker_processes_share_one_durable_sdk_scan(tmp_path,monkeypatc
     assert state=='available'
 
 
-@pytest.mark.parametrize('outcome',['failed','edited'])
+@pytest.mark.parametrize('outcome',['failed','edited','deleted'])
 def test_background_detection_cannot_leave_checking_or_overwrite_new_config(tmp_path,monkeypatch,outcome):
     import threading
-    import time
     from filelock import FileLock
     filename=tmp_path/'deploy_resources.json'
     monkeypatch.setattr(api,'DEPLOY_RESOURCES_FILE',filename)
     monkeypatch.setattr(api,'_DEPLOY_RESOURCES_WRITE_LOCK',FileLock(str(filename)+'.lock'))
     api._save_deploy_resources([{'id':'async-fence','name':'fenced','kind':'sophon',
         'mode':'local','config_revision':'v1','status':'unchecked','targets':[]}])
-    began=threading.Event();finish=threading.Event()
+    began = threading.Event()
+    finish = threading.Event()
+    completed = threading.Event()
+    run_detection = ConversionManagementService._run_background_conversion_detection
+
+    def tracked_detection(service, resource_id, run_id):
+        try:
+            run_detection(service, resource_id, run_id)
+        finally:
+            completed.set()
+
     def probe(row, *, force=False):
         began.set();assert finish.wait(4)
         if outcome=='failed':raise RuntimeError('isolated SDK subprocess failed')
         return {**row,'status':'ready','targets':['sophon'],'last_checked_at':api.now_iso()}
+    monkeypatch.setattr(ConversionManagementService, '_run_background_conversion_detection', tracked_detection)
     monkeypatch.setattr(api,'_inspect_conversion_resource',probe)
     api.v39_start_deploy_resource_detection('async-fence')
-    assert began.wait(2)
-    if outcome=='edited':
-        api.v39_update_deploy_resource('async-fence',api.DeployResourceReq(
-            name='changed SDK',kind='sophon',tool_root='/new-location'))
-    finish.set()
+    try:
+        assert began.wait(2)
+        if outcome == 'edited':
+            api.v39_update_deploy_resource('async-fence', api.DeployResourceReq(
+                name='changed SDK', kind='sophon', tool_root='/new-location'))
+        elif outcome == 'deleted':
+            api.v39_delete_deploy_resource('async-fence')
+        before_completion = (filename.read_bytes(), filename.stat().st_mtime_ns)
+    finally:
+        finish.set()
+    assert completed.wait(2)
+    if outcome != 'failed':
+        assert (filename.read_bytes(), filename.stat().st_mtime_ns) == before_completion
+    if outcome == 'deleted':
+        with pytest.raises(HTTPException) as exc_info:
+            api.v39_conversion_resource_detection_status('async-fence')
+        assert exc_info.value.status_code == 404
+        return
+    result = api.v39_conversion_resource_detection_status('async-fence')
     expected='failed' if outcome=='failed' else 'not_checked'
-    for _ in range(100):
-        result=api.v39_conversion_resource_detection_status('async-fence')
-        if result['detection']['state']==expected:break
-        time.sleep(.02)
     assert result['detection']['state']==expected
     if outcome=='failed':assert 'isolated SDK subprocess failed' in result['detection']['error']
     else:assert result['config_revision']!='v1' and result['status']=='unchecked'
@@ -613,9 +702,9 @@ def test_background_detector_checks_run_identity_before_starting_sdk(tmp_path, m
         "config_revision": "v1", "tool_root": "/old-tool", "status": "unchecked", "targets": [],
     }])
     scheduled = Queue()
-    run_detection = api._run_background_conversion_detection
-    monkeypatch.setattr(api, "_run_background_conversion_detection",
-                        lambda *args: scheduled.put(args))
+    run_detection = api._conversion_management_service()._run_background_conversion_detection
+    monkeypatch.setattr(ConversionManagementService, "_run_background_conversion_detection",
+                        lambda _service, *args: scheduled.put(args))
     probes = []
 
     def probe(row, *, force=False):

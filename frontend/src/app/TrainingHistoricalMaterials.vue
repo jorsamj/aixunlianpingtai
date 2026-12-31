@@ -138,7 +138,7 @@ const annotationLabels: Record<string, string> = {
 
 <template>
   <el-button :disabled="disabled" @click="show">上一版本训练素材</el-button>
-  <el-dialog v-model="open" title="上一版本训练素材" width="min(960px, 94vw)" append-to-body
+  <el-dialog align-center v-model="open" title="上一版本训练素材" width="min(960px, 94vw)" append-to-body
     :close-on-click-modal="false" :close-on-press-escape="!busy" :show-close="!busy">
     <el-alert v-if="error" :title="error" type="error" :closable="false" />
     <p v-if="busy&&!current" role="status">正在读取冻结 Train…</p>

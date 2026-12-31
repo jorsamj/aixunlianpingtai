@@ -194,7 +194,6 @@ from platform_core.training_tasks import (
     resolve_training_selection,
 )
 from platform_core.training_label_tasks import (
-    inherited_training_label_preview,
     project_training_rows,
     resolve_training_label_contract,
     training_background_selection_fingerprint,
@@ -293,6 +292,52 @@ def shared_task_artifacts() -> ArtifactStore:
     if _SHARED_TASK_ARTIFACTS is None:
         _SHARED_TASK_ARTIFACTS = ArtifactStore(DATA_DIR / "task_runtime" / "artifacts")
     return _SHARED_TASK_ARTIFACTS
+
+
+def _v19_sync_finalize_task_outcome(project_id: str, upload_id: str) -> Dict[str, Any]:
+    """Best-effort live terminal sync; durable maintenance retries later."""
+    try:
+        from platform_core.v19_finalize_task_sync import sync_v19_finalize_task_outcome
+        return sync_v19_finalize_task_outcome(
+            str(project_id), str(upload_id),
+            repository=shared_task_repository(),
+            artifacts=shared_task_artifacts(),
+            projects_root=DATA_DIR / "projects",
+        )
+    except Exception as error:  # noqa: BLE001 - business state already persisted
+        logging.getLogger(__name__).warning(
+            "v19 finalize task terminal sync failed project=%s upload=%s: %s",
+            project_id, upload_id, error, exc_info=True,
+        )
+        return {
+            "action": "error",
+            "reason": f"{type(error).__name__}: {error}"[:800],
+            "project_id": str(project_id),
+            "upload_id": str(upload_id),
+        }
+
+
+def _v19_rearm_finalize_task_for_retry(project_id: str, upload_id: str) -> Dict[str, Any]:
+    """Controlled failed-task re-arm before a confirmed retry starts."""
+    try:
+        from platform_core.v19_finalize_task_sync import rearm_v19_finalize_task_for_retry
+        return rearm_v19_finalize_task_for_retry(
+            str(project_id), str(upload_id),
+            repository=shared_task_repository(),
+            artifacts=shared_task_artifacts(),
+            projects_root=DATA_DIR / "projects",
+        )
+    except Exception as error:  # noqa: BLE001 - service fails closed on error
+        logging.getLogger(__name__).warning(
+            "v19 finalize task retry re-arm failed project=%s upload=%s: %s",
+            project_id, upload_id, error, exc_info=True,
+        )
+        return {
+            "action": "error",
+            "reason": f"{type(error).__name__}: {error}"[:800],
+            "project_id": str(project_id),
+            "upload_id": str(upload_id),
+        }
 
 PROJECTS_FILE = DATA_DIR / "projects.json"
 SERVERS_FILE = DATA_DIR / "train_servers.json"
@@ -1520,6 +1565,20 @@ def _write_job_json(job_file: Path, payload: Mapping[str, Any]) -> Dict[str, Any
                 temporary.write_text(
                     json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8"
                 )
+                # A cambricon job record under the registered container profile
+                # must keep its group-read ACL across the atomic replacement; the
+                # temporary file receives it before os.replace. Terminal jobs and
+                # other targets are left untouched.
+                from platform_core.cambricon_container import CambriconContainerError
+                from platform_core.cambricon_permissions import apply_job_record_permissions
+
+                try:
+                    apply_job_record_permissions(temporary, value, target=job_file)
+                except CambriconContainerError as error:
+                    raise PlatformError(
+                        str(error.reason_code or "MAGICMIND_PERMISSION_PREPARATION_FAILED"),
+                        str(error), str(job_file), str(error.solution or ""), 500,
+                    ) from error
                 # Windows can transiently deny the atomic replace when another
                 # process/thread holds a read handle; retry with backoff within a
                 # bounded deadline instead of failing the task update spuriously.
@@ -1588,9 +1647,26 @@ def _business_material_by_name(project_id, stored_name):
     return matches[0] if len(matches) == 1 else None
 
 
+def _magicmind_business_path_allowed(path, *, job=None, sha256=''):
+    """Only evidenced MagicMind files may enter public file records via job outputs."""
+    from platform_core.cambricon_artifact import MAGICMIND_SUFFIXES, verify_magicmind_artifact
+    candidate_path = Path(str(path or ''))
+    if candidate_path.suffix.lower() not in MAGICMIND_SUFFIXES:
+        return True
+    job = job if isinstance(job, dict) else {}
+    params = job.get('params') if isinstance(job.get('params'), dict) else {}
+    artifact = {
+        'file_name': candidate_path.name, 'source_path': str(candidate_path),
+        'target': job.get('target'), 'chip_code': params.get('chip'),
+        'sha256': str(sha256 or ''), 'metadata': {'execution_evidence': job.get('execution_evidence')},
+    }
+    return bool(verify_magicmind_artifact(artifact, job=job)['valid'])
+
+
 def _business_file_records(project_id, kind, identifier):
     """Project existing owners only; directory entries never register public bytes."""
     from platform_core.business_files import _read, _plain
+    from platform_core.cambricon_artifact import MAGICMIND_SUFFIXES
     root = project_dir(project_id)
     def record(path, digest='', alias=None):
         row = {'project_id': project_id, 'path': str(path), 'sha256': digest}
@@ -1603,10 +1679,14 @@ def _business_file_records(project_id, kind, identifier):
             for version in algorithm.get('versions') or []:
                 for output in version.get('exported_models') or []:
                     if isinstance(output, dict) and output.get('path') and output.get('sha256'):
+                        if Path(str(output['path'])).suffix.lower() in MAGICMIND_SUFFIXES:
+                            continue
                         yield record(output['path'], output['sha256'])
                 for field in ('stored_path', 'best_path', 'last_path'):
                     path = str(version.get(field) or '')
                     if path:
+                        if Path(path).suffix.lower() in MAGICMIND_SUFFIXES:
+                            continue
                         alias = f"versions/{algorithm['id']}/{version['id']}/{Path(path).name}"
                         digest = str(version.get('sha256') or version.get('model_sha256') or '')
                         if identifier == alias and Path(path).is_file():
@@ -1619,11 +1699,19 @@ def _business_file_records(project_id, kind, identifier):
                 job = _read(metadata, DATA_DIR)
                 if job.get('project_id', project_id) != project_id:
                     continue
+                job_evidence = job.get('execution_evidence') if isinstance(job.get('execution_evidence'), dict) else {}
+                job_magicmind = job_evidence.get('magicmind') if isinstance(job_evidence.get('magicmind'), dict) else {}
                 for path in job.get('models') or []:
                     if isinstance(path, str):
+                        if Path(path).suffix.lower() in MAGICMIND_SUFFIXES and not _magicmind_business_path_allowed(
+                                path, job=job, sha256=str(job_magicmind.get('artifact_sha256') or '')):
+                            continue
                         yield record(path)
                 for output in list(job.get('outputs') or []) + list(job.get('exported_models') or []):
                     if isinstance(output, dict) and output.get('path'):
+                        if Path(str(output['path'])).suffix.lower() in MAGICMIND_SUFFIXES and not _magicmind_business_path_allowed(
+                                output['path'], job=job, sha256=str(output.get('sha256') or '')):
+                            continue
                         yield record(output['path'], str(output.get('sha256') or ''))
         if (DATA_DIR / 'model_artifacts' / 'artifacts.sqlite3').is_file():
             from platform_core.model_artifacts import ModelArtifactRepository
@@ -1647,10 +1735,23 @@ def _business_file_records(project_id, kind, identifier):
         job = _read(_deploy_job_dir(project_id, job_id) / 'job.json', DATA_DIR)
         if job.get('id') != job_id or job.get('project_id', project_id) != project_id:
             return
-        if job.get('status') not in {'done', 'blocked_by_hardware'}:
-            return
-        for item in job.get('outputs') or []:
-            if isinstance(item, dict) and item.get('path'):
+        if job.get('status') in {'done', 'blocked_by_hardware'}:
+            for item in job.get('outputs') or []:
+                if isinstance(item, dict) and item.get('path'):
+                    if Path(str(item['path'])).suffix.lower() in MAGICMIND_SUFFIXES and not _magicmind_business_path_allowed(
+                            item['path'], job=job, sha256=str(item.get('sha256') or '')):
+                        continue
+                    yield record(item['path'], str(item.get('sha256') or ''))
+        elif job.get('status') == 'candidate_ready':
+            from platform_core.deployment.sophon_candidate import candidate_download_records
+            try:
+                records = candidate_download_records(
+                    _deploy_job_dir(project_id, job_id), job,
+                    expected_identity={'job_id': str(job.get('id') or '')},
+                )
+            except (OSError, ValueError, TypeError, KeyError):
+                return
+            for item in records:
                 yield record(item['path'], str(item.get('sha256') or ''))
     elif kind == 'predictions':
         parts = identifier.split('/')
@@ -1781,6 +1882,47 @@ def _material_governance_actor(request: Request, project_id: str) -> Dict[str, A
 
 
 MIGRATION_CENTER_OPERATORS_ENV = 'MC_MIGRATION_CENTER_OPERATORS'
+EXTERNAL_PUBLISH_OPERATORS_ENV = 'MC_EXTERNAL_PUBLISH_OPERATORS'
+
+
+def _external_publish_actor_id_allowed(actor_id: str) -> bool:
+    actor = str(actor_id or '').strip()
+    if not actor:
+        return False
+    if actor == 'isolated-test' and _auth_test_bypass_enabled():
+        return True
+    allowed = {
+        value.strip()
+        for value in os.environ.get(EXTERNAL_PUBLISH_OPERATORS_ENV, '').split(',')
+        if value.strip()
+    }
+    return actor in allowed
+
+
+def _authorize_external_publish_actor(actor_id: str, project_id: str) -> str:
+    """Fail-closed publisher actor gate; no existing platform publish role exists."""
+    get_project(project_id)
+    actor = str(actor_id or '').strip()
+    if not _external_publish_actor_id_allowed(actor):
+        raise HTTPException(403, detail={
+            'code': 'EXTERNAL_PUBLISH_OPERATOR_REQUIRED',
+            'message': '当前账号没有新畅联单权重发送确认权限',
+            'solution': f'请由部署负责人核验 {EXTERNAL_PUBLISH_OPERATORS_ENV} 明确的发布操作者白名单',
+        })
+    return actor
+
+
+def _external_publish_actor(request: Request, project_id: str) -> Dict[str, Any]:
+    claims = getattr(request.state, 'changlian_user', None)
+    if claims is None:
+        claims = _verify_browser_session(request.cookies.get(SESSION_COOKIE_NAME, ''))
+    actor_id = str((claims or {}).get('username') or '').strip()
+    if not actor_id:
+        if _auth_test_bypass_enabled():
+            actor_id = 'isolated-test'
+        else:
+            raise HTTPException(401, detail={'code': 'AUTH_REQUIRED', 'message': '请先登录平台后再确认转换风险'})
+    return {'actor_id': _authorize_external_publish_actor(actor_id, project_id)}
 
 
 def _migration_center_operator(request: Request) -> str:
@@ -4424,9 +4566,11 @@ def _material_ingestion_service() -> MaterialIngestionService:
         _v19_prepare_scan=lambda *args, **kwargs: _v19_prepare_scan(*args, **kwargs),
         _v19_accept_worker_multipart_finalize=lambda *args, **kwargs: _v19_accept_worker_multipart_finalize(*args, **kwargs),
         _v19_recover_multipart_finalize=lambda *args, **kwargs: _v19_recover_multipart_finalize(*args, **kwargs),
+        _v19_rearm_finalize_task_for_retry=lambda *args, **kwargs: _v19_rearm_finalize_task_for_retry(*args, **kwargs),
         _v19_schedule_multipart_finalize=lambda *args, **kwargs: _v19_schedule_multipart_finalize(*args, **kwargs),
         _v19_stop_fence=lambda *args, **kwargs: _v19_stop_fence(*args, **kwargs),
         _v19_store_folder_scan=lambda *args, **kwargs: _v19_store_folder_scan(*args, **kwargs),
+        _v19_sync_finalize_task_outcome=lambda *args, **kwargs: _v19_sync_finalize_task_outcome(*args, **kwargs),
         _v19_write_job_locked=lambda *args, **kwargs: _v19_write_job_locked(*args, **kwargs),
         _v33_get_task=lambda *args, **kwargs: _v33_get_task(*args, **kwargs),
         _v36_detect_source_annotation_formats=lambda *args, **kwargs: _v36_detect_source_annotation_formats(*args, **kwargs),
@@ -6297,22 +6441,28 @@ def training_options(project_id: Optional[str] = None, algorithm_id: Optional[st
     return _runtime_catalog_service().training_options(project_id=project_id, algorithm_id=algorithm_id)
 
 TRAINING_PRESET_ADMINS_ENV = 'MC_TRAINING_PRESET_ADMINS'
+BUSINESS_ADMIN_POLICY_ENV = 'MC_BUSINESS_ADMIN_POLICY'
+
+
+def _can_edit_training_policy(actor_id: str) -> bool:
+    if _auth_test_bypass_enabled():
+        return True
+    if not actor_id:
+        return False
+    mode = os.environ.get(BUSINESS_ADMIN_POLICY_ENV, 'authenticated').strip().lower()
+    if mode == 'authenticated':
+        return True
+    if mode == 'allowlist':
+        return actor_id in {value.strip() for value in os.environ.get(TRAINING_PRESET_ADMINS_ENV, '').split(',')}
+    return False
 
 
 def _training_preset_actor(request: Request, *, require_admin: bool) -> str:
-    """Platform-administrator gate for the editable training policy.
-
-    The deployment has no role table (same reason as the migration operators), so
-    authorization is an explicit username allowlist. An empty allowlist refuses
-    every real account; the isolated test harness keeps its server-controlled
-    bypass. Reads expose ``can_edit`` so the page never offers a write it cannot do.
-    """
+    """Obtain the verified business actor and enforce the same policy as GET."""
     claims = getattr(request.state, 'changlian_user', None)
     if claims is None:
         claims = _verify_browser_session(request.cookies.get(SESSION_COOKIE_NAME, ''))
     actor_id = str((claims or {}).get('username') or '').strip()
-    allowed = {value.strip() for value in os.environ.get(TRAINING_PRESET_ADMINS_ENV, '').split(',')
-               if value.strip()}
     if not actor_id:
         if require_admin:
             if _auth_test_bypass_enabled():
@@ -6320,11 +6470,11 @@ def _training_preset_actor(request: Request, *, require_admin: bool) -> str:
             raise HTTPException(401, detail={'code': 'AUTH_REQUIRED',
                                              'message': '请先登录平台后维护训练策略'})
         return ''
-    if require_admin and actor_id not in allowed and not _auth_test_bypass_enabled():
+    if require_admin and not _can_edit_training_policy(actor_id):
         raise HTTPException(403, detail={
             'code': 'TRAINING_PRESET_ADMIN_REQUIRED',
             'message': '当前账号没有训练策略配置权限',
-            'solution': f'请由平台管理员维护，或将其加入 {TRAINING_PRESET_ADMINS_ENV}。',
+            'solution': f'请由部署负责人核对 {BUSINESS_ADMIN_POLICY_ENV} 和 {TRAINING_PRESET_ADMINS_ENV}。',
         })
     return actor_id
 
@@ -6332,9 +6482,7 @@ def _training_preset_actor(request: Request, *, require_admin: bool) -> str:
 @app.get('/api/training-presets')
 def read_training_presets(request: Request):
     actor = _training_preset_actor(request, require_admin=False)
-    allowed = {value.strip() for value in os.environ.get(TRAINING_PRESET_ADMINS_ENV, '').split(',')
-               if value.strip()}
-    can_edit = _auth_test_bypass_enabled() or (bool(actor) and actor in allowed)
+    can_edit = _can_edit_training_policy(actor)
     return {'ok': True, 'config': training_preset_effective(DATA_DIR),
             'defaults': training_preset_defaults(), 'can_edit': can_edit,
             'actor': actor}
@@ -6514,6 +6662,11 @@ from platform_core.training_create_api import (  # noqa: E402
     start_training as _start_training,
     validate_train_request,
 )
+from platform_core.training_setup_api import (  # noqa: E402
+    create_inherited_training_labels_router,
+    create_training_benchmark_reuse_router,
+    resolve_training_reusable_benchmark,
+)
 from platform_core.training_transfer_api import (  # noqa: E402
     TrainingTransferDependencies,
     build_training_transfer_router,
@@ -6526,147 +6679,9 @@ def _training_reusable_benchmark(
     source_version_id: str = "",
     observed_scope_id: str = "",
 ) -> Optional[Dict[str, Any]]:
-    requested_version = str(source_version_id or "").strip()
-    requested_scope = str(observed_scope_id or "").strip().lower()
-    if not requested_version and not requested_scope:
-        return None
-    if not requested_version or not requested_scope:
-        raise HTTPException(
-            status_code=409,
-            detail="复用评测基准需要同时提交来源版本和已观察到的 Benchmark Scope，请刷新训练配置后重试",
-        )
-    if not re.fullmatch(r"[0-9a-f]{64}", requested_scope):
-        raise HTTPException(status_code=409, detail="Benchmark Scope 身份无效，请刷新训练配置后重试")
-    if not isinstance(asset_algorithm, dict):
-        raise HTTPException(status_code=409, detail="评测基准所属算法不存在")
-
-    try:
-        current_version_id = str(resolve_current_version_id(asset_algorithm) or "")
-    except PlatformError as error:
-        raise HTTPException(status_code=409, detail=error.detail or error.message) from error
-    if not current_version_id or requested_version != current_version_id:
-        raise HTTPException(
-            status_code=409,
-            detail="算法当前版本已变化，不能继续复用旧版本评测基准，请刷新训练配置后重试",
-        )
-    version = next(
-        (
-            row for row in list(asset_algorithm.get("versions") or [])
-            if str(row.get("id") or row.get("version_id") or "").strip() == current_version_id
-        ),
-        None,
+    return resolve_training_reusable_benchmark(
+        lambda: project_dir(project_id), read_json, asset_algorithm, source_version_id, observed_scope_id,
     )
-    evaluation = version.get("evaluation") if isinstance(version, dict) else None
-    evaluation = evaluation if isinstance(evaluation, dict) else {}
-    if evaluation.get('historical_independence') in {'assumed_unseen', 'known_exposed', 'unavailable'}:
-        raise HTTPException(
-            status_code=409,
-            detail='来源版本 Test 历史独立性尚未严格核验，不能复用为固定 Benchmark',
-        )
-    if str(evaluation.get("status") or "").strip().lower() != "succeeded":
-        raise HTTPException(status_code=409, detail="当前算法版本没有成功的独立评测，无法复用评测基准")
-    scope = evaluation.get("benchmark_scope")
-    scope = scope if isinstance(scope, dict) else {}
-    scope_id = str(scope.get("scope_id") or "").strip().lower()
-    if scope.get("binding_level") != "bundle_verified" or not re.fullmatch(r"[0-9a-f]{64}", scope_id):
-        raise HTTPException(
-            status_code=409,
-            detail="当前算法版本缺少已校验 Test Bundle 的 Benchmark Scope，只能做描述性对比",
-        )
-    if scope_id != requested_scope:
-        raise HTTPException(status_code=409, detail="Benchmark Scope 已变化，请刷新训练配置后重新确认")
-
-    snapshot_id = str(evaluation.get("snapshot_id") or version.get("snapshot_id") or "").strip().lower()
-    if not re.fullmatch(r"[0-9a-f]{64}", snapshot_id):
-        raise HTTPException(status_code=409, detail="评测基准缺少有效训练 Snapshot")
-    snapshot_path = project_dir(project_id) / "snapshots" / f"{snapshot_id}.json"
-    if not snapshot_path.is_file():
-        raise HTTPException(status_code=409, detail="评测基准对应的训练 Snapshot 已不存在")
-    snapshot = read_json(snapshot_path, {})
-    if not isinstance(snapshot, dict) or str(snapshot.get("snapshot_id") or "").lower() != snapshot_id:
-        raise HTTPException(status_code=409, detail="评测基准 Snapshot 身份不一致")
-
-    from platform_core.training_evaluation import build_evaluation_benchmark_scope
-    try:
-        snapshot_scope = build_evaluation_benchmark_scope(snapshot)
-    except ValueError as error:
-        raise HTTPException(status_code=409, detail=str(error)) from error
-    for key in ("test_image_count", "content_digest", "ground_truth_digest", "label_schema_digest"):
-        if str(scope.get(key) or "") != str(snapshot_scope.get(key) or ""):
-            raise HTTPException(
-                status_code=409,
-                detail="已归档 Benchmark Scope 与 Snapshot truth 不一致，不能复用",
-            )
-
-    raw_ids = snapshot.get("test_image_ids")
-    if raw_ids is None and isinstance(snapshot.get("ids"), dict):
-        raw_ids = snapshot["ids"].get("test")
-    test_ids = tuple(
-        dict.fromkeys(
-            str(value or "").strip()
-            for value in list(raw_ids or [])
-            if str(value or "").strip()
-        )
-    )
-    if not test_ids or len(test_ids) != int(scope.get("test_image_count") or 0):
-        raise HTTPException(status_code=409, detail="评测基准试验素材清单不完整")
-
-    records = {
-        str(row.get("image_id") or ""): row
-        for row in list(snapshot.get("images") or [])
-        if isinstance(row, dict) and str(row.get("image_id") or "")
-    }
-    materials = open_material_repository(project_dir(project_id))
-    material_rows = materials.get_many(test_ids)
-    material_by_id = {
-        str(row.get("id") or ""): row
-        for row in material_rows
-        if str(row.get("id") or "")
-    }
-    annotations = AnnotationRepository(project_dir(project_id)).get_many(test_ids)
-    for image_id in test_ids:
-        frozen = records.get(image_id)
-        material = material_by_id.get(image_id)
-        annotation = annotations.get(image_id) or {}
-        if frozen is None or material is None:
-            raise HTTPException(
-                status_code=409,
-                detail=f"评测基准素材 {image_id} 已不存在，请重新建立基准",
-            )
-        if str(material.get("content_sha256") or "").lower() != str(
-            frozen.get("content_sha256") or ""
-        ).lower():
-            raise HTTPException(
-                status_code=409,
-                detail=f"评测基准素材 {image_id} 内容已变化，请重新评测后再建立基准",
-            )
-        annotation_hash = str(
-            annotation.get("content_digest")
-            or material.get("annotation_hash")
-            or ""
-        ).lower()
-        annotation_state = str(
-            annotation.get("annotation_state")
-            or material.get("annotation_state")
-            or "unannotated"
-        )
-        if (
-            annotation_hash != str(frozen.get("annotation_hash") or "").lower()
-            or annotation_state != str(frozen.get("annotation_state") or "")
-        ):
-            raise HTTPException(
-                status_code=409,
-                detail=f"评测基准素材 {image_id} 标注已变化，请重新评测后再建立基准",
-            )
-    return {
-        "source_version_id": current_version_id,
-        "source_version_name": str(version.get("version_name") or current_version_id),
-        "scope_id": scope_id,
-        "snapshot_id": snapshot_id,
-        "test_image_ids": test_ids,
-        "test_image_count": len(test_ids),
-        "binding_level": "bundle_verified",
-    }
 
 
 def _training_compatibility_request(
@@ -6766,49 +6781,15 @@ def repair_model_origin_history(
         raise HTTPException(404, detail=str(error)) from error
 
 
-@app.get("/api/v12/projects/{project_id}/algorithms/{algorithm_id}/benchmark-reuse")
-def training_benchmark_reuse(project_id: str, algorithm_id: str):
-    get_project(project_id)
-    algorithm = next(
-        (
-            row for row in list_algorithms_internal(project_id)
-            if str(row.get("id") or "") == str(algorithm_id)
-        ),
-        None,
-    )
-    if algorithm is None:
-        raise HTTPException(status_code=404, detail="算法不存在")
-    try:
-        current_version_id = str(resolve_current_version_id(algorithm) or "")
-    except PlatformError as error:
-        return {"available": False, "reason": error.detail or error.message}
-    if not current_version_id:
-        return {"available": False, "reason": "当前算法还没有可复用评测基准的正式版本"}
-    version = next(
-        (row for row in list(algorithm.get("versions") or []) if str(row.get("id") or "") == current_version_id),
-        {},
-    )
-    evaluation = version.get("evaluation") if isinstance(version, dict) else {}
-    scope = evaluation.get("benchmark_scope") if isinstance(evaluation, dict) else {}
-    scope_id = str((scope or {}).get("scope_id") or "").strip().lower()
-    if not scope_id:
-        return {"available": False, "reason": "当前版本尚未冻结 Benchmark Scope"}
-    try:
-        resolved = _training_reusable_benchmark(
-            project_id, algorithm, current_version_id, scope_id,
-        )
-    except HTTPException as error:
-        return {"available": False, "reason": str(error.detail or "当前评测基准不可复用")}
-    return {
-        "available": True,
-        "algorithm_id": str(algorithm_id),
-        "source_version_id": resolved["source_version_id"],
-        "source_version_name": resolved["source_version_name"],
-        "scope_id": resolved["scope_id"],
-        "snapshot_id": resolved["snapshot_id"],
-        "test_image_count": resolved["test_image_count"],
-        "binding_level": resolved["binding_level"],
-    }
+def _load_training_setup_algorithm(project_id: str, algorithm_id: str) -> dict[str, Any] | None:
+    return next(iter(list_algorithms_internal(project_id, algorithm_id=algorithm_id, summary_only=True)), None)
+
+
+app.include_router(create_training_benchmark_reuse_router(
+    lambda project_id: get_project(project_id),
+    _load_training_setup_algorithm,
+    lambda *args: _training_reusable_benchmark(*args),
+))
 
 
 def _training_supplement_candidate_set(
@@ -6904,29 +6885,12 @@ def _training_supplement_candidate_set(
     return dict(candidate_set)
 
 
-@app.get("/api/v62/projects/{project_id}/training-labels/inherited")
-def training_inherited_labels_preview(
-    project_id: str,
-    algorithm_id: str,
-    base_version_id: str = "",
-):
-    get_project(project_id)
-    # The preview belongs to a single algorithm; loading every algorithm's
-    # frozen versions/GT reports can block an otherwise tiny label request.
-    algorithm = next(iter(list_algorithms_internal(
-        project_id, algorithm_id=str(algorithm_id or ""), summary_only=True,
-    )), None)
-    if algorithm is None:
-        raise HTTPException(status_code=404, detail="训练算法不存在")
-    try:
-        return inherited_training_label_preview(
-            DATA_DIR,
-            project_dir(project_id),
-            algorithm,
-            base_version_id,
-        )
-    except ValueError as error:
-        raise HTTPException(status_code=409, detail=str(error)) from error
+app.include_router(create_inherited_training_labels_router(
+    lambda project_id: get_project(project_id),
+    _load_training_setup_algorithm,
+    lambda: DATA_DIR,
+    lambda project_id: project_dir(project_id),
+))
 
 
 _TRAINING_TASK_ID_PATTERN = re.compile(r"train_[0-9a-f]{16,32}")
@@ -7869,7 +7833,7 @@ def _training_job_index_rows(
     return rows
 
 
-from platform_core.training_history_projection import TrainingHistoryProjection, successful_training_counts
+from platform_core.training_history_projection import TrainingHistoryProjection
 
 _TRAINING_HISTORY_PROJECTION = TrainingHistoryProjection()
 _TRAINING_JOB_PROJECTION_LOCK = threading.RLock()
@@ -7888,36 +7852,20 @@ def _remember_training_count_payload(key, stamp, payload):
 
 
 @performance_stage("training_history")
-def _training_history_context(project_id: str):
-    rows = _TRAINING_HISTORY_PROJECTION.read(
-        project_dir(project_id) / "jobs", lambda path: read_json(path, {}),
+def _training_history_context(project_id: str, *, health=None):
+    return _TRAINING_HISTORY_PROJECTION.read_context(
+        project_id, project_dir(project_id) / "jobs", lambda path: read_json(path, {}), shared_task_repository,
+        health=health,
     )
-    repository = shared_task_repository()
-    retired=repository.deleted_task_ids((row.get('task_id') or row.get('id') for row in rows),project_id=project_id)
-    rows=[row for row in rows if str(row.get('task_id') or row.get('id')) not in retired]
-    durable = {}
-    cursor = None
-    while True:
-        page = repository.list(project_id=project_id, kinds=(TaskKind.TRAINING,), limit=100, cursor=cursor)
-        durable.update((task.task_id, task) for task in page.items)
-        cursor = page.next_cursor
-        if not cursor:
-            break
-    performance_count("history_job_rows", len(rows))
-    performance_count("history_task_rows", len(durable))
-    return rows, repository, durable
 
 
 def _successful_training_counts(project_id: str, *, history_context=None):
-    rows, _repository, durable = history_context if history_context is not None else _training_history_context(project_id)
-    rows = [row for row in rows if not row.get("project_id") or str(row["project_id"]) == str(project_id)]
-    identities = {str(row.get("task_id") or row.get("id") or "") for row in rows}
-    for identity, task in durable.items():
-        if identity in identities or task.status not in {TaskStatus.SUCCEEDED, TaskStatus.PARTIAL_SUCCESS} or not task.result_ref:
-            continue
+    rows, repository, durable = history_context if history_context is not None else _training_history_context(project_id)
+
+    def read_creation_payload(identity, task):
         # Payloads are task-owned immutable creation evidence. Cache by revision
         # to retain archived tasks even when no legacy job.json remains.
-        key = (str(_repository.path), identity)
+        key = (str(repository.path), identity)
         with _TRAINING_JOB_PROJECTION_LOCK:
             cached = _TRAINING_COUNT_PAYLOADS.get(key)
             if cached is None or cached[0] != task.updated_at:
@@ -7926,12 +7874,9 @@ def _successful_training_counts(project_id: str, *, history_context=None):
             else:
                 payload = cached[1]
                 _TRAINING_COUNT_PAYLOADS.move_to_end(key)
-        if isinstance(payload, dict):
-            rows.append({**payload, "id": identity, "task_id": identity})
-    return successful_training_counts(rows, {
-        identity: {"status": task.status.value, "kind": task.kind.value, "result_ref": task.result_ref}
-        for identity, task in durable.items()
-    })
+        return payload
+
+    return _TRAINING_HISTORY_PROJECTION.project_success_counts(project_id, rows, durable, read_creation_payload)
 
 
 @performance_stage("training_index")
@@ -7992,6 +7937,12 @@ def list_models_internal(project_id: str) -> List[Dict[str, Any]]:
     p = project_dir(project_id)
     models_dir = p / "models"
     models_dir.mkdir(parents=True, exist_ok=True)
+    model_files = sorted(
+        (path for path in models_dir.iterdir() if path.is_file() and path.suffix.lower() in MODEL_EXTS),
+        key=lambda path: path.stat().st_mtime, reverse=True,
+    )
+    if not model_files:
+        return []
     # 建立模型文件 -> 训练任务映射，便于发布为算法版本时自动绑定训练报告。
     model_to_job: Dict[str, Dict[str, Any]] = {}
     jobs_dir = p / "jobs"
@@ -8004,7 +7955,7 @@ def list_models_internal(project_id: str) -> List[Dict[str, Any]]:
             except Exception:
                 pass
     rows = []
-    for f in sorted([x for x in models_dir.iterdir() if x.is_file() and x.suffix.lower() in MODEL_EXTS], key=lambda x: x.stat().st_mtime, reverse=True):
+    for f in model_files:
         job = model_to_job.get(str(f.resolve()).lower()) or model_to_job.get(f.name.lower()) or {}
         typ = f.suffix.lower().lstrip('.')
         cfg_path = ""
@@ -11139,6 +11090,7 @@ def _v19_job_diagnostic(project_id: str, job_id: str, error: Exception, *, opera
 def _v19_fail_worker(project_id, job_id, error, *, job, report, started, committed=False):
     # Do not reread a missing record in an unprotected exception handler, and
     # never synthesize a successful record or delete committed formal data.
+    written = None
     try:
         with _v19_stop_fence(project_id, job_id):
             current = v19_read_job(project_id, job_id)
@@ -11152,9 +11104,12 @@ def _v19_fail_worker(project_id, job_id, error, *, job, report, started, committ
                 finished_at=now_iso(), message="正式素材未被删除；请根据任务证据核验" if committed else str(getattr(error, "detail", error)),
             )
             v19_write_job(project_id, current)
+            written = current
     except Exception as state_error:
         _v19_job_diagnostic(project_id, job_id, state_error, operation="worker_failure_record",
                             job=job, report=report, committed=committed)
+    if written is not None:
+        _v19_sync_finalize_task_outcome(project_id, job_id)
     _v19_job_diagnostic(project_id, job_id, error, operation="worker_failure",
                         job=job, report=report, committed=committed)
 
@@ -11227,7 +11182,9 @@ def _v19_cleanup_uncommitted_job(project_id: str, job_id: str, *, preserve_repor
 
 def _v19_finish_cancel(project_id: str, job_id: str, *, message: str) -> Dict[str, Any]:
     with _v19_project_scope(project_dir(project_id)):
-        return _v19_import_runtime._v19_finish_cancel(project_id, job_id, message=message)
+        result = _v19_import_runtime._v19_finish_cancel(project_id, job_id, message=message)
+    _v19_sync_finalize_task_outcome(project_id, job_id)
+    return result
 
 
 
@@ -11628,8 +11585,10 @@ def _v19_import_worker_impl(project_id: str, dataset_id: str, job_id: str, selec
             phase_progress=100, eta_seconds=0,
             processed=report.get("imported_images", 0), report=report,
             processing_seconds=processing_seconds, finished_at=now_iso(),
+            error="",
             message=f"导入完成：{report.get('imported_images',0)} 图，{report.get('annotated_images',0)} 张带标注，{report.get('boxes',0)} 框",
         )
+        _v19_sync_finalize_task_outcome(project_id, job_id)
         performance_mark('v19.confirmed.report_write.end', fifo_identity)
     except _V19ImportStopped as stopped:
         # A stop can land between the parser's successful return and DB_COMMIT.
@@ -11643,6 +11602,7 @@ def _v19_import_worker_impl(project_id: str, dataset_id: str, job_id: str, selec
                     phase="FAILED", report=report, finished_at=now_iso(),
                     error=f"停止回滚失败，保留源文件与索引：{cleanup_error}",
                 )
+                _v19_sync_finalize_task_outcome(project_id, job_id)
                 return
         # No commit was permitted past the stop fence. Fail closed if any
         # unexpected Material rows are already indexed; never delete sources.
@@ -11659,6 +11619,7 @@ def _v19_import_worker_impl(project_id: str, dataset_id: str, job_id: str, selec
                 phase="FAILED", error="停止请求时已有素材进入正式索引，已保留源文件与索引",
                 report=report, finished_at=now_iso(),
             )
+            _v19_sync_finalize_task_outcome(project_id, job_id)
         else:
             v19_update_job(project_id, job_id, report=report)
             _v19_finish_cancel(project_id, job_id, message=str(stopped))
@@ -12072,6 +12033,7 @@ def _do_export_model_package(project_id: str, payload: ModelExportReq):
 from platform_core.conversion_management_service import ConversionManagementDependencies, ConversionManagementService
 from platform_core.conversion_resource_probes import (
     probe_agent_conversion_resource, probe_local_conversion_resource, probe_remote_conversion_resource,
+    read_remote_conversion_discovery_metadata,
 )
 from platform_core.conversion_management_api import create_conversion_management_router_1, create_conversion_management_router_2, create_conversion_management_router_3, create_conversion_management_router_4, create_conversion_management_router_5
 
@@ -12089,6 +12051,7 @@ def _conversion_management_service() -> ConversionManagementService:
         _DEPLOY_RESOURCES_WRITE_LOCK=lambda: _DEPLOY_RESOURCES_WRITE_LOCK,
         _algorithm_version_reference_fence=lambda *args, **kwargs: _algorithm_version_reference_fence(*args, **kwargs),
         _authorize_business_file_project=lambda *args, **kwargs: _authorize_business_file_project(*args, **kwargs),
+        _authorize_external_publish_actor=lambda *args, **kwargs: _authorize_external_publish_actor(*args, **kwargs),
         _builtin_deploy_resource_cache_meta=lambda *args, **kwargs: _builtin_deploy_resource_cache_meta(*args, **kwargs),
         _known_builtin_deploy_resources=lambda: _known_builtin_deploy_resources(),
         _builtin_deploy_resources=lambda *args, **kwargs: _builtin_deploy_resources(*args, **kwargs),
@@ -12104,7 +12067,6 @@ def _conversion_management_service() -> ConversionManagementService:
         _detect_local_deploy_resource=lambda *args, **kwargs: _detect_local_deploy_resource(*args, **kwargs),
         _find_job_for_model=lambda *args, **kwargs: _find_job_for_model(*args, **kwargs),
         _find_model_meta=lambda *args, **kwargs: _find_model_meta(*args, **kwargs),
-        _finish_background_conversion_detection=lambda *args, **kwargs: _finish_background_conversion_detection(*args, **kwargs),
         _inspect_conversion_resource=lambda *args, **kwargs: _inspect_conversion_resource(*args, **kwargs),
         _load_saved_deploy_resources=lambda *args, **kwargs: _load_saved_deploy_resources(*args, **kwargs),
         _read_deploy_resource_snapshot=lambda: _read_deploy_resource_snapshot(),
@@ -12112,7 +12074,6 @@ def _conversion_management_service() -> ConversionManagementService:
         _remote_execution_transport_service=lambda *args, **kwargs: _remote_execution_transport_service(*args, **kwargs),
         _resolve_business_file=lambda *args, **kwargs: _resolve_business_file(*args, **kwargs),
         _resolve_deploy_source=lambda *args, **kwargs: _resolve_deploy_source(*args, **kwargs),
-        _run_background_conversion_detection=lambda *args, **kwargs: _run_background_conversion_detection(*args, **kwargs),
         _save_deploy_resources=lambda *args, **kwargs: _save_deploy_resources(*args, **kwargs),
         _storage_source_fence=lambda *args, **kwargs: _storage_source_fence(*args, **kwargs),
         _storage_source_runtime_generation=lambda *args, **kwargs: _storage_source_runtime_generation(*args, **kwargs),
@@ -12145,6 +12106,7 @@ def _conversion_management_service() -> ConversionManagementService:
         safe_filename=lambda *args, **kwargs: safe_filename(*args, **kwargs),
         shared_task_artifacts=lambda *args, **kwargs: shared_task_artifacts(*args, **kwargs),
         shared_task_repository=lambda *args, **kwargs: shared_task_repository(*args, **kwargs),
+        training_history_context=lambda *args, **kwargs: _training_history_context(*args, **kwargs),
         storage_credentials=lambda *args, **kwargs: storage_credentials(*args, **kwargs),
         storage_source_repository=lambda *args, **kwargs: storage_source_repository(*args, **kwargs),
         write_json=lambda *args, **kwargs: write_json(*args, **kwargs),
@@ -13667,6 +13629,9 @@ def _deploy_resource_public(item: Dict[str, Any]) -> Dict[str, Any]:
     masked = mask_secret(inline) if inline else (_v35_secret_store().masked(reference) if reference else "")
     public["has_api_key"] = bool(masked)
     public["api_key_masked"] = masked
+    if item.get("kind") == "sophon":
+        from platform_core.sophon_runtime import sophon_capability_fields, sophon_resource_capabilities
+        public.update(sophon_capability_fields(sophon_resource_capabilities(item)))
     if item.get("kind") == "rockchip" and item.get("mode") != "agent":
         from platform_core.rknn_runtime import rknn_chip_precisions, rknn_precision_matrix_field, rknn_precision_values
         matrix = rknn_chip_precisions(item)
@@ -13736,45 +13701,6 @@ def v39_delete_deploy_resource(resource_id: str):
 
 def v39_detect_deploy_resource(resource_id: str, force: bool=True):
     return _conversion_management_service().v39_detect_deploy_resource(resource_id, force)
-
-
-def _finish_background_conversion_detection(resource_id: str, run_id: str, error=None):
-    """Finalize the resource's own durable observation with a run-ID CAS."""
-    from platform_core.conversion_resource_detection import (
-        resource_configuration_key, environment_fingerprint,
-    )
-    with _DEPLOY_RESOURCES_WRITE_LOCK:
-        # Stale completions must not start a legacy credential migration.
-        items = read_json(DEPLOY_RESOURCES_FILE, [])
-        if not isinstance(items, list):
-            return
-        current = next((row for row in items if isinstance(row, dict) and row.get('id') == resource_id), None)
-        if current is None:
-            return
-        running = current.get('detection_run') or {}
-        if running.get('id') != run_id or running.get('config_key') != resource_configuration_key(current):
-            return  # Edited resource, deleted/replaced run, or abandoned worker.
-        current.pop('detection_run', None)
-        if error is not None:
-            from platform_core.conversion_resource_detection import OBSERVATION_FIELDS
-            for field in OBSERVATION_FIELDS:
-                current.pop(field, None)
-            current.update(status='error', targets=[], supported_chips=[],
-                supported_precisions=[], detection_error=str(error)[:1200],
-                last_checked_at=now_iso(),
-                detection_config_key=resource_configuration_key(current),
-                detection_environment_fingerprint=environment_fingerprint(current))
-        _save_deploy_resources(items)
-
-
-def _run_background_conversion_detection(resource_id: str, run_id: str):
-    error = None
-    try:
-        _conversion_management_service().v39_detect_deploy_resource(resource_id, expected_run_id=run_id)
-    except Exception as exc:
-        error = exc
-    finally:
-        _finish_background_conversion_detection(resource_id, run_id, error)
 
 
 def v39_start_deploy_resource_detection(resource_id: str):
@@ -13852,7 +13778,7 @@ def _resolve_deploy_source(project_id: str, source_id: str) -> Dict[str, Any]:
     else:
         # Legacy free-model identities still use their original provenance
         # projection; a version identity never takes this expensive path.
-        catalog = _conversion_management_service()._deploy_source_catalog(project_id)
+        catalog = _conversion_management_service().v39_deploy_source_models(project_id, source_id=source_id)
         row = next((x for x in catalog["items"] if x.get("id") == source_id), None)
         if not row:
             blocked = next((x for x in catalog["blocked"] if x.get("id") == source_id), None)
@@ -13925,7 +13851,9 @@ def _conversion_contract_for_source(project_id, source, resource, params, target
     )
 
 
-app.include_router(create_conversion_management_router_3(_conversion_management_service))
+app.include_router(create_conversion_management_router_3(
+    _conversion_management_service, actor_provider=_external_publish_actor,
+))
 
 
 def v39_resolve_conversion(project_id: str, payload: DeployJobReq):
@@ -14591,35 +14519,10 @@ def _read_only_conversion_discovery_nodes():
 
 
 def _read_only_remote_conversion_metadata(row):
-    base = str(row.get("base_url") or "").strip().rstrip("/")
-    reference = str(row.get("secret_ref") or "")
-    if not base or not reference:
-        raise ValueError("远程资源缺少已登记的地址或密钥引用，未发起只读请求")
-    response = requests.get(base + "/api/deploy/discovery",
-                            headers={"X-API-Key": str(_v35_secret_store().get(reference) or "")},
-                            timeout=(3, 8), allow_redirects=False, stream=True)
-    try:
-        if response.status_code != 200:
-            raise ValueError(f"HTTP {response.status_code}")
-        chunks = []
-        total = 0
-        for chunk in response.iter_content(chunk_size=8192):
-            if not chunk:
-                continue
-            if not isinstance(chunk, (bytes, bytearray)):
-                raise ValueError("远程只读发现响应体类型无效")
-            total += len(chunk)
-            if total > 65536:
-                raise ValueError("远程只读发现响应体过大")
-            chunks.append(bytes(chunk))
-        data = json.loads(b"".join(chunks).decode("utf-8"))
-    finally:
-        close = getattr(response, "close", None)
-        if callable(close):
-            close()
-    if not isinstance(data, dict) or data.get("ok") is not True or data.get("read_only") is not True or data.get("server") != "mc-deploy-server":
-        raise ValueError("远程只读发现响应身份或格式无效")
-    return data
+    return read_remote_conversion_discovery_metadata(
+        row, http_get=requests.get,
+        read_secret=lambda reference: _v35_secret_store().get(reference),
+    )
 
 
 app.include_router(create_conversion_environment_discovery_router(

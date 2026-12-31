@@ -55,9 +55,11 @@ test('summary, lazy versions and evidence details lead into paged version histor
  await page.getByRole('button',{name:'查看版本v0-0详情',exact:true}).click();
  await expect(page.getByRole('link',{name:'进入原生版本详情',exact:true})).toHaveAttribute('href',/\/app\/#\/projects\/p\/algorithms\?algorithm=a0&version=v0-0/);
  const metrics=page.getByRole('region',{name:'质量指标',exact:true});
- await expect(metrics.getByRole('region',{name:'版本保存指标',exact:true}).getByText('未提供',{exact:true})).toBeVisible();
- await expect(metrics.getByRole('region',{name:'Val 指标',exact:true}).getByText('0',{exact:true})).toBeVisible();
- await expect(metrics.getByRole('region',{name:'Test / 独立评测指标',exact:true}).getByText('0.72',{exact:true})).toBeVisible();
+ // Assert the primary summary directly under each metric group; raw stored
+ // metrics stay in the separate collapsed "查看原始指标" disclosure.
+ await expect(metrics.getByRole('region',{name:'版本保存指标',exact:true}).locator(':scope > .evidence-note')).toHaveText('未提供');
+ await expect(metrics.getByRole('region',{name:'Val 指标',exact:true}).locator(':scope > .readonly-facts .fact-text')).toHaveText('0');
+ await expect(metrics.getByRole('region',{name:'Test / 独立评测指标',exact:true}).locator(':scope > .readonly-facts .fact-text')).toHaveText('0.72');
  const assets=page.getByRole('region',{name:'模型资产',exact:true});
  await expect(assets.getByText('没有匹配的登记记录；未执行存储扫描。',{exact:true})).toHaveCount(0);
  const converted=assets.getByRole('article',{name:'model.onnx',exact:true});

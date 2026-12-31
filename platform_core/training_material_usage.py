@@ -294,6 +294,38 @@ class TrainingMaterialUsage:
         result['revision'] = str(revision[0]) if revision else 'unknown'
         return result
 
+    def verified_train_totals(self, project_id, algorithm_id, snapshots):
+        """Count only full observed Train membership of each terminal snapshot."""
+        if not snapshots:
+            return 0, 0
+        if not self.path.is_file():
+            return None
+        expected = json.dumps([(task_id, snapshot_id, count)
+                               for task_id, (snapshot_id, count) in snapshots.items()])
+        with closing(self._connect()) as db:
+            db.execute('BEGIN')
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='training_material_usage'").fetchone():
+                return None
+            row = db.execute('''
+                WITH expected(task_id, snapshot_id, train_count) AS (
+                    SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]')
+                    FROM json_each(?)
+                ),
+                observed AS (
+                    SELECT u.task_id, u.image_id
+                    FROM expected e JOIN training_material_usage u
+                         ON u.task_id=e.task_id AND u.snapshot_id=e.snapshot_id
+                    WHERE u.project_id=? AND u.algorithm_id=? AND u.role='train' AND u.evidence=2
+                ),
+                counts AS (SELECT task_id, COUNT(*) AS total FROM observed GROUP BY task_id)
+                SELECT COUNT(*), COUNT(DISTINCT image_id) FROM observed
+                HAVING NOT EXISTS (
+                    SELECT 1 FROM expected e LEFT JOIN counts c USING (task_id)
+                    WHERE COALESCE(c.total, 0)<>e.train_count
+                )
+            ''', (expected, str(project_id), str(algorithm_id))).fetchone()
+        return tuple(row) if row else None
+
     def _empty_project_history(self, db, project_id):
         """Only empty authoritative Task AND algorithm history proves fresh."""
         if not db.execute("SELECT 1 FROM sqlite_master WHERE name='tasks'").fetchone():

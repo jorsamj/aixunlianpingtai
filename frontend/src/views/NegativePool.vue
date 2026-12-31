@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import NegativeCategorySelect from '../components/NegativeCategorySelect.vue';
-import {computed,onMounted,reactive,ref} from 'vue';
+import {computed,onMounted,onUnmounted,reactive,ref} from 'vue';
 import type {PoolContext,PoolFilters,PoolMemory,PoolPage,PoolPacket,PoolReceipt} from '../types/negative-pool';
 import type {AlgorithmSummary,Paged} from '../types/model-browse';
 import {negativePoolApi,frozenPoolPacket,checkPoolReceipt} from '../api/negative-pool';
@@ -23,7 +23,10 @@ async function loadCategories(){
     localCategories.value=result.items;categoryError.value='';
   }catch(error){categoryError.value=error instanceof Error?error.message:'分类读取失败'}
 }
-const algorithm=ref(pending.value?.project_id===props.context.projectId?pending.value.algorithm_id:saved?.algorithmId||props.context.memory.selection?.algorithmId||''),filters=reactive<PoolFilters>({query:'',category_id:'',label:'',joined_days:'',review_status:'',target_label:'',...saved?.filters}),number=ref(saved?.algorithmId===algorithm.value?saved.page:1),selected=ref<string[]>(saved?.algorithmId===algorithm.value?saved.selected:[]),page=ref<PoolPage|null>(null),algorithms=ref<Paged<AlgorithmSummary>|null>(null),algorithmPage=ref(1),algorithmQuery=ref(''),confirm=ref<PoolPacket|null>(null),receipt=ref<PoolReceipt|null>(null),note=ref(''),knownRejected=ref(false);
+const defaultFilters:PoolFilters={query:'',category_id:'',label:'',joined_days:'',review_status:'',target_label:''};
+const algorithm=ref(pending.value?.project_id===props.context.projectId?pending.value.algorithm_id:saved?.algorithmId||props.context.memory.selection?.algorithmId||''),filters=reactive<PoolFilters>({...defaultFilters,...saved?.filters}),number=ref(saved?.algorithmId===algorithm.value?saved.page:1),selected=ref<string[]>(saved?.algorithmId===algorithm.value?saved.selected:[]),page=ref<PoolPage|null>(null),algorithms=ref<Paged<AlgorithmSummary>|null>(null),algorithmPage=ref(1),algorithmQuery=ref(''),confirm=ref<PoolPacket|null>(null),receipt=ref<PoolReceipt|null>(null),note=ref(''),knownRejected=ref(false);
+let appliedFilters={...filters};
+let searchTimer:number|undefined;
 const algorithmPopover=ref(false);
 const algorithmName=computed(()=>algorithms.value?.items.find(row=>row.id===algorithm.value)?.name||algorithm.value);
 const qualificationLabels:Record<string,string>={
@@ -33,12 +36,29 @@ const qualificationLabels:Record<string,string>={
 const inheritedIds=[...new Set(props.context.memory.materials?.selectedItems||[])];
 const blocked=computed(()=>!!pending.value||!!invalidPending.value||!!reads.busy.write),candidateIds=ref(props.context.verifyMaterialSelection?[]:inheritedIds),sameScope=computed(()=>pending.value?.project_id===props.context.projectId&&pending.value?.algorithm_id===algorithm.value);
 const reviewLabels:Record<string,string>={unannotated:'未标注',annotated:'已标注',confirmed_empty:'已确认无目标',stale:'需重新审核'};
-function remember(){props.context.memory.negativePool={algorithmId:algorithm.value,filters:{...filters},page:number.value,selected:[...selected.value]} as PoolMemory}
-function load(target=number.value){if(!algorithm.value)return;return reads.run('pool',signal=>api.list(algorithm.value,{...filters},target,signal),value=>{page.value=value;const serverPage=Number(value.page);number.value=Number.isFinite(serverPage)&&serverPage>0?serverPage:target;remember()})}
-function search(){void load(1)}
+function remember(){props.context.memory.negativePool={algorithmId:algorithm.value,filters:{...appliedFilters},page:number.value,selected:[...selected.value]} as PoolMemory}
+function load(target=number.value){
+ if(!algorithm.value)return;
+ const requestFilters={...appliedFilters};
+ return reads.run('pool',signal=>api.list(algorithm.value,requestFilters,target,signal),value=>{page.value=value;const serverPage=Number(value.page);number.value=Number.isFinite(serverPage)&&serverPage>0?serverPage:target;remember()});
+}
+function applyFilters(includeAdvanced=false){
+ window.clearTimeout(searchTimer);
+ if(reads.busy.write||confirm.value)return;
+ const next={...(includeAdvanced?filters:appliedFilters),query:filters.query.trim(),category_id:filters.category_id,review_status:filters.review_status};
+ if(number.value===1&&(page.value||reads.busy.pool)&&!reads.errors.pool&&Object.keys(next).every(key=>next[key as keyof PoolFilters]===appliedFilters[key as keyof PoolFilters]))return;
+ appliedFilters=next;
+ number.value=1;
+ remember();
+ void load(1);
+}
+function scheduleSearch(){window.clearTimeout(searchTimer);searchTimer=window.setTimeout(applyFilters,300)}
+function resetFilters(){Object.assign(filters,defaultFilters);applyFilters(true)}
 function chooseAlgorithm(id:string){
  algorithmPopover.value=false;
  if(id===algorithm.value)return;
+ window.clearTimeout(searchTimer);
+ Object.assign(filters,appliedFilters);
  algorithm.value=id;
  reads.cancel('pool');reads.cancel('write');page.value=null;selected.value=[];number.value=1;confirm.value=null;receipt.value=null;void load();
 }
@@ -48,7 +68,7 @@ function prepare(action:'add'|'remove'){if(blocked.value||!algorithm.value||!pag
 function finish(packet:PoolPacket,result:PoolReceipt,newPage:PoolPage){page.value=newPage;receipt.value=result;selected.value=[];if(packet.action==='add'&&props.context.memory.materials){props.context.memory.materials.selectedItems=props.context.memory.materials.selectedItems.filter(id=>!packet.image_ids.includes(id));candidateIds.value=[...props.context.memory.materials.selectedItems]}props.context.poolPending.save(null);pending.value=null;confirm.value=null;remember();note.value=''}
 async function execute(mode:'submit'|'receipt'|'replay'){
  const packet=mode==='submit'?confirm.value:pending.value;if(!packet||packet.project_id!==props.context.projectId||packet.algorithm_id!==algorithm.value)return;
- const frozen=frozenPoolPacket(packet)!;const currentFilters={...filters},currentPage=number.value;
+ const frozen=frozenPoolPacket(packet)!;const currentFilters={...appliedFilters},currentPage=number.value;
  if(reads.busy.write)return;
  void reads.run('write',async signal=>{
   if(mode==='submit'){
@@ -65,7 +85,7 @@ async function execute(mode:'submit'|'receipt'|'replay'){
   return {result,refreshed};
  },value=>{if(value)finish(frozen,value.result,value.refreshed)});
 }
-function discardRejected(){const packet=pending.value;if(!packet||!knownRejected.value||!sameScope.value)return;void reads.run('write',signal=>api.list(packet.algorithm_id,{...filters},number.value,signal),value=>{page.value=value;props.context.poolPending.save(null);pending.value=null;knownRejected.value=false;selected.value=[];remember();note.value='原意图已被拒绝，已刷新。请重新选择并确认新操作。'})}
+function discardRejected(){const packet=pending.value;if(!packet||!knownRejected.value||!sameScope.value)return;void reads.run('write',signal=>api.list(packet.algorithm_id,{...appliedFilters},number.value,signal),value=>{page.value=value;props.context.poolPending.save(null);pending.value=null;knownRejected.value=false;selected.value=[];remember();note.value='原意图已被拒绝，已刷新。请重新选择并确认新操作。'})}
 function trainingUsage(value:unknown){if(typeof value==='string')return value;if(value&&typeof value==='object'){const v=value as {state?:string;current_algorithm_trained?:boolean;other_algorithm_trained?:boolean};return `${v.state||'未知'} · 当前算法已训练：${v.current_algorithm_trained===undefined?'未知':v.current_algorithm_trained?'是':'否'} · 其他算法已训练：${v.other_algorithm_trained===undefined?'未知':v.other_algorithm_trained?'是':'否'}`}return '未知'}
 function filename(value:string){return value.split(/[\\/]/).pop()||'图片'}
 function back(){remember();props.context.openMaterials?.()}
@@ -78,12 +98,13 @@ onMounted(()=>{
   },ids=>{candidateIds.value=ids});
  }
 });
+onUnmounted(()=>window.clearTimeout(searchTimer));
 </script>
 <template><section class="catalog-preview negative-pool" aria-label="算法负样本池"><PageHeader v-if="!standalone" title="负样本池" eyebrow="数据管理 / 算法级负样本池" description="池成员是管理关系。标注状态、审核范围和训练资格由原服务判断。" badge="算法级" @back="context.legacyPool"/>
 <div v-if="!standalone&&context.openMaterials" class="preview-actions"><el-button @click="back">返回素材库</el-button></div>
 <el-alert v-if="invalidPending" :title="invalidPending" type="error" :closable="false"/><section v-if="pending" class="pending-panel"><h3>有一笔操作结果待确认</h3><p>项目 {{ pending.project_id }} · 算法 {{ pending.algorithm_id }} · {{ pending.action==='add'?'加入':'移出' }} {{ pending.image_ids.length }} 张</p><p>操作 {{ pending.operation_id }}。确认回执并刷新成功前保留原请求，禁止新操作。</p><p v-if="!sameScope">请回到该项目及算法恢复操作。</p><div v-else class="preview-actions"><el-button :loading="reads.busy.write" @click="execute('receipt')">查询原回执</el-button><el-button :disabled="reads.busy.write" @click="execute('replay')">使用原请求恢复</el-button></div><div v-if="knownRejected&&sameScope"><p>原意图已被服务端明确拒绝，未创建新操作。</p><el-button :disabled="reads.busy.write" @click="discardRejected">刷新并放弃已拒绝意图</el-button></div></section>
 <el-alert v-if="reads.errors.write" :title="reads.errors.write+'；原请求已保留，请查询回执。冲突不能自动建立新请求。'" type="error" :closable="false"/><el-alert v-if="note" :title="note" type="info" :closable="false"/>
-<form class="pool-filters material-pool-controls" :inert="reads.busy.write" @submit.prevent="search">
+<form class="pool-filters material-pool-controls" :inert="reads.busy.write" @submit.prevent="applyFilters()">
  <el-popover v-model:visible="algorithmPopover" trigger="click" placement="bottom-start" :width="356">
   <template #reference><el-button class="algorithm-trigger" :disabled="blocked||!!confirm" :title="algorithmName" aria-label="选择算法"><span class="workspace-ellipsis">{{algorithmName||'选择算法'}}</span></el-button></template>
   <div class="algorithm-picker" role="group" aria-label="查找算法">
@@ -101,14 +122,15 @@ onMounted(()=>{
   </div>
  </el-popover>
  <template v-if="algorithm">
-  <el-input v-model="filters.query" aria-label="池素材名称" placeholder="搜索名称或素材 ID"/>
-  <NegativeCategorySelect v-model="filters.category_id" :categories="categories" :read-error="categoryError" label="负样本分类"/>
-  <el-select v-model="filters.review_status" aria-label="审核状态" placeholder="全部审核状态"><el-option label="全部审核状态" value=""/><el-option v-for="(label,value) in reviewLabels" :key="value" :label="label" :value="value"/></el-select>
-  <el-button native-type="submit" :disabled="reads.busy.pool||reads.busy.write">查询</el-button>
+  <el-input v-model="filters.query" aria-label="池素材名称" placeholder="搜索名称或素材 ID" @input="scheduleSearch"/>
+  <NegativeCategorySelect :model-value="filters.category_id" :categories="categories" :read-error="categoryError" label="负样本分类" @update:model-value="value=>{filters.category_id=value;applyFilters()}"/>
+  <el-select v-model="filters.review_status" aria-label="审核状态" placeholder="全部审核状态" @change="applyFilters()"><el-option label="全部审核状态" value=""/><el-option v-for="(label,value) in reviewLabels" :key="value" :label="label" :value="value"/></el-select>
+  <el-button native-type="submit">查询</el-button>
+  <el-button @click="resetFilters">重置</el-button>
   <el-popover trigger="click" placement="bottom-end" :width="380">
    <template #reference><el-button>更多筛选</el-button></template>
    <div class="pool-extra"><label>标注标签编码<el-input v-model="filters.label"/></label><label>加入时间<el-select v-model="filters.joined_days"><el-option label="全部" value=""/><el-option label="最近 7 天" value="7"/><el-option label="最近 30 天" value="30"/></el-select></label><label>目标标签编码<el-input v-model="filters.target_label" placeholder="多个编码用逗号分隔，需完整继承范围"/></label>
-    <div class="preview-actions"><el-button :disabled="reads.busy.pool||reads.busy.write" @click="search">应用筛选</el-button><el-button :disabled="reads.busy.pool||reads.busy.write" @click="load">刷新</el-button></div>
+    <div class="preview-actions"><el-button :disabled="reads.busy.write" @click="applyFilters(true)">应用筛选</el-button><el-button :disabled="reads.busy.pool||reads.busy.write" @click="load()">刷新</el-button></div>
    </div>
   </el-popover>
  </template>

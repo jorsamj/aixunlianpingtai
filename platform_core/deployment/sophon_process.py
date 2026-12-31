@@ -77,7 +77,7 @@ def _execute_scope(receipt, timeout, worker_pid, command):
                    "stopped": stopped}, stream)
 
 
-def run_stage(command, *, cwd, env, timeout, on_line):
+def run_stage(command, *, cwd, env, timeout=None, on_line):
     """Stream complete lines and verify cleanup, including a leaderless stage."""
     child_env = dict(os.environ if env is None else env)
     # Preserve the task runtime group token for cancellation/recovery.

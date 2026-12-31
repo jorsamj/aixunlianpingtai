@@ -842,6 +842,46 @@ test('a stale annotation tab cannot replace the formal GT saved by another tab',
   await other.screenshot({path: info.outputPath('annotation-formal-gt-conflict.png'), animations: 'disabled'});
 });
 
+test('Vue formal annotation keeps the material sample kind and dataset', async ({page, request}, info) => {
+  const project = await createMaterialProject(request, `标注队列样本范围-${Date.now()}`);
+  const positive = await uploadImage(request, project.id, 'positive-scope.bmp', [40, 70, 110]);
+  const negative = await uploadImage(request, project.id, 'negative-scope.bmp', [61, 89, 117]);
+  await uploadImage(request, project.id, 'unmarked-scope.bmp', [66, 91, 121]);
+  for (const [image, boxes] of [[positive, [{class_id:0,label:'person',x1:18,y1:14,x2:72,y2:64}]], [negative, []]]) {
+    const response = await request.post(`/api/projects/${project.id}/annotations/${image.id}`, {data:{
+      boxes, annotation_state:boxes.length ? 'annotated' : 'confirmed_empty', reviewed_label_codes:['person'],
+      expected_version:image.annotation_version, source_content_sha256:image.content_sha256,
+    }});
+    expect(response.ok(), await response.text()).toBe(true);
+  }
+  const library = `/app/#/projects/${project.id}/materials?sample_kind=positive&dataset_id=default`;
+  await page.goto(library);
+  await expect(page.locator('.material-card')).toHaveCount(1);
+  await page.getByRole('button', {name:'预览 positive-scope.bmp', exact:true}).click();
+  const drawer = page.locator('.el-dialog').filter({has:page.locator('.detail-overview')});
+  const readQueue = page.waitForRequest(req => new URL(req.url()).pathname === `/api/v61/projects/${project.id}/materials`);
+  await drawer.getByRole('button', {name:'标注', exact:true}).click();
+  const query = new URL((await readQueue).url()).searchParams;
+  expect(query.get('sample_kind')).toBe('positive');
+  expect(query.get('dataset_id')).toBe('default');
+  const queue = page.locator('.queue-list button');
+  await expect(queue).toHaveCount(1);
+  await expect(queue.first()).toHaveAccessibleName('positive-scope.bmp');
+  const editor = page.getByRole('region', {name:'正式人工标注编辑'});
+  const saved = page.waitForResponse(res => res.request().method() === 'POST' &&
+    new URL(res.url()).pathname === `/api/projects/${project.id}/annotations/${positive.id}`);
+  await editor.locator('.editor-objects article select').selectOption('vehicle');
+  expect((await saved).ok()).toBe(true);
+  await expect(editor.getByText('已自动保存正式标注', {exact:true})).toBeVisible();
+  await expect(queue).toHaveCount(1);
+  await page.getByRole('button', {name:'返回素材库', exact:true}).click();
+  await expect(page).toHaveURL(/materials\?.*sample_kind=positive.*dataset_id=default/);
+  await expect(drawer.getByRole('heading', {name:'positive-scope.bmp'})).toBeVisible();
+  await drawer.getByRole('button', {name:'关闭', exact:true}).click();
+  await expect(page.locator('.material-card')).toHaveCount(1);
+  await page.screenshot({path:info.outputPath('material-positive-return.png'), animations:'disabled'});
+});
+
 test('desktop Vue opens the exact selected annotation queue and restores selection',async({page,request},info)=>{
   const project=await createMaterialProject(request,`选择后直接标注-${Date.now()}`);
   const photo=await request.post(`/api/projects/${project.id}/images`,{multipart:{dataset_id:'default',files:{
@@ -867,7 +907,7 @@ test('desktop Vue opens the exact selected annotation queue and restores selecti
   const writesDuringBrowse=[];
   page.on('request',request=>{if(!['GET','HEAD'].includes(request.method()))writesDuringBrowse.push(request.method()+' '+new URL(request.url()).pathname)});
   await page.setViewportSize({width:1280,height:720});
-  const path=`/app/#/projects/${project.id}/materials?query=pick`;
+  const path=`/app/#/projects/${project.id}/materials?query=pick&dataset_id=default`;
   await page.goto(path);
   const cards=page.locator('.material-card');
   await expect(cards).toHaveCount(3);
@@ -948,7 +988,7 @@ test('desktop Vue opens the exact selected annotation queue and restores selecti
   expect(savedGT.boxes).toHaveLength(1);
   expect(savedGT.boxes[0]).toMatchObject({class_id:1,label:'vehicle'});
   await page.getByRole('button',{name:'返回素材库',exact:true}).first().click();
-  await expect(page).toHaveURL(/materials\?query=pick$/);
+  await expect(page).toHaveURL(/materials\?query=pick&dataset_id=default$/);
   await expect(page.locator('.material-card.is-selected')).toHaveCount(2);
   await expect(page.getByRole('checkbox',{name:'选择 pick-first.jpg',exact:true})).toBeChecked();
   await expect(page.getByRole('checkbox',{name:'选择 pick-second.bmp',exact:true})).toBeChecked();

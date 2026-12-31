@@ -13,7 +13,7 @@ test('node overview displays server facts, refreshes manually, filters locally a
   return route.fulfill({json:{ok:true,items:[],total:0,page:1,page_size:10,revision:1,templates:[]}});
  });
  await page.goto('/preview-fixture?vue_service_nodes=1');await page.waitForFunction(()=>window.fixtureReady);await page.evaluate(()=>window.setPage('服务节点只读总览'));
- await expect(page.getByRole('heading',{name:'服务节点与算力',exact:true})).toBeVisible();await expect(page.getByText('aarch64',{exact:false})).toBeVisible();await expect(page.getByText('已上报测试GPU',{exact:true})).toBeVisible();await page.getByText('任务占用与 Worker · 1 项持久任务',{exact:true}).click();await expect(page.getByText('isolated-task',{exact:false})).toBeVisible();await expect(page.getByText('MUST-NOT-RENDER',{exact:false})).toHaveCount(0);
+ await expect(page.getByRole('heading',{name:'服务节点与算力',exact:true})).toBeVisible();await page.getByText('连接与版本详情',{exact:true}).first().click();await expect(page.getByText('aarch64',{exact:false})).toBeVisible();await expect(page.getByText('已上报测试GPU',{exact:true})).toBeVisible();await page.getByText('任务占用与 Worker · 1 项持久任务',{exact:true}).click();await expect(page.getByText('isolated-task',{exact:false})).toBeVisible();await expect(page.getByText('MUST-NOT-RENDER',{exact:false})).toHaveCount(0);
  const card=page.getByRole('article',{name:'边缘计算节点',exact:true});await expect(card.getByLabel('管理员允许的能力')).toContainText('training');await expect(card.getByLabel('当前有效能力')).not.toContainText('training');await expect(card.getByLabel('当前可调度能力')).toContainText('未提供独立调度准入证据');
  await page.getByRole('textbox',{name:'搜索节点',exact:true}).fill('不存在');await expect(page.getByText('没有匹配的服务节点')).toBeVisible();expect(count).toBe(1);await page.getByRole('textbox',{name:'搜索节点',exact:true}).fill('');
  for(const width of [1366,768]){await page.setViewportSize({width,height:1000});await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);await page.screenshot({path:`../test-results/vue-catalog/service-nodes-${width}.png`,fullPage:true,animations:'disabled'})}
@@ -29,6 +29,33 @@ test('node overview displays server facts, refreshes manually, filters locally a
   await expect.poll(()=>count).toBe(2);await expect(refreshNodes).not.toHaveClass(/is-loading/);await expect(refreshNodes).toBeEnabled();
   await expect(page.getByRole('region',{name:'服务节点只读总览',exact:true})).toHaveAttribute('aria-busy','false');
   hold=true;let aborted=false;page.on('requestfailed',r=>{if(r.url().includes('/service-nodes'))aborted=true});await page.getByRole('button',{name:'刷新节点',exact:true}).click();await page.getByRole('button',{name:'返回服务节点与算力',exact:true}).click();await expect.poll(()=>aborted).toBe(true);expect(requests.every(r=>r.method==='GET')).toBe(true);expect(count).toBe(3);expect(errors).toEqual([]);await expect(page.getByRole('button',{name:'+ 新增厂商',exact:true})).toBeVisible();
+});
+
+test('node cards expose explicit single selection and refresh the snapshot while visible',async({page})=>{
+ await page.clock.install();
+ let reads=0;
+ await page.route('**/preview-fixture*',r=>r.fulfill({contentType:'text/html',body:fixture}));
+ await page.route('**/api/**',route=>{
+  const path=new URL(route.request().url()).pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
+  if(path==='/api/v63/service-nodes'){
+   reads++;
+   return route.fulfill({json:{items:[{node_id:'node-select',display_name:'可选节点',status:'ONLINE',resources:{gpu:{gpus:[]}}}],supported_capabilities:[]}});
+  }
+  return route.fulfill({json:{ok:true,items:[],page:1,page_size:10,total:0,revision:1,templates:[]}});
+ });
+ await page.goto('/preview-fixture?vue_service_nodes=1');
+ await page.waitForFunction(()=>window.fixtureReady);
+ await page.evaluate(()=>window.setPage('服务节点只读总览'));
+ const select=page.getByRole('button',{name:'选择为操作节点',exact:true});
+ await expect(select).toBeVisible();
+ await expect(page.getByText('已选择 0 个节点（单选）',{exact:true})).toBeVisible();
+ await select.click();
+ await expect(page.getByRole('button',{name:'当前操作节点',exact:true})).toHaveAttribute('aria-pressed','true');
+ await expect(page.getByText('已选择 1 个节点（单选）',{exact:true})).toBeVisible();
+ expect(reads).toBe(1);
+ await page.clock.fastForward(30_000);
+ await expect.poll(()=>reads).toBe(2);
 });
 
 test('node overview distinguishes forbidden, failed, and empty responses',async({page})=>{

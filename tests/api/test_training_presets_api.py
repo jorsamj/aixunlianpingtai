@@ -70,6 +70,7 @@ def test_an_administrator_saves_and_the_creation_page_consumes_the_policy(client
 def test_an_unlisted_account_is_refused_as_an_administrator(monkeypatch):
     import app as platform
     monkeypatch.setattr(platform, '_auth_test_bypass_enabled', lambda: False)
+    monkeypatch.setenv(platform.BUSINESS_ADMIN_POLICY_ENV, 'allowlist')
     monkeypatch.setenv(platform.TRAINING_PRESET_ADMINS_ENV, 'release-admin')
     request = SimpleNamespace(state=SimpleNamespace(changlian_user={'username': 'operator'}),
                               cookies={})
@@ -83,6 +84,30 @@ def test_an_unlisted_account_is_refused_as_an_administrator(monkeypatch):
     # Reading still works for the unlisted account, and it may not edit.
     monkeypatch.setenv(platform.TRAINING_PRESET_ADMINS_ENV, 'release-admin')
     assert platform._training_preset_actor(request, require_admin=False) == 'operator'
+
+
+def test_verified_platform_accounts_share_the_training_policy_capability(monkeypatch, tmp_path):
+    import app as platform
+
+    monkeypatch.setattr(platform, '_auth_test_bypass_enabled', lambda: False)
+    monkeypatch.setattr(platform, 'DATA_DIR', tmp_path)
+    monkeypatch.delenv(platform.BUSINESS_ADMIN_POLICY_ENV, raising=False)
+    monkeypatch.setenv(platform.TRAINING_PRESET_ADMINS_ENV, 'other-operator')
+    request = SimpleNamespace(state=SimpleNamespace(changlian_user={'username': 'operator'}), cookies={})
+    read = platform.read_training_presets(request)
+    assert read['actor'] == 'operator' and read['can_edit'] is True
+    saved = platform.write_training_presets({
+        'expected_revision': read['config']['revision'],
+        'modes': {'quick': {'first': {'epochs': 31}}},
+    }, request)
+    assert saved['config']['updated_by'] == 'operator'
+    assert saved['config']['modes']['quick']['first']['epochs'] == 31
+
+    monkeypatch.setenv(platform.BUSINESS_ADMIN_POLICY_ENV, 'invalid-value')
+    assert platform.read_training_presets(request)['can_edit'] is False
+    with pytest.raises(HTTPException) as error:
+        platform.write_training_presets({'expected_revision': saved['config']['revision'], 'modes': {}}, request)
+    assert error.value.status_code == 403
 
 
 def test_an_unauthenticated_write_is_refused(client, monkeypatch):

@@ -25,7 +25,7 @@ from fastapi import File, Form, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from filelock import FileLock, Timeout
 from platform_core.algorithms import project_current_version
-from platform_core.conversion import sha256_file, validate_target
+from platform_core.conversion import file_record, sha256_file, validate_target
 from platform_core.errors import PlatformError
 from platform_core.model_artifacts import ModelArtifactService, SUCCESSFUL_CONVERSION_STATUSES, delivery_artifact_quality_preflight
 from platform_core.performance_diagnostics import stage as performance_stage
@@ -50,6 +50,7 @@ class ConversionManagementDependencies:
     _DEPLOY_RESOURCES_WRITE_LOCK: Callable[..., Any]
     _algorithm_version_reference_fence: Callable[..., Any]
     _authorize_business_file_project: Callable[..., Any]
+    _authorize_external_publish_actor: Callable[..., Any]
     _builtin_deploy_resource_cache_meta: Callable[..., Any]
     _known_builtin_deploy_resources: Callable[..., Any]
     _builtin_deploy_resources: Callable[..., Any]
@@ -65,7 +66,6 @@ class ConversionManagementDependencies:
     _detect_local_deploy_resource: Callable[..., Any]
     _find_job_for_model: Callable[..., Any]
     _find_model_meta: Callable[..., Any]
-    _finish_background_conversion_detection: Callable[..., Any]
     _inspect_conversion_resource: Callable[..., Any]
     _load_saved_deploy_resources: Callable[..., Any]
     _read_deploy_resource_snapshot: Callable[..., Any]
@@ -73,7 +73,6 @@ class ConversionManagementDependencies:
     _remote_execution_transport_service: Callable[..., Any]
     _resolve_business_file: Callable[..., Any]
     _resolve_deploy_source: Callable[..., Any]
-    _run_background_conversion_detection: Callable[..., Any]
     _save_deploy_resources: Callable[..., Any]
     _storage_source_fence: Callable[..., Any]
     _storage_source_runtime_generation: Callable[..., Any]
@@ -108,6 +107,7 @@ class ConversionManagementDependencies:
     shared_task_repository: Callable[..., Any]
     storage_credentials: Callable[..., Any]
     storage_source_repository: Callable[..., Any]
+    training_history_context: Callable[..., Any]
     write_json: Callable[..., Any]
 
 
@@ -359,13 +359,50 @@ class ConversionManagementService:
             self.dependencies._save_deploy_resources(items)
             pending = self.dependencies._deploy_resource_public(observe(current))
         try:
-            thread = threading.Thread(target=self.dependencies._run_background_conversion_detection,
+            thread = threading.Thread(target=self._run_background_conversion_detection,
                 args=(resource_id, run_id), name='conversion-sdk-'+resource_id, daemon=True)
             thread.start()
         except Exception as error:
-            self.dependencies._finish_background_conversion_detection(resource_id, run_id, error)
+            self._finish_background_conversion_detection(resource_id, run_id, error)
             raise HTTPException(503, detail='无法启动SDK检测，请检查服务状态后重试') from error
         return pending
+
+    def _run_background_conversion_detection(self, resource_id: str, run_id: str):
+        error = None
+        try:
+            self.v39_detect_deploy_resource(resource_id, expected_run_id=run_id)
+        except Exception as exc:
+            error = exc
+        finally:
+            self._finish_background_conversion_detection(resource_id, run_id, error)
+
+    def _finish_background_conversion_detection(self, resource_id: str, run_id: str, error=None):
+        """Finalize the resource's own durable observation with a run-ID CAS."""
+        from platform_core.conversion_resource_detection import (
+            OBSERVATION_FIELDS, environment_fingerprint, resource_configuration_key,
+        )
+
+        with self.dependencies._DEPLOY_RESOURCES_WRITE_LOCK():
+            # Stale completions must not start a legacy credential migration.
+            items = self.dependencies.read_json(self.dependencies.DEPLOY_RESOURCES_FILE(), [])
+            if not isinstance(items, list):
+                return
+            current = next((row for row in items if isinstance(row, dict) and row.get('id') == resource_id), None)
+            if current is None:
+                return
+            running = current.get('detection_run') or {}
+            if running.get('id') != run_id or running.get('config_key') != resource_configuration_key(current):
+                return  # Edited resource, deleted/replaced run, or abandoned worker.
+            current.pop('detection_run', None)
+            if error is not None:
+                for field in OBSERVATION_FIELDS:
+                    current.pop(field, None)
+                current.update(status='error', targets=[], supported_chips=[],
+                    supported_precisions=[], detection_error=str(error)[:1200],
+                    last_checked_at=self.dependencies.now_iso(),
+                    detection_config_key=resource_configuration_key(current),
+                    detection_environment_fingerprint=environment_fingerprint(current))
+            self.dependencies._save_deploy_resources(items)
 
     @performance_stage("conversion.resource_read")
     def _read_resource_for_observation(self, resource_id: str):
@@ -449,18 +486,30 @@ class ConversionManagementService:
         from .model_provenance import is_external_version
         return is_external_version(version)
 
-    def _publication_facts(self, project_id: str, algorithm_id: str, version: Mapping[str, Any]) -> Dict[str, str]:
-        """Publication state comes from the formal publication repository, not external_version_id."""
-        external_id = str(version.get("external_version_id") or "").strip()
+    def _project_publication_statuses(self, project_id: str):
         try:
             from .external_algorithm_publish import ExternalPublicationRepository
             repository = ExternalPublicationRepository(Path(self.dependencies.DATA_DIR()), read_only=True)
-            publication = repository.publication(
-                str(project_id), str(algorithm_id), str(version.get("id") or ""),
-            )
+            return repository.publication_statuses(project_id)
         except Exception:
+            return None
+
+    def _selected_publication_status(self, project_id: str, algorithm_id: str, version_id: str):
+        try:
+            from .external_algorithm_publish import ExternalPublicationRepository
+            repository = ExternalPublicationRepository(Path(self.dependencies.DATA_DIR()), read_only=True)
+            publication = repository.publication(project_id, algorithm_id, version_id)
+        except Exception:
+            return None
+        return {(algorithm_id, version_id): publication.get("status") or "PENDING"} if publication else {}
+
+    @staticmethod
+    def _publication_facts(publications, algorithm_id: str, version: Mapping[str, Any]) -> Dict[str, str]:
+        """Publication state comes from the formal publication repository."""
+        if publications is None:
             return {"publication_status": "状态待核验", "publication_status_code": "UNKNOWN"}
-        if not publication:
+        status = publications.get((algorithm_id, str(version.get("id") or "")))
+        if not status:
             from .model_provenance import is_external_version
             if is_external_version(version):
                 # A genuine 新畅联 import owns its remote identity already; it was
@@ -469,7 +518,7 @@ class ConversionManagementService:
             # Local training with a readable publication store and no record is
             # simply not published yet (never "状态待核验").
             return {"publication_status": "未发布", "publication_status_code": "NOT_PUBLISHED"}
-        status = str(publication.get("status") or "PENDING").upper()
+        status = str(status).upper()
         labels = {
             "PUBLISHED": "已发布", "PENDING": "发布中", "PUBLISHING": "发布中",
             "PARTIAL": "部分发布", "FAILED": "发布失败", "UNKNOWN": "状态待核验",
@@ -833,10 +882,10 @@ class ConversionManagementService:
     def _source_size_mb(size_bytes: int) -> float:
         return round(int(size_bytes) / (1024 * 1024), 2)
 
-    def _deploy_source_catalog(self, project_id: str) -> Dict[str, Any]:
+    def _project_model_source_rows(self, models):
         items: List[Dict[str, Any]] = []
         blocked: List[Dict[str, Any]] = []
-        for m in self.dependencies.list_models_internal(project_id):
+        for m in models:
             ext = "." + str(m.get("type") or "").strip().lower().lstrip(".")
             if ext not in self._CONVERSION_SOURCE_SUFFIXES:
                 continue
@@ -856,94 +905,154 @@ class ConversionManagementService:
                 "size_mb": self._source_size_mb(resolved["size_bytes"]),
                 "label": m.get("name"),
             })
-        for a in self.dependencies.list_algorithms_internal(project_id):
-            current_version_id = str(a.get("current_version_id") or "")
-            versions = list(a.get("versions", []) or [])
-            versions.sort(key=lambda version: 0 if str(version.get("id") or "") == current_version_id else 1)
-            for v in versions:
-                resolved = self._resolve_version_source(v, verify_sha=False)
-                is_current = str(v.get("id") or "") == current_version_id
-                identity = f"version::{a.get('id')}::{v.get('id')}"
-                from .model_provenance import source_label, source_origin
-                model_source = source_origin(v)
-                source_facts = {
-                    "model_source": model_source,
-                    "model_source_label": source_label(v),
-                    "artifact_status": "已验证" if v.get("artifact_verified") is True else "待核验",
-                    **self._publication_facts(project_id, str(a.get("id") or ""), v),
-                }
-                if resolved["blocked_code"]:
-                    blocked.append({
-                        "id": identity, "kind": "algorithm_version",
-                        "name": v.get("model_name") or v.get("version_name"),
-                        "algorithm_id": a.get("id"), "algorithm_name": a.get("name"),
-                        "version_id": v.get("id"), "version_name": v.get("version_name"),
-                        "is_current_version": is_current,
-                        "source_origin": (
-                            "changlian_pretrained" if resolved.get("external") else "local_training"
-                        ),
-                        "qualification_status": "blocked",
-                        **source_facts,
-                        "label": f"{a.get('name')} / {v.get('version_name')}",
-                        **resolved,
-                    })
-                    continue
-                p = resolved["path"]
-                is_external = bool(resolved["external"])
-                historical_pt = is_external and resolved["suffix"] == ".pt"
-                current_suffix = "（当前）" if is_current else ""
-                items.append({
-                    "id": identity, "kind": "algorithm_version",
-                    "name": v.get("model_name") or p.name,
-                    "path": str(p), "type": resolved["suffix"].lstrip("."),
-                    "framework": (v.get("report", {}) or {}).get("framework")
-                    or v.get("pretrained_framework")
-                    or ("ultralytics" if resolved["suffix"] == ".pt" else ""),
-                    "job_id": v.get("job_id", ""), "config_path": "",
-                    "size_mb": self._source_size_mb(resolved["size_bytes"]),
-                    "algorithm_id": a.get("id"), "algorithm_name": a.get("name"),
-                    "version_id": v.get("id"), "version_name": v.get("version_name"),
-                    "is_current_version": is_current,
-                    "source_origin": "changlian_pretrained" if is_external else "local_training",
-                    "qualification_status": "ready",
-                    **source_facts,
-                    "label": (
-                        f"{a.get('name')} / {v.get('version_name')}{current_suffix} / "
-                        f"{p.name}{' · 新畅联历史PT' if historical_pt else ''}"
-                    ),
-                })
         return {"items": items, "blocked": blocked}
+
+    def _version_source_row(self, a, v, publications):
+        resolved = self._resolve_version_source(v, verify_sha=False)
+        is_current = str(v.get("id") or "") == str(a.get("current_version_id") or "")
+        identity = f"version::{a.get('id')}::{v.get('id')}"
+        from .model_provenance import source_label, source_origin
+        model_source = source_origin(v)
+        source_facts = {
+            "model_source": model_source,
+            "model_source_label": source_label(v),
+            "artifact_status": "已验证" if v.get("artifact_verified") is True else "待核验",
+            **self._publication_facts(publications, str(a.get("id") or ""), v),
+        }
+        if resolved["blocked_code"]:
+            return {
+                "id": identity, "kind": "algorithm_version",
+                "name": v.get("model_name") or v.get("version_name"),
+                "algorithm_id": a.get("id"), "algorithm_name": a.get("name"),
+                "version_id": v.get("id"), "version_name": v.get("version_name"),
+                "is_current_version": is_current,
+                "source_origin": (
+                    "changlian_pretrained" if resolved.get("external") else "local_training"
+                ),
+                "qualification_status": "blocked",
+                **source_facts,
+                "label": f"{a.get('name')} / {v.get('version_name')}",
+                **resolved,
+            }
+        p = resolved["path"]
+        is_external = bool(resolved["external"])
+        historical_pt = is_external and resolved["suffix"] == ".pt"
+        current_suffix = "（当前）" if is_current else ""
+        return {
+            "id": identity, "kind": "algorithm_version",
+            "name": v.get("model_name") or p.name,
+            "path": str(p), "type": resolved["suffix"].lstrip("."),
+            "framework": (v.get("report", {}) or {}).get("framework")
+            or v.get("pretrained_framework")
+            or ("ultralytics" if resolved["suffix"] == ".pt" else ""),
+            "job_id": v.get("job_id", ""), "config_path": "",
+            "size_mb": self._source_size_mb(resolved["size_bytes"]),
+            "algorithm_id": a.get("id"), "algorithm_name": a.get("name"),
+            "version_id": v.get("id"), "version_name": v.get("version_name"),
+            "is_current_version": is_current,
+            "source_origin": "changlian_pretrained" if is_external else "local_training",
+            "qualification_status": "ready",
+            **source_facts,
+            "label": (
+                f"{a.get('name')} / {v.get('version_name')}{current_suffix} / "
+                f"{p.name}{' · 新畅联历史PT' if historical_pt else ''}"
+            ),
+        }
+
+    def _deploy_source_catalog(self, project_id: str) -> Dict[str, Any]:
+        result = self._project_model_source_rows(self.dependencies.list_models_internal(project_id))
+        publications = self._project_publication_statuses(project_id)
+        for algorithm in self.dependencies.list_algorithms_internal(project_id):
+            current_id = str(algorithm.get("current_version_id") or "")
+            for version in sorted(algorithm.get("versions") or (), key=lambda row: str(row.get("id")) != current_id):
+                entry = self._version_source_row(algorithm, version, publications)
+                result["blocked" if entry.get("blocked_code") else "items"].append(entry)
+        return result
 
     def _deploy_source_models(self, project_id: str) -> List[Dict[str, Any]]:
         return self._deploy_source_catalog(project_id)["items"]
 
-    def _deploy_selected_algorithm_version(self, project_id: str, algorithm_id: str, version_id: str):
-        """Read one conversion source through the existing indexed algorithm store.
-
-    The source-model list is a separate browse API. Resolving an explicit
-    version must not enumerate every model, job.json or algorithm in a project.
-    """
-        from platform_core.algorithm_sql_store import AlgorithmSqlStore
-        self.dependencies.get_project(project_id)
-        algorithm = self.dependencies.algorithm_repository(project_id).read_one(str(algorithm_id))
-        if not algorithm:
-            return None, None
-        version = next((v for v in algorithm.get("versions", [])
-                        if str(v.get("id") or "") == str(version_id)), None)
-        if version and not version.get("report") and (version.get("job_id") or version.get("stored_path")):
-            # Preserve legacy lazy report projection, but only for this version.
-            version = dict(version)
+    def _hydrate_source_version(self, project_id: str, version):
+        if not version.get("report") and (version.get("job_id") or version.get("stored_path")):
             try:
-                path = Path(str(version.get("stored_path"))) if version.get("stored_path") else None
+                path = Path(str(version["stored_path"])) if version.get("stored_path") else None
                 report = self.dependencies.job_report(project_id, version.get("job_id") or "", path)
                 if report:
-                    version["report"] = report
+                    return {**version, "report": report}
             except Exception:
                 pass
-        return project_current_version(algorithm), version
+        return version
 
-    def v39_deploy_source_models(self, project_id: str):
-        return {"ok": True, **self._deploy_source_catalog(project_id)}
+    def _deploy_selected_algorithm_version(self, project_id: str, algorithm_id: str, version_id: str):
+        self.dependencies.get_project(project_id)
+        store = self.dependencies.algorithm_repository(project_id)
+        # Indexed single-version SQL is the fast path. Only repositories that
+        # do not expose that capability use selected-algorithm read_one; SQLite
+        # index misses are authoritative 404s and never trigger a second read.
+        # Neither branch may browse the project-wide source catalogue or every
+        # project algorithm.
+        direct = getattr(store, "conversion_source_version", None)
+        if callable(direct):
+            algorithm, version = direct(algorithm_id, version_id)
+        else:
+            selected = store.read_one(str(algorithm_id))
+            version = next((v for v in (selected or {}).get("versions", [])
+                            if str(v.get("id") or "") == str(version_id)), None)
+            if version:
+                algorithm = {"id": selected.get("id"), "name": selected.get("name"),
+                             "current_version_id": selected.get("current_version_id")}
+            else:
+                algorithm, version = None, None
+        if not version:
+            return None, None
+        if not algorithm.get("current_version_id"):
+            # Older projects without an explicit current pointer still use the
+            # original eligibility-based projection for this one algorithm.
+            algorithm = project_current_version(store.read_one(algorithm_id) or algorithm)
+        return algorithm, self._hydrate_source_version(project_id, version)
+
+    def v39_deploy_source_models(self, project_id: str, *, source_id="", search="", offset=0, limit=None):
+        self.dependencies._authorize_business_file_project(project_id)
+        if not source_id and limit is None:
+            return {"ok": True, **self._deploy_source_catalog(project_id)}
+        if source_id.startswith("version::"):
+            identity = source_id.split("::")
+            if len(identity) != 3 or not identity[1] or not identity[2]:
+                return {"ok": True, "items": [], "blocked": []}
+            _, algorithm_id, version_id = identity
+            algorithm, version = self._deploy_selected_algorithm_version(project_id, algorithm_id, version_id)
+            if not version:
+                return {"ok": True, "items": [], "blocked": []}
+            publication = self._selected_publication_status(project_id, algorithm_id, version_id)
+            entry = self._version_source_row(algorithm, version, publication)
+            return {"ok": True, "items": [], "blocked": [entry]} if entry.get("blocked_code") else {
+                "ok": True, "items": [entry], "blocked": [],
+            }
+
+        if source_id and not source_id.startswith("model::"):
+            return {"ok": True, "items": [], "blocked": []}
+        models = [model for model in self.dependencies.list_models_internal(project_id)
+                  if "." + str(model.get("type") or "").strip().lower().lstrip(".") in self._CONVERSION_SOURCE_SUFFIXES]
+        if source_id:
+            matching_models = [model for model in models if f"model::{model.get('name')}" == source_id]
+            return {"ok": True, **self._project_model_source_rows(matching_models)}
+
+        term = search.strip().lower()
+        models = [model for model in models if term in f"{model.get('name', '')} {model.get('framework', '')}".lower()]
+        page_models = models[offset:offset + limit + 1]
+        store = self.dependencies.algorithm_repository(project_id)
+        versions = store.conversion_source_page(
+            term, offset=max(0, offset - len(models)), limit=limit + 1 - len(page_models),
+        ) if len(page_models) <= limit else []
+        result = self._project_model_source_rows(page_models[:limit])
+        if versions:
+            publications = self._project_publication_statuses(project_id)
+            for algorithm, version in versions[:max(0, limit - len(page_models))]:
+                version = self._hydrate_source_version(project_id, version)
+                entry = self._version_source_row(algorithm, version, publications)
+                result["blocked" if entry.get("blocked_code") else "items"].append(entry)
+        next_offset = offset + limit if len(page_models) + len(versions) > limit else None
+        return {"ok": True, **result, "next_offset": next_offset}
 
     def _deploy_job_dir(self, project_id: str, job_id: str) -> Path:
         return self.dependencies.deploy_root(project_id)/"jobs"/job_id
@@ -1028,6 +1137,8 @@ class ConversionManagementService:
             result["status"] = "stopped"
         elif durable.status is TaskStatus.FAILED:
             result["status"] = "failed"
+        elif durable.status is TaskStatus.PARTIAL_SUCCESS and str(job.get("status") or "").lower() == "candidate_ready":
+            result["status"] = "candidate_ready"
         return result
 
     def _safe_extract_zip(self, zf: zipfile.ZipFile, dst: Path) -> None:
@@ -1045,6 +1156,8 @@ class ConversionManagementService:
         jd=self._deploy_job_dir(project_id,job_id); jf=jd/"job.json"; job=self.dependencies.read_json(jf,{})
         resource=self.dependencies._deploy_resource_by_id(str(job.get("resource_id") or "")); base=str(resource.get("base_url") or "").rstrip("/"); key=str(resource.get("api_key") or "")
         try:
+            if str(job.get("status") or "").lower() in {"candidate_ready", "done", "blocked_by_hardware", "failed", "stopped", "cancelled"}:
+                return
             if admission is None and all(self.dependencies._deploy_job_version_identity(job)):
                 raise HTTPException(409, detail="版本转换缺少原远端发送预约")
             source_raw = str(job.get("source_path") or "").strip()
@@ -1052,35 +1165,47 @@ class ConversionManagementService:
             if source is None or not source.is_file():
                 raise ValueError("远程转换源模型不存在或不是有效文件，请检查任务源文件")
             params = job.get("params") or {}
-            # Path("") becomes "."; an absent optional config is not a file.
-            config_raw = str(params.get("config_path") or "").strip()
-            cfg = Path(config_raw).expanduser() if config_raw else None
-            if cfg is not None and not cfg.is_file():
-                raise ValueError("远程转换配置文件不存在或不是有效文件，请检查 config_path")
-            files={"source_model":(source.name,source.open("rb"),"application/octet-stream")}
-            cfg_fp=None
-            if cfg is not None: cfg_fp=cfg.open("rb"); files["config_file"]=(cfg.name,cfg_fp,"application/octet-stream")
-            cal_dir=Path(job.get("calibration_dir") or "") if job.get("calibration_dir") else None
-            cal_zip=None
-            if cal_dir and cal_dir.exists():
-                cal_zip=jd/"calibration.zip"
-                with zipfile.ZipFile(cal_zip,"w",zipfile.ZIP_DEFLATED) as zf:
-                    for p in cal_dir.rglob("*"):
-                        if p.is_file(): zf.write(p,p.relative_to(cal_dir))
-                files["calibration_zip"]=(cal_zip.name,cal_zip.open("rb"),"application/zip")
-            job.update({"status":"running","stage":"上传到转换服务器","progress":5,"message":"正在上传源模型","updated_at":self.dependencies.now_iso()});self.dependencies._write_job_json(jf,job)
-            try:
-                if admission is not None:
-                    self._record_conversion_effect(admission, "remote-send", job_id)
-                r=requests.post(base+"/api/deploy/convert",headers={"X-API-Key":key},files=files,data={"target":job.get("target"),"params_json":json.dumps(params,ensure_ascii=False),"source_trace_json":json.dumps(job.get("source_trace") or {},ensure_ascii=False)},timeout=600)
-            finally:
-                for v in files.values():
-                    try:v[1].close()
-                    except OSError:pass
-            if not r.ok: raise RuntimeError(f"远程创建任务失败 HTTP {r.status_code}: {r.text[:1000]}")
-            rid=r.json().get("job_id"); job["remote_job_id"]=rid; job["stage"]="远程转换中"; job["progress"]=8;self.dependencies._write_job_json(jf,job)
+            rid=str(job.get("remote_job_id") or "")
             if not rid:
-                raise RuntimeError("远端转换请求未返回任务 ID")
+                # Persist the client-side identity before upload so reconnect or
+                # crash recovery never submits a second remote conversion.
+                rid=job_id
+                job.update({"remote_job_id":rid,"remote_upload_attempted":True,"status":"running","stage":"上传到转换服务器","progress":5,"message":"正在上传源模型","updated_at":self.dependencies.now_iso()});self.dependencies._write_job_json(jf,job)
+                # Path("") becomes "."; an absent optional config is not a file.
+                config_raw = str(params.get("config_path") or "").strip()
+                cfg = Path(config_raw).expanduser() if config_raw else None
+                if cfg is not None and not cfg.is_file():
+                    raise ValueError("远程转换配置文件不存在或不是有效文件，请检查 config_path")
+                files={"source_model":(source.name,source.open("rb"),"application/octet-stream")}
+                cfg_fp=None
+                if cfg is not None: cfg_fp=cfg.open("rb"); files["config_file"]=(cfg.name,cfg_fp,"application/octet-stream")
+                cal_dir=Path(job.get("calibration_dir") or "") if job.get("calibration_dir") else None
+                cal_zip=None
+                if cal_dir and cal_dir.exists():
+                    cal_zip=jd/"calibration.zip"
+                    with zipfile.ZipFile(cal_zip,"w",zipfile.ZIP_DEFLATED) as zf:
+                        for p in cal_dir.rglob("*"):
+                            if p.is_file(): zf.write(p,p.relative_to(cal_dir))
+                    files["calibration_zip"]=(cal_zip.name,cal_zip.open("rb"),"application/zip")
+                try:
+                    if admission is not None:
+                        self._record_conversion_effect(admission, "remote-send", job_id)
+                    r=requests.post(base+"/api/deploy/convert",headers={"X-API-Key":key},files=files,data={"target":job.get("target"),"params_json":json.dumps(params,ensure_ascii=False),"source_trace_json":json.dumps(job.get("source_trace") or {},ensure_ascii=False),"client_job_id":rid},timeout=600)
+                finally:
+                    for v in files.values():
+                        try:v[1].close()
+                        except OSError:pass
+                if not r.ok: raise RuntimeError(f"远程创建任务失败 HTTP {r.status_code}: {r.text[:1000]}")
+                returned=r.json().get("job_id")
+                if not returned:
+                    raise RuntimeError("远端转换请求未返回任务 ID")
+                if str(returned) != rid:
+                    rid=str(returned)
+                    job["remote_job_id"]=rid
+                    job["remote_job_id_rebound"]=True
+                job["stage"]="远程转换中"; job["progress"]=8;self.dependencies._write_job_json(jf,job)
+            else:
+                job.update({"remote_upload_attempted":True,"status":"running","stage":"远程转换中","progress":8,"updated_at":self.dependencies.now_iso()});self.dependencies._write_job_json(jf,job)
             while True:
                 cur=self.dependencies.read_json(jf,{})
                 if cur.get("cancel_requested"):
@@ -1093,12 +1218,71 @@ class ConversionManagementService:
                 lr=requests.get(base+f"/api/deploy/jobs/{rid}/log",headers={"X-API-Key":key},timeout=15)
                 if lr.ok:(jd/"convert.log").write_text(lr.text,encoding="utf-8",errors="ignore")
                 cur=self.dependencies.read_json(jf,{})
-                cur.update(status=remote.get("status",cur.get("status")),stage=remote.get("stage",cur.get("stage")),progress=remote.get("progress",cur.get("progress",0)),message=remote.get("message",cur.get("message")),error=remote.get("error",""),updated_at=self.dependencies.now_iso(),remote_status=remote)
+                if remote.get("status") == "candidate_ready":
+                    cur.update(stage=remote.get("stage",cur.get("stage")),progress=remote.get("progress",cur.get("progress",0)),message=remote.get("message",cur.get("message")),error="",updated_at=self.dependencies.now_iso(),remote_status=remote)
+                else:
+                    diagnostic_fields = {key: remote[key] for key in ("error_code", "solution")
+                                         if key in remote}
+                    remote_public = {key: value for key, value in remote.items()
+                                     if key not in {"sophon_failure_diagnostic",
+                                                    "sophon_quality_warning"}}
+                    cur.update(status=remote.get("status",cur.get("status")),stage=remote.get("stage",cur.get("stage")),progress=remote.get("progress",cur.get("progress",0)),message=remote.get("message",cur.get("message")),error=remote.get("error",""),updated_at=self.dependencies.now_iso(),remote_status=remote_public, **diagnostic_fields)
+                    if (str(remote.get("status") or "").lower() == "failed"
+                            or "sophon_failure_diagnostic" in remote):
+                        from platform_core.deployment.sophon_remote_diagnostic import (
+                            validate_remote_failure_diagnostic,
+                        )
+                        validated = validate_remote_failure_diagnostic(
+                            remote, expected_job_id=rid)
+                        if validated is not None and str(remote.get("status") or "").lower() == "failed":
+                            cur["sophon_failure_diagnostic"] = validated["diagnostic"]
+                            if validated["quality_warning"] is not None:
+                                cur["sophon_quality_warning"] = validated["quality_warning"]
+                            else:
+                                cur.pop("sophon_quality_warning", None)
+                        else:
+                            cur.pop("sophon_failure_diagnostic", None)
+                            cur.pop("sophon_quality_warning", None)
                 self.dependencies._write_job_json(jf,cur)
-                if remote.get("status") in {"done","failed","stopped"}: break
+                if remote.get("status") in {"done","failed","stopped","candidate_ready"}: break
                 time.sleep(2)
             cur=self.dependencies.read_json(jf,{})
-            if cur.get("status")=="done":
+            if str(remote.get("status") or "").lower()=="candidate_ready":
+                zr=requests.get(base+f"/api/deploy/jobs/{rid}/artifacts.zip",headers={"X-API-Key":key},timeout=600)
+                if not zr.ok: raise RuntimeError("远程候选已生成，但候选证据下载失败："+zr.text[:800])
+                from platform_core.remote_conversion_runtime import validate_remote_candidate_artifacts
+                import tempfile
+                with tempfile.TemporaryDirectory(prefix="remote-candidate-",dir=jd) as temporary:
+                    staged=Path(temporary)
+                    zp=jd/"remote_artifacts.zip";zp.write_bytes(zr.content)
+                    try:
+                        with zipfile.ZipFile(zp,"r") as zf:self._safe_extract_zip(zf,staged)
+                    finally:
+                        zp.unlink(missing_ok=True)
+                    public,_=validate_remote_candidate_artifacts(staged,cur,expected_job_id=rid,remote=remote)
+                    ad=jd/"artifacts";ad.mkdir(exist_ok=True)
+                    for p in staged.rglob("*"):
+                        if p.is_file():
+                            target=ad/p.relative_to(staged);target.parent.mkdir(parents=True,exist_ok=True)
+                            os.replace(p,target)
+                outputs=[]
+                for p in (jd/"artifacts").rglob("*"):
+                    if p.is_file():
+                        outputs.append({"name":p.name,"path":str(p),"rel":p.relative_to(jd).as_posix(),
+                                        "size_mb":round(p.stat().st_size/1024/1024,3),
+                                        "size_bytes":p.stat().st_size,"sha256":sha256_file(p)})
+                received_at=datetime.now(timezone.utc).isoformat()
+                cur.update(status="candidate_ready",progress=100,stage=remote.get("stage") or "候选已生成",
+                           message=remote.get("message") or "候选已生成 · 数值对照有差异",
+                           error="",error_code="",solution="",
+                           conversion_status="candidate_ready",validation_status="candidate_unverified",
+                           hardware_verified=False,runtime_verified=False,
+                           sophon_quality_warning=public["quality_warning"],sophon_candidate=public,
+                           outputs=outputs,finished_at=received_at,conversion_finished_at=received_at,
+                           manifest_path="",manifest_digest="",manifest_integrity={},
+                           updated_at=self.dependencies.now_iso())
+                self.dependencies._write_job_json(jf,cur)
+            elif cur.get("status")=="done":
                 zr=requests.get(base+f"/api/deploy/jobs/{rid}/artifacts.zip",headers={"X-API-Key":key},timeout=600)
                 if not zr.ok: raise RuntimeError("远程转换完成，但部署产物下载失败："+zr.text[:800])
                 zp=jd/"remote_artifacts.zip";zp.write_bytes(zr.content);ad=jd/"artifacts";ad.mkdir(exist_ok=True)
@@ -1121,7 +1305,7 @@ class ConversionManagementService:
                 request_external_auto_publish_for_conversion_if_enabled(
                     data_dir=self.dependencies.DATA_DIR(), project_id=project_id, conversion_job=cur,
                 )
-            if admission is not None and remote.get("status") in {"done", "failed", "stopped"}:
+            if admission is not None and remote.get("status") in {"done", "failed", "stopped", "candidate_ready"}:
                 receipt = self.dependencies.read_json(jf, {})
                 if receipt.get("remote_job_id") == rid and receipt.get("status") == remote.get("status"):
                     proof = {"remote_job_id": rid, "remote_status": remote["status"]}
@@ -1134,6 +1318,13 @@ class ConversionManagementService:
             self.dependencies.DEPLOY_REMOTE_THREADS().pop(job_id,None)
 
     def v39_create_deploy_job(self, project_id: str, payload: DeployJobReq, *, diagnostic_files=None):
+        if payload.sophon_quality_confirmation is not None:
+            if diagnostic_files is not None:
+                raise HTTPException(status_code=422, detail="人工确认续转不接受诊断图片")
+            return self._create_sophon_quality_continuation(project_id, payload)
+        return self._create_deploy_job_idempotent(project_id, payload, diagnostic_files=diagnostic_files)
+
+    def _create_deploy_job_idempotent(self, project_id: str, payload: DeployJobReq, *, diagnostic_files=None):
         if not payload.request_id:
             return self._v39_create_deploy_job_with_version_fence(project_id, payload)
         job_id = self._deploy_request_job_id(project_id, payload.request_id)
@@ -1203,9 +1394,492 @@ class ConversionManagementService:
         return hashlib.sha256(f"conversion\x00{project_id}\x00{request_id}".encode("utf-8")).hexdigest()[:24]
 
     def _deploy_request_identity(self, payload: DeployJobReq) -> str:
-        canonical = payload.model_dump(mode="json", exclude={"request_id"})
+        excluded = {"request_id"}
+        if payload.sophon_quality_confirmation is None:
+            excluded.add("sophon_quality_confirmation")
+        canonical = payload.model_dump(mode="json", exclude=excluded)
         return hashlib.sha256(json.dumps(canonical, ensure_ascii=False, sort_keys=True,
             separators=(",", ":")).encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def _sophon_clean_params(params: Mapping[str, Any] | None) -> dict:
+        return {key: value for key, value in dict(params or {}).items()
+                if key not in {"sophon_resume_onnx_from", "sophon_resume_bmodel_from",
+                               "sophon_diagnostic_sha256"}}
+
+    def _sophon_quality_context(self, project_id: str, original_job_id: str) -> dict:
+        from platform_core.deployment import sophon_quality as quality
+        from platform_core.deployment.sophon_checkpoint import CHECKPOINT
+
+        if not isinstance(original_job_id, str) or not re.fullmatch(r"(?:[0-9a-f]{12}|[0-9a-f]{24})", original_job_id):
+            raise HTTPException(status_code=422, detail="Sophon 人工续转需要原任务 ID")
+        task = self.dependencies.shared_task_repository().get(original_job_id)
+        if (task is None or task.project_id != project_id or task.kind is not TaskKind.MODEL_CONVERSION
+                or task.status is not TaskStatus.FAILED or task.attempt < 1 or not task.result_ref):
+            raise HTTPException(status_code=409, detail="没有同项目的已失败转换尝试可供人工确认续转")
+        prior_dir = self._deploy_job_dir(project_id, original_job_id)
+        prior_job = self._read_deploy_job(project_id, original_job_id)
+        if (str(prior_job.get("target") or "").lower() != "sophon"
+                or str(prior_job.get("status") or "").lower() != "failed"
+                or prior_job.get("error_code") != "SOPHON_TRANSFORM_NUMERIC_FAILED"):
+            raise HTTPException(status_code=409, detail="原任务不是可人工确认续转的算能质量对照失败")
+        raw_exception = prior_job.get("quality_exception")
+        if not isinstance(raw_exception, dict):
+            raise HTTPException(status_code=409, detail="原任务缺少结构化质量异常证据，无法人工确认续转")
+        try:
+            exception = quality.validate_exception(raw_exception)
+        except ValueError as error:
+            raise HTTPException(status_code=409, detail=f"原任务质量异常证据无效：{error}") from error
+        if (exception.get("original_job_id") != original_job_id
+                or int(exception.get("attempt") or 0) != int(task.attempt)
+                or exception.get("original_error_code") != "SOPHON_TRANSFORM_NUMERIC_FAILED"):
+            raise HTTPException(status_code=409, detail="质量异常与原任务或尝试身份不一致")
+        receipt = self.dependencies.shared_task_artifacts().read_json(
+            original_job_id, task.result_ref, default={},
+        )
+        record = receipt.get("sophon_onnx_checkpoint") or {}
+        checkpoint = prior_dir / "work" / CHECKPOINT
+        if (receipt.get("job_id") != original_job_id or record.get("attempt") != task.attempt
+                or not checkpoint.is_file() or checkpoint.is_symlink()
+                or checkpoint.resolve() != prior_dir.resolve() / "work" / CHECKPOINT
+                or checkpoint.stat().st_size > 262_144):
+            raise HTTPException(status_code=409, detail="原任务缺少与本次尝试绑定的有效 ONNX 检查点")
+        digest = sha256_file(checkpoint)
+        if (record.get("sha256") != digest or record.get("size_bytes") != checkpoint.stat().st_size):
+            raise HTTPException(status_code=409, detail="ONNX 检查点与原转换尝试的正式回执不匹配")
+        try:
+            evidence = json.loads(checkpoint.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as error:
+            raise HTTPException(status_code=409, detail="ONNX 检查点无法读取") from error
+        identity = evidence.get("identity") if isinstance(evidence, dict) else None
+        if (not isinstance(identity, dict)
+                or evidence.get("job_id") != original_job_id or evidence.get("attempt") != task.attempt
+                or identity.get("project_id") != project_id
+                or identity.get("source_id") != prior_job.get("source_id")
+                or identity.get("resource_id") != prior_job.get("resource_id")
+                or identity.get("source_trace") != prior_job.get("source_trace")):
+            raise HTTPException(status_code=409, detail="ONNX 检查点身份与原任务、项目或参数不一致")
+        try:
+            identity_digest = quality.digest(identity)
+        except (TypeError, ValueError) as error:
+            raise HTTPException(status_code=409, detail="ONNX 检查点身份无法规范化") from error
+        if identity_digest != exception.get("checkpoint_identity_sha256"):
+            raise HTTPException(status_code=409, detail="质量异常证据与当前检查点身份不一致")
+        onnx_record = evidence.get("onnx") or {}
+        if not isinstance(onnx_record, dict) or not onnx_record.get("name"):
+            raise HTTPException(status_code=409, detail="ONNX 检查点缺少源模型身份")
+        source_onnx = checkpoint.parent / str(onnx_record["name"])
+        if (source_onnx.is_symlink() or not source_onnx.is_file()
+                or file_record(source_onnx) != onnx_record):
+            raise HTTPException(status_code=409, detail="ONNX 检查点源文件缺失或身份已变化")
+        decision_id = quality.decision_id(
+            project_id, original_job_id, task.attempt, exception["failure_digest"], digest,
+        )
+        return {
+            "job": prior_job, "task": task, "directory": prior_dir, "receipt": receipt,
+            "checkpoint": checkpoint, "checkpoint_sha256": digest,
+            "checkpoint_identity_sha256": identity_digest, "exception": exception,
+            "decision_id": decision_id,
+        }
+
+    def _sophon_quality_confirmation_request(self, project_id: str, payload: DeployJobReq) -> dict:
+        from platform_core.deployment import sophon_quality as quality
+
+        confirmation = payload.sophon_quality_confirmation
+        if not isinstance(confirmation, dict):
+            raise HTTPException(status_code=422, detail="Sophon 人工确认请求格式无效")
+        if (str(payload.target or "").lower() != "sophon" or not payload.request_id
+                or not re.fullmatch(r"[A-Za-z0-9_-]{12,80}", str(payload.request_id))):
+            raise HTTPException(status_code=422, detail="Sophon 人工续转需要目标、原任务 ID 和请求 ID")
+        params = dict(payload.params or {})
+        original_job_id = confirmation.get("original_job_id")
+        if (not isinstance(original_job_id, str)
+                or not re.fullmatch(r"(?:[0-9a-f]{12}|[0-9a-f]{24})", original_job_id)):
+            raise HTTPException(status_code=422, detail="Sophon 人工续转需要有效的原任务 ID")
+        if (params.get("sophon_resume_bmodel_from") is not None
+                or params.get("sophon_diagnostic_sha256") is not None
+                or params.get("sophon_resume_onnx_from") != original_job_id):
+            raise HTTPException(status_code=422, detail="人工确认续转只允许复用原任务的 ONNX 检查点")
+        attempt = confirmation.get("attempt")
+        failure_digest = confirmation.get("failure_digest")
+        checkpoint_sha256 = confirmation.get("checkpoint_sha256")
+        if (type(attempt) is not int or attempt < 1
+                or not quality.is_digest(failure_digest)
+                or not quality.is_digest(checkpoint_sha256)):
+            raise HTTPException(status_code=409, detail="人工确认与当前原任务失败证据或检查点身份不一致")
+        try:
+            quality.validate_confirmation_payload(
+                confirmation, original_job_id=original_job_id, attempt=attempt,
+                failure_digest=failure_digest, checkpoint_sha256=checkpoint_sha256,
+            )
+            decision = quality.decision_id(project_id, original_job_id, attempt,
+                                           failure_digest, checkpoint_sha256)
+        except (TypeError, ValueError) as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        return {
+            "confirmation": confirmation, "params": params,
+            "original_job_id": original_job_id, "attempt": attempt,
+            "failure_digest": failure_digest,
+            "checkpoint_sha256": checkpoint_sha256, "decision_id": decision,
+        }
+
+    def _existing_sophon_quality_continuation_locked(
+        self, project_id: str, payload: DeployJobReq, request: dict,
+        job_dir: Path, decision: str, *, reconcile: bool = True,
+    ) -> dict | None:
+        from platform_core.deployment import sophon_quality as quality
+
+        existing = quality.read_decision(job_dir, decision)
+        if existing is None:
+            return None
+        if (existing.get("project_id") != project_id
+                or existing.get("original_job_id") != request["original_job_id"]
+                or int(existing.get("original_attempt") or 0) != request["attempt"]
+                or existing.get("failure_digest") != request["failure_digest"]
+                or existing.get("checkpoint_sha256") != request["checkpoint_sha256"]):
+            raise HTTPException(status_code=409, detail="人工续转决策记录与原任务身份不一致")
+        if existing.get("request_identity") != self._deploy_request_identity(payload):
+            raise HTTPException(status_code=409, detail="人工续转决策记录与请求身份不一致")
+        stored_job_id = str(existing.get("job_id") or "")
+        stored_request_id = str(existing.get("request_id") or "")
+        status = existing.get("status")
+        if status == "creating":
+            if not stored_job_id and stored_request_id:
+                stored_job_id = self._deploy_request_job_id(project_id, stored_request_id)
+            target_dir = self._deploy_job_dir(project_id, stored_job_id) if stored_job_id else None
+            if target_dir is not None and (target_dir / "job.json").is_file():
+                job = self._read_deploy_job(project_id, stored_job_id)
+                if (job.get("project_id") != project_id
+                        or (stored_request_id and job.get("request_id") != stored_request_id)
+                        or (existing.get("request_identity") and job.get("request_identity")
+                            and job.get("request_identity") != existing.get("request_identity"))):
+                    raise HTTPException(status_code=409, detail="人工续转任务受理回执与决策身份不一致")
+                if reconcile:
+                    existing.update(status="created", job_id=stored_job_id,
+                                    request_id=job.get("request_id") or stored_request_id,
+                                    updated_at=self.dependencies.now_iso())
+                    quality.write_decision(job_dir, decision, existing)
+                return {
+                    "ok": True, "job": job, "idempotent": True,
+                    "quality_continuation": {
+                        "decision_id": decision, "action": quality.ACTION, "reused": True,
+                    },
+                }
+            raise HTTPException(
+                status_code=409,
+                detail="人工续转受理结果未知，请按原任务、决策与原请求 ID 只读回查，不能重复提交创建",
+            )
+        if status != "created" or not stored_job_id:
+            raise HTTPException(status_code=409, detail="人工续转决策尚未完成，不能重复创建任务")
+        target_dir = self._deploy_job_dir(project_id, stored_job_id)
+        if not (target_dir / "job.json").is_file():
+            raise HTTPException(status_code=409, detail="人工续转已登记但目标任务回执缺失，请核对原任务记录")
+        job = self._read_deploy_job(project_id, stored_job_id)
+        if (job.get("project_id") != project_id
+                or (stored_request_id and job.get("request_id") != stored_request_id)
+                or (existing.get("request_identity") and job.get("request_identity")
+                    and job.get("request_identity") != existing.get("request_identity"))):
+            raise HTTPException(status_code=409, detail="人工续转任务受理回执与决策身份不一致")
+        return {
+            "ok": True, "job": job, "idempotent": True,
+            "quality_continuation": {
+                "decision_id": decision, "action": quality.ACTION, "reused": True,
+            },
+        }
+
+    def _existing_sophon_quality_decision(self, project_id: str, job: dict, task, receipt: dict | None) -> dict | None:
+        from platform_core.deployment import sophon_quality as quality
+
+        job = job if isinstance(job, dict) else {}
+        job_id = str(job.get("id") or "")
+        raw_exception = job.get("quality_exception")
+        if (not job_id or task is None or task.project_id != project_id
+                or task.kind is not TaskKind.MODEL_CONVERSION
+                or task.status is not TaskStatus.FAILED or task.attempt < 1 or not task.result_ref):
+            return None
+        try:
+            exception = quality.validate_exception(raw_exception)
+        except ValueError:
+            return None
+        if (exception.get("original_job_id") != job_id
+                or int(exception.get("attempt") or 0) != int(task.attempt)):
+            return None
+        receipt = receipt if isinstance(receipt, dict) else {}
+        record = receipt.get("sophon_onnx_checkpoint") or {}
+        checkpoint_sha = str(record.get("sha256") or "")
+        if (receipt.get("job_id") != job_id or record.get("attempt") != task.attempt
+                or not quality.is_digest(checkpoint_sha)):
+            return None
+        try:
+            decision_id = quality.decision_id(
+                project_id, job_id, task.attempt, exception["failure_digest"], checkpoint_sha,
+            )
+            decision = quality.read_decision(self._deploy_job_dir(project_id, job_id), decision_id)
+        except (HTTPException, OSError, ValueError):
+            return None
+        if decision is None:
+            return None
+        if (decision.get("project_id") != project_id
+                or decision.get("original_job_id") != job_id
+                or int(decision.get("original_attempt") or 0) != int(task.attempt)
+                or decision.get("failure_digest") != exception["failure_digest"]
+                or decision.get("checkpoint_sha256") != checkpoint_sha):
+            return None
+        existing_job_id = None
+        candidate = str(decision.get("job_id") or "")
+        if decision.get("status") in {"created", "creating"} and candidate:
+            try:
+                target_dir = self._deploy_job_dir(project_id, candidate)
+                if (target_dir / "job.json").is_file():
+                    target = self.dependencies.read_json(target_dir / "job.json", {})
+                    if (target.get("project_id") == project_id
+                            and str(target.get("id") or "") == candidate
+                            and (not decision.get("request_id")
+                                 or target.get("request_id") == decision.get("request_id"))):
+                        existing_job_id = candidate
+            except Exception:
+                existing_job_id = None
+        return {
+            "decision": decision, "decision_id": decision_id,
+            "decision_status": decision.get("status"),
+            "existing_job_id": existing_job_id,
+            "exception": exception, "checkpoint_record": record,
+        }
+
+    def _sophon_quality_visible_exception(self, exception: dict) -> dict:
+        return {key: exception.get(key) for key in (
+            "schema", "category", "stage", "sample_id", "output_name", "metric", "details",
+            "failed_tensor", "official_transform_status", "official_tolerance", "sdk_version",
+            "original_error_code", "original_message", "failure_digest", "preserved_failure",
+            "hardware_verified", "formal_activation_eligible", "identity",
+        )}
+
+    def _sophon_quality_accepted_projection(self, base: dict, existing: dict) -> dict:
+        from platform_core.deployment import sophon_quality as quality
+
+        exception = existing["exception"]
+        decision = existing["decision"]
+        record = existing.get("checkpoint_record") or {}
+        return {
+            **base, "available": True,
+            "reason_code": "quality_continuation_already_accepted",
+            "reason": "该确认已受理并存在续转任务；原失败证据当前离线或未验证时仅可查看既有任务，不会重复创建。",
+            "decision_id": existing["decision_id"],
+            "decision_status": existing.get("decision_status"),
+            "existing_job_id": existing.get("existing_job_id"),
+            "exception": self._sophon_quality_visible_exception(exception),
+            "checkpoint": {
+                "kind": "onnx", "sha256": decision.get("checkpoint_sha256"),
+                "size_bytes": record.get("size_bytes"),
+                "attempt": int(exception.get("attempt") or 0),
+                "identity_sha256": exception.get("checkpoint_identity_sha256"),
+                "onnx": record.get("name"),
+            },
+            "scope": "continue_compile_candidate_only",
+            "risk_notice": "人工确认仅授权继续编译候选；原失败证据、阈值、指标和终态保留，不代表检测结果未变化或验证通过，不改变正式启用、硬件验收或外发资格。",
+        }
+
+    def _prepare_sophon_quality_confirmation(self, project_id: str, payload: DeployJobReq) -> dict:
+        from platform_core.deployment import sophon_quality as quality
+
+        request = self._sophon_quality_confirmation_request(project_id, payload)
+        confirmation = request["confirmation"]
+        params = request["params"]
+        original_job_id = request["original_job_id"]
+        job = self._read_deploy_job(project_id, original_job_id)
+        if (payload.source_id != job.get("source_id") or payload.resource_id != job.get("resource_id")):
+            raise HTTPException(status_code=409, detail="人工确认续转的源模型或转换资源与原任务不一致")
+        if self._sophon_clean_params(params) != self._sophon_clean_params(job.get("requested_params")):
+            raise HTTPException(status_code=409, detail="人工确认续转的转换参数与原失败任务不一致")
+        context = self._sophon_quality_context(project_id, original_job_id)
+        try:
+            quality.validate_confirmation_payload(
+                confirmation, original_job_id=context["job"]["id"], attempt=context["task"].attempt,
+                failure_digest=context["exception"]["failure_digest"],
+                checkpoint_sha256=context["checkpoint_sha256"],
+            )
+        except ValueError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        stored_problem = quality.content_identity_problem(context["exception"])
+        if stored_problem is not None:
+            raise HTTPException(status_code=409, detail=stored_problem["reason"])
+        recomputed_content = quality.evidence_content_identity(
+            context["exception"], context["directory"] / "work",
+        )
+        recomputed_problem = quality.content_identity_verification_problem(recomputed_content)
+        if recomputed_problem is not None:
+            raise HTTPException(status_code=409, detail=recomputed_problem["reason"])
+        original_content = context["exception"].get("content_identity")
+        try:
+            stored_matches = (isinstance(original_content, dict)
+                              and quality.canonical_json(original_content)
+                              == quality.canonical_json(recomputed_content))
+        except (TypeError, ValueError):
+            stored_matches = False
+        if not stored_matches:
+            raise HTTPException(
+                status_code=409,
+                detail="原失败证据内容与结构化记录不一致，请重新核验原失败证据",
+            )
+        continuation = quality.build_continuation(
+            project_id=project_id, original_job_id=context["job"]["id"],
+            attempt=context["task"].attempt,
+            failure_digest=context["exception"]["failure_digest"],
+            checkpoint_sha256=context["checkpoint_sha256"],
+            exception=context["exception"],
+            original_content_identity=original_content,
+        )
+        if continuation["decision_id"] != context["decision_id"]:
+            raise HTTPException(status_code=409, detail="人工续转决策身份不一致")
+        return {**context, "continuation": continuation}
+
+    def _create_sophon_quality_continuation(self, project_id: str, payload: DeployJobReq) -> dict:
+        from platform_core.deployment import sophon_quality as quality
+        from filelock import FileLock
+
+        request = self._sophon_quality_confirmation_request(project_id, payload)
+        job_dir = self._deploy_job_dir(project_id, request["original_job_id"])
+        decision = request["decision_id"]
+        lock_path = quality.decision_lock_path(job_dir, decision)
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            # Existing accepted/creating decision lookup never depends on the
+            # original evidence files still being online.  Only a first
+            # confirmation runs the full authoritative evidence recheck.
+            with FileLock(str(lock_path), timeout=60):
+                existing = self._existing_sophon_quality_continuation_locked(
+                    project_id, payload, request, job_dir, decision,
+                )
+                if existing is not None:
+                    return existing
+            prepared = self._prepare_sophon_quality_confirmation(project_id, payload)
+            if prepared["decision_id"] != decision:
+                raise HTTPException(status_code=409, detail="人工续转决策身份不一致")
+            with FileLock(str(lock_path), timeout=60):
+                existing = self._existing_sophon_quality_continuation_locked(
+                    project_id, payload, request, job_dir, decision,
+                )
+                if existing is not None:
+                    return existing
+                stored_payload = payload.model_dump(mode="json")
+                job_id = self._deploy_request_job_id(project_id, payload.request_id)
+                record = {
+                    "schema": quality.DECISION_SCHEMA,
+                    "decision_id": decision,
+                    "action": quality.ACTION,
+                    "status": "creating",
+                    "project_id": project_id,
+                    "original_job_id": prepared["job"]["id"],
+                    "original_attempt": prepared["task"].attempt,
+                    "failure_digest": prepared["exception"]["failure_digest"],
+                    "checkpoint_sha256": prepared["checkpoint_sha256"],
+                    "checkpoint_identity_sha256": prepared["checkpoint_identity_sha256"],
+                    "request_id": payload.request_id,
+                    "job_id": job_id,
+                    "request_identity": self._deploy_request_identity(payload),
+                    "payload": stored_payload,
+                    "created_at": self.dependencies.now_iso(),
+                    "updated_at": self.dependencies.now_iso(),
+                }
+                quality.write_decision(job_dir, decision, record)
+                try:
+                    created = self._create_deploy_job_idempotent(project_id, payload)
+                except Exception:
+                    job_path = self._deploy_job_dir(project_id, job_id)
+                    try:
+                        task_exists = self.dependencies.shared_task_repository().get(job_id) is not None
+                    except Exception:
+                        task_exists = True
+                    if not (job_path / "job.json").exists() and not task_exists:
+                        quality.decision_path(job_dir, decision).unlink(missing_ok=True)
+                    raise
+                record.update(status="created", job_id=created["job"].get("id") or job_id,
+                              request_id=created["job"].get("request_id") or payload.request_id,
+                              updated_at=self.dependencies.now_iso())
+                quality.write_decision(job_dir, decision, record)
+                return {"ok": True, "job": created["job"],
+                        "idempotent": bool(created.get("idempotent")),
+                        "quality_continuation": {"decision_id": decision, "action": "continue_compile",
+                                                 "reused": bool(created.get("idempotent"))}}
+        except Timeout as error:
+            raise PlatformError(
+                code="CONVERSION_CREATE_IN_PROGRESS", status_code=409,
+                message="相同人工确认续转正在创建，请按原任务与请求 ID 查询结果",
+                detail=payload.request_id, solution="请保留原请求 ID，不要重复提交人工确认。",
+            ) from error
+
+    def _sophon_quality_projection(self, project_id: str, job: dict, task, receipt: dict | None) -> dict:
+        from platform_core.deployment import sophon_quality as quality
+
+        base = {"schema": "sophon-quality-continuation-v1", "available": False,
+                "action": quality.ACTION, "original_job_id": job.get("id"),
+                "hardware_verified": False, "formal_activation_eligible": False}
+        if (str(job.get("target") or "").lower() != "sophon"
+                or str(job.get("status") or "").lower() != "failed"
+                or job.get("error_code") != "SOPHON_TRANSFORM_NUMERIC_FAILED"):
+            return {**base, "reason_code": "not_quality_tolerance_failure",
+                    "reason": "只有算能 TOP 纯质量对照数值容差失败支持人工确认续转",
+                    "solution": "请按原失败分类处理；结构、身份、证据或编译失败仍直接阻断。"}
+        existing = self._existing_sophon_quality_decision(project_id, job, task, receipt)
+        if existing and existing.get("existing_job_id"):
+            return self._sophon_quality_accepted_projection(base, existing)
+        try:
+            preview = quality.validate_exception(job.get("quality_exception"))
+        except ValueError as error:
+            return {**base, "reason_code": "quality_continuation_unavailable",
+                    "reason": f"原任务质量异常证据无效：{error}",
+                    "solution": "核对原失败回执、证据文件和 ONNX 检查点身份后重试。"}
+        evidence_root = self._deploy_job_dir(project_id, str(job.get("id") or "")) / "work"
+        metadata_issue = quality.evidence_metadata_problem(preview, evidence_root)
+        if metadata_issue is not None:
+            return {**base, "reason_code": metadata_issue["code"],
+                    "reason": metadata_issue["reason"],
+                    "solution": "原失败证据缺失、不可读、大小不符或未验证时不能创建续转任务；请先重新核验原失败证据。"}
+        try:
+            context = self._sophon_quality_context(project_id, str(job.get("id") or ""))
+        except HTTPException as error:
+            return {**base, "reason_code": "quality_continuation_unavailable",
+                    "reason": str(error.detail), "solution": "核对原失败回执、证据文件和 ONNX 检查点身份后重试。"}
+        exception = context["exception"]
+        decision = quality.read_decision(context["directory"], context["decision_id"])
+        existing_job_id = None
+        decision_status = None
+        if decision is not None and decision.get("status") == "created":
+            candidate_job = str(decision.get("job_id") or "")
+            if candidate_job and (self._deploy_job_dir(project_id, candidate_job) / "job.json").is_file():
+                existing_job_id = candidate_job
+                decision_status = "created"
+            else:
+                return {
+                    **base, "reason_code": "quality_continuation_unavailable",
+                    "reason": "人工续转已登记但目标任务回执缺失，请核对原任务记录",
+                    "solution": "按既有决策与原请求 ID 只读回查，不会重复创建任务。",
+                    "decision_id": context["decision_id"], "decision_status": "created",
+                }
+        elif decision is not None:
+            decision_status = decision.get("status")
+            if decision_status == "creating":
+                return {
+                    **base, "reason_code": "quality_continuation_unavailable",
+                    "reason": "人工续转受理结果待核对，请按原任务、决策与原请求 ID 只读回查",
+                    "solution": "请保留原请求 ID，只查询原受理回执，不重复提交创建。",
+                    "decision_id": context["decision_id"], "decision_status": decision_status,
+                }
+        visible_exception = self._sophon_quality_visible_exception(exception)
+        return {
+            **base, "available": True, "decision_id": context["decision_id"],
+            "decision_status": decision_status, "existing_job_id": existing_job_id,
+            "exception": visible_exception,
+            "checkpoint": {
+                "kind": "onnx", "sha256": context["checkpoint_sha256"],
+                "size_bytes": context["checkpoint"].stat().st_size,
+                "attempt": context["task"].attempt,
+                "identity_sha256": context["checkpoint_identity_sha256"],
+                "onnx": (context["receipt"].get("sophon_onnx_checkpoint") or {}).get("name"),
+            },
+            "scope": "continue_compile_candidate_only",
+            "risk_notice": "人工确认仅授权继续编译候选；原失败证据、阈值、指标和终态保留，不代表检测结果未变化或验证通过，不改变正式启用、硬件验收或外发资格。",
+        }
 
     def _recover_orphan_conversion_admission(self, project_id: str, source_id: str, job_id: str) -> bool:
         """Return whether an incomplete request may be safely rebuilt.
@@ -1537,7 +2211,11 @@ class ConversionManagementService:
             if resume_job_id is not None:
                 raise HTTPException(422, detail="每次只可选择一个 Sophon 续转阶段")
             resume_job_id = bmodel_resume_id
+        if payload.sophon_quality_confirmation is not None:
+            if diagnostic_hashes is not None or bmodel_resume_id is not None or resume_job_id is None:
+                raise HTTPException(422, detail="人工确认续转只允许复用原任务的 ONNX 检查点")
         sophon_onnx_resume = None
+        sophon_quality_job = None
         if resume_job_id is not None:
             from platform_core.deployment.sophon_checkpoint import BMODEL_CHECKPOINT, CHECKPOINT
 
@@ -1575,6 +2253,23 @@ class ConversionManagementService:
                 sophon_onnx_resume["bmodel"] = candidate["sha256"]
                 if diagnostic_hashes and candidate.get("supplemental") is not True:
                     raise HTTPException(409, detail="原转换结果没有需要真实图片验证的补充候选")
+        if payload.sophon_quality_confirmation is not None:
+            if sophon_onnx_resume is None or resume_job_id is None:
+                raise HTTPException(409, detail="人工确认续转缺少已核验的原任务 ONNX 检查点")
+            prepared_quality = self._prepare_sophon_quality_confirmation(project_id, payload)
+            if prepared_quality["job"].get("id") != resume_job_id:
+                raise HTTPException(409, detail="人工确认续转原任务与检查点来源不一致")
+            sophon_onnx_resume["quality_continuation"] = prepared_quality["continuation"]
+            sophon_quality_job = {
+                "decision_id": prepared_quality["decision_id"],
+                "action": "continue_compile",
+                "original_job_id": resume_job_id,
+                "original_attempt": prepared_quality["task"].attempt,
+                "failure_digest": prepared_quality["exception"]["failure_digest"],
+                "checkpoint_sha256": prepared_quality["checkpoint_sha256"],
+                "checkpoint_identity_sha256": prepared_quality["checkpoint_identity_sha256"],
+                "original_failure_preserved": True,
+            }
         params.pop("onnx_source_reused", None)
         if payload.target in {"sophon","rockchip","ascend","cambricon"}:
             # Discard inherited deployment precision: training dtype is not a compiler default.
@@ -1618,6 +2313,18 @@ class ConversionManagementService:
                     params["precision"] = inherited
                 params["source_training_precision"] = defaults.get("training_precision") or ""
                 params["source_training_imgsz"] = defaults["input_size"]
+        # Final precision and compatible resource decisions are now resolved
+        # (including inherited/chip-adjusted values). The algorithm-version INT8
+        # pause must hold for every final INT8 request before any calibration
+        # snapshot or task is created.
+        if (
+            str(source.get("kind") or "") == "algorithm_version"
+            and str(params.get("precision") or "").strip().lower() == "int8"
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="算法版本 INT8 转换暂时停用：校准集尚未与版本冻结 Snapshot 绑定；可选择 FP16 或 ONNX。",
+            )
         job_id = (self._deploy_request_job_id(project_id, payload.request_id)
                   if payload.request_id else uuid.uuid4().hex[:12])
         portable_calibration = None
@@ -1874,6 +2581,8 @@ class ConversionManagementService:
             project_id, source, job_id, self._deploy_request_identity(payload),
         )
         job={"id":job_id,"project_id":project_id,"source_id":payload.source_id,"source_name":src.name,"source_path":str(local_src),"source_meta":{k:v for k,v in source.items() if k!="_resolved_version"},"source_trace":source_trace,"target":payload.target,"resource_id":payload.resource_id,"resource":resource_for_job,"params":params,"requested_params":dict(payload.params or {}),"dataset_id":payload.dataset_id,"calibration_split":payload.calibration_split,"calibration_dir":str(cal_dir) if cal_dir else "","status":"queued","stage":"等待启动","progress":0,"message":"等待启动","created_at":self.dependencies.now_iso(),"updated_at":self.dependencies.now_iso(),"outputs":[],"request_id":str(payload.request_id or ""),"request_identity":self._deploy_request_identity(payload) if payload.request_id else ""}
+        if sophon_quality_job is not None:
+            job["quality_continuation"] = sophon_quality_job
         portable_conversion = None
         conversion_target = str(payload.target or "").strip().lower()
         should_stage_portable = (
@@ -2735,6 +3444,129 @@ class ConversionManagementService:
         except ValueError as error:
             raise HTTPException(422,detail=str(error)) from error
 
+    def _sophon_risk_continuation_projection(self, project_id: str, job: dict, *, full: bool = False):
+        """Read-only projection; list/detail polls stay lightweight unless full=True."""
+        if (str(job.get("target") or "").strip().lower() != "sophon"
+                or str(job.get("status") or "").strip().lower() != "failed"
+                or str(job.get("error_code") or "") != "SOPHON_OUTPUT_BINDING_FAILED"):
+            return None
+        from platform_core.deployment import sophon_risk_continuation as risk
+        job_id = str(job.get("id") or "")
+        job_dir = self._deploy_job_dir(project_id, job_id)
+        task = self.dependencies.shared_task_repository().get(job_id) if job_id else None
+        attempt = int(getattr(task, "attempt", 0) or 0) if task is not None else 0
+        if (task is None or task.project_id != project_id or task.kind is not TaskKind.MODEL_CONVERSION
+                or task.status is not TaskStatus.FAILED or attempt < 1):
+            return {
+                "schema": risk.SCHEMA, "job_id": job_id, "attempt": attempt,
+                "available": False, "status": "unavailable",
+                "reasons": ["当前任务尝试不可核验或不是失败终态"],
+                "risk": {}, "artifact": None, "labels": [], "confirmation": None,
+            }
+        try:
+            return risk.project(job_dir, job, full=full, expected_attempt=attempt,
+                                data_dir=Path(self.dependencies.DATA_DIR()) if full else None)
+        except Exception as error:  # noqa: BLE001 - read projection degrades safely
+            return {
+                "schema": risk.SCHEMA, "job_id": job_id, "attempt": attempt,
+                "available": False, "status": "unavailable",
+                "reasons": [f"资格核验失败：{type(error).__name__}"],
+                "risk": {}, "artifact": None, "labels": [], "confirmation": None,
+            }
+
+    def v39_preview_sophon_risk_continuation(self, project_id: str, job_id: str):
+        """Targeted full read-only verification when a confirmation window is opened."""
+        self.dependencies.get_project(project_id)
+        job = self._read_deploy_job(project_id, job_id)
+        projection = self._sophon_risk_continuation_projection(project_id, job, full=True)
+        if projection is None:
+            raise HTTPException(404, detail="当前转换记录没有算能输出归属风险确认入口")
+        return projection
+
+    def _external_publish_service_for_risk_confirmation(self):
+        from platform_core.external_algorithm_publish import ExternalAlgorithmPublishService
+        dep = self.dependencies
+        return ExternalAlgorithmPublishService(
+            data_dir=Path(dep.DATA_DIR()), project_dir=dep.project_dir,
+            algorithms_file=dep.algorithms_file,
+            external_secret_store_factory=dep._v35_secret_store,
+            storage_sources_factory=dep.storage_source_repository,
+            storage_credentials_factory=dep.storage_credentials,
+        )
+
+    def v39_confirm_sophon_risk_continuation(self, project_id: str, job_id: str,
+                                            payload: Mapping[str, Any], *, actor_id: str = ""):
+        """Confirm and continue same-attempt archive/registration/single-weight send."""
+        from platform_core.deployment import sophon_risk_continuation as risk
+        self.dependencies.get_project(project_id)
+        if not isinstance(payload, Mapping):
+            raise PlatformError("SOPHON_RISK_CONFIRMATION_REQUIRED", "风险确认请求格式无效", "",
+                                "请确认已核对风险后再提交。", 422)
+        if (str(payload.get("schema") or "") != risk.REQUEST_SCHEMA
+                or str(payload.get("action") or "") != risk.REQUEST_ACTION
+                or payload.get("acknowledged") is not True):
+            raise PlatformError("SOPHON_RISK_CONFIRMATION_REQUIRED",
+                                "需要明确确认已知风险并继续", "",
+                                "请勾选确认已知风险并继续；不会重跑转换。", 422)
+        if not str(actor_id or "").strip():
+            raise PlatformError("AUTH_REQUIRED", "请先登录平台后再确认转换风险", "",
+                                "登录后重试。", 401)
+        publisher = getattr(self.dependencies, "_authorize_external_publish_actor", None)
+        if callable(publisher):
+            publisher(str(actor_id or ""), project_id)
+        job = self._read_deploy_job(project_id, job_id)
+        task = self.dependencies.shared_task_repository().get(job_id)
+        if (task is None or task.project_id != project_id or task.kind is not TaskKind.MODEL_CONVERSION
+                or task.status is not TaskStatus.FAILED
+                or int(task.attempt or 0) < 1):
+            raise PlatformError("SOPHON_RISK_CONFIRMATION_INELIGIBLE",
+                                "当前任务不是可接续的失败转换任务", str(job_id),
+                                "仅当前项目与当前失败 attempt 的诊断产物可确认。", 409)
+        attempt = int(task.attempt)
+        expected = payload.get("expected_attempt")
+        if expected is not None:
+            try:
+                expected_int = int(expected)
+            except (TypeError, ValueError):
+                raise PlatformError("SOPHON_RISK_CONFIRMATION_REQUIRED", "expected_attempt 格式无效",
+                                    str(expected)[:80], "刷新记录后重试。", 422) from None
+            if expected_int != attempt:
+                raise PlatformError("SOPHON_RISK_CONFIRMATION_IDENTITY_CHANGED",
+                                    "确认请求绑定的任务尝试已变化", str(job_id),
+                                    "请刷新当前记录后重新确认；不新建转换任务。", 409)
+        artifact_sha = str(payload.get("artifact_sha256") or "").strip().lower()
+        if artifact_sha and not re.fullmatch(r"[0-9a-f]{64}", artifact_sha):
+            raise PlatformError("SOPHON_RISK_CONFIRMATION_REQUIRED", "artifact_sha256 格式无效", "",
+                                "刷新记录后重试。", 422)
+        return risk.confirm(
+            self._deploy_job_dir(project_id, job_id), job,
+            project_id=project_id, expected_attempt=attempt, actor_id=str(actor_id or ""),
+            data_dir=Path(self.dependencies.DATA_DIR()),
+            publish_service_factory=self._external_publish_service_for_risk_confirmation,
+            business_file_url=self.dependencies._business_file_url,
+            expected_artifact_sha256=artifact_sha,
+        )
+
+    def _sophon_quality_projection_for_list(self, project_id: str, job: dict):
+        """Attach the same explicit confirmability projection to list rows.
+
+        Only genuine Sophon numeric-tolerance failures are projected; other
+        rows return None so list contracts stay bounded and unchanged.
+        """
+        if (str(job.get("target") or "").lower() != "sophon"
+                or str(job.get("status") or "").lower() != "failed"
+                or job.get("error_code") != "SOPHON_TRANSFORM_NUMERIC_FAILED"):
+            return None
+        job_id = str(job.get("id") or "")
+        task = self.dependencies.shared_task_repository().get(job_id) if job_id else None
+        receipt = {}
+        if (task and task.project_id == project_id and task.kind is TaskKind.MODEL_CONVERSION
+                and task.status is TaskStatus.FAILED and task.result_ref):
+            receipt = self.dependencies.shared_task_artifacts().read_json(job_id, task.result_ref, default={})
+            if receipt.get("job_id") != job_id:
+                receipt = {}
+        return self._sophon_quality_projection(project_id, job, task, receipt)
+
     def v39_list_deploy_jobs(self, project_id: str):
         # Preserve the generic legacy response; version views use their scoped projection.
         root=self.dependencies.deploy_root(project_id)/'jobs';rows=[]
@@ -2742,7 +3574,24 @@ class ConversionManagementService:
             job=self._overlay_durable_deploy_job(self.dependencies.read_json(jf,{}))
             if job:rows.append(job)
         rows.sort(key=lambda row:row.get('created_at',''),reverse=True)
-        return {'ok':True,'items':rows[:100]}
+        rows=rows[:100]
+        for job in rows:
+            projection = self._sophon_quality_projection_for_list(project_id, job)
+            if projection is not None:
+                job["sophon_quality_continuation"] = projection
+            warning = self._sophon_quality_warning_projection(job)
+            if warning is not None:
+                job["sophon_quality_warning"] = warning
+            numeric_warning = self._numeric_quality_warning_projection(job)
+            if numeric_warning is not None:
+                job["numeric_quality_warning"] = numeric_warning
+            candidate = self._sophon_candidate_projection(job)
+            if candidate is not None:
+                job["sophon_candidate"] = candidate
+            risk_projection = self._sophon_risk_continuation_projection(project_id, job)
+            if risk_projection is not None:
+                job["sophon_risk_continuation"] = risk_projection
+        return {'ok':True,'items':rows}
 
     def _delivery_model_artifact_service(self, ) -> ModelArtifactService:
         """Read-only ModelArtifact owner used by delivery quality projections."""
@@ -2896,6 +3745,11 @@ class ConversionManagementService:
         if not artifacts:
             reasons.append("MODEL_ARTIFACT_NOT_REGISTERED")
         formal_activation_eligible = bool(artifacts) and len(formal) == len(artifacts)
+        hardware_verified = bool(artifacts) and all(
+            row.get("hardware_acceptance") == "VERIFIED"
+            and row.get("present_as_hardware_accepted") is True
+            for row in artifacts
+        )
         return {
             "schema": "conversion-delivery-quality-v1",
             "conversion_job_id": job_id,
@@ -2904,9 +3758,9 @@ class ConversionManagementService:
             "device_calls": False,
             "external_platform_calls": False,
             "numeric_status_alone_is_sufficient": False,
-            "hardware_verified": job.get("hardware_verified") is True,
-            "hardware_acceptance": "VERIFIED" if job.get("hardware_verified") is True else "NOT_VERIFIED",
-            "present_as_hardware_accepted": job.get("hardware_verified") is True,
+            "hardware_verified": hardware_verified,
+            "hardware_acceptance": "VERIFIED" if hardware_verified else "NOT_VERIFIED",
+            "present_as_hardware_accepted": hardware_verified,
             "archive_download_allowed": any(row["archive_download_allowed"] for row in raw_outputs),
             "attachment_delivery_allowed": bool(attachments),
             "formal_activation_eligible": formal_activation_eligible,
@@ -2917,11 +3771,33 @@ class ConversionManagementService:
             "reasons": list(dict.fromkeys(reasons)),
         }
 
+    def _sophon_quality_warning_projection(self, job: dict):
+        from platform_core.deployment.sophon_warning import public_warning
+        return public_warning(job.get("sophon_quality_warning")) if isinstance(job, dict) else None
+
+    def _numeric_quality_warning_projection(self, job: dict):
+        from platform_core.deployment.sophon_warning import public_warning
+        return public_warning(job.get("numeric_quality_warning")) if isinstance(job, dict) else None
+
+    def _sophon_candidate_projection(self, job: dict):
+        from platform_core.deployment.sophon_candidate import public_candidate_projection
+        return public_candidate_projection(job.get("sophon_candidate")) if isinstance(job, dict) else None
+
     def v39_get_deploy_job(self, project_id: str, job_id: str):
         job = self._read_deploy_job(project_id,job_id)
         result = {**job, "delivery_quality": self._conversion_delivery_quality_projection(project_id, job)}
+        warning = self._sophon_quality_warning_projection(job)
+        if warning is not None:
+            result["sophon_quality_warning"] = warning
+        numeric_warning = self._numeric_quality_warning_projection(job)
+        if numeric_warning is not None:
+            result["numeric_quality_warning"] = numeric_warning
+        candidate = self._sophon_candidate_projection(job)
+        if candidate is not None:
+            result["sophon_candidate"] = candidate
         if job.get("target") == "sophon" and job.get("status") == "failed":
             task = self.dependencies.shared_task_repository().get(job_id)
+            receipt = {}
             if (task and task.project_id == project_id and task.kind is TaskKind.MODEL_CONVERSION
                     and task.status is TaskStatus.FAILED and task.result_ref):
                 receipt = self.dependencies.shared_task_artifacts().read_json(job_id, task.result_ref, default={})
@@ -2932,6 +3808,10 @@ class ConversionManagementService:
                         "bmodel" in result["sophon_resume"]
                         and (receipt.get("sophon_bmodel_checkpoint") or {}).get("supplemental") is True
                     )
+            result["sophon_quality_continuation"] = self._sophon_quality_projection(project_id, job, task, receipt)
+        risk_projection = self._sophon_risk_continuation_projection(project_id, job)
+        if risk_projection is not None:
+            result["sophon_risk_continuation"] = risk_projection
         return result
 
     def _numeric_conversion_dir(self, project_id: str, verification_id: str) -> Path:
@@ -3405,6 +4285,18 @@ class ConversionManagementService:
         return FileResponse(package,filename=f"{self.dependencies.safe_filename(job.get('source_name') or 'model')}_{job.get('target')}_deploy.zip",
                             headers={'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'})
 
+    def algorithm_training_totals(self, project_id: str, algorithm_id: str):
+        from .training_history_projection import algorithm_training_totals
+        from .training_material_usage import TrainingMaterialUsage
+
+        self.dependencies._authorize_business_file_project(project_id)
+        self.dependencies.algorithm_presentation_store(project_id).asset_algorithm_basic(algorithm_id)
+        health = {'complete': True}
+        rows, repository, durable = self.dependencies.training_history_context(project_id, health=health)
+        totals = algorithm_training_totals(project_id, algorithm_id, rows, durable,
+            self.dependencies.shared_task_artifacts(), TrainingMaterialUsage(repository), complete=health['complete'])
+        return dict(project_id=project_id, algorithm_id=algorithm_id, **totals)
+
     def v423_version_deployments(self, project_id: str, algorithm_id: str, version_id: str,
         page: int=1, page_size: int=100, status: str='', target: str='', chip: str='',
         precision: str='', csc: str='', created_from: str='', created_to: str='', force: bool=False, asset_view: bool=False,
@@ -3418,7 +4310,23 @@ class ConversionManagementService:
             version=store.asset_version(algorithm_id,version_id,detail=False)
             history=self._conversion_history_page(project_id,algorithm_id=algorithm_id,version_id=version_id,page=page,page_size=page_size,status=status,target=target,chip=chip,precision=precision,csc=csc,created_from=created_from,created_to=created_to,force=force,include_facets=True, import_page=import_page, import_page_size=import_page_size)
             rows=[conversion_record(job,self.dependencies.deploy_root(project_id)) for job in history['items']]
-            for row in rows:row['target_name']=self.dependencies.V423_DEPLOY_TARGET_NAMES().get(row.get('target'),row.get('target'))
+            for row, job in zip(rows, history['items']):
+                row['target_name']=self.dependencies.V423_DEPLOY_TARGET_NAMES().get(row.get('target'),row.get('target'))
+                projection = self._sophon_quality_projection_for_list(project_id, job)
+                if projection is not None:
+                    row['sophon_quality_continuation'] = projection
+                warning = self._sophon_quality_warning_projection(job)
+                if warning is not None:
+                    row['sophon_quality_warning'] = warning
+                numeric_warning = self._numeric_quality_warning_projection(job)
+                if numeric_warning is not None:
+                    row['numeric_quality_warning'] = numeric_warning
+                candidate = self._sophon_candidate_projection(job)
+                if candidate is not None:
+                    row['sophon_candidate'] = candidate
+                risk_projection = self._sophon_risk_continuation_projection(project_id, job)
+                if risk_projection is not None:
+                    row['sophon_risk_continuation'] = risk_projection
             history['filter_options']={key:[value for value in values if isinstance(value,str) and text(value)==value] for key,values in history.get('filter_options',{}).items()}
             return {'ok':True,'project_id':project_id,'algorithm_id':algorithm_id,'version_id':version_id,'version':version,**{key:value for key,value in history.items() if key not in ('items','diagnostics')},'diagnostics':[{'error':text(row.get('error'))} for row in history.get('diagnostics',[])],'items':rows}
         # Conversion history is scoped to one algorithm. Hydrating the full project
@@ -3469,6 +4377,21 @@ class ConversionManagementService:
                 'created_at': job.get('created_at'), 'finished_at': job.get('finished_at'),
                 'message': job.get('message') or '', 'error': job.get('error') or ''
             })
+            projection = self._sophon_quality_projection_for_list(project_id, job)
+            if projection is not None:
+                rows[-1]['sophon_quality_continuation'] = projection
+            warning = self._sophon_quality_warning_projection(job)
+            if warning is not None:
+                rows[-1]['sophon_quality_warning'] = warning
+            numeric_warning = self._numeric_quality_warning_projection(job)
+            if numeric_warning is not None:
+                rows[-1]['numeric_quality_warning'] = numeric_warning
+            candidate = self._sophon_candidate_projection(job)
+            if candidate is not None:
+                rows[-1]['sophon_candidate'] = candidate
+            risk_projection = self._sophon_risk_continuation_projection(project_id, job)
+            if risk_projection is not None:
+                rows[-1]['sophon_risk_continuation'] = risk_projection
         rows.sort(key=lambda x: x.get('created_at') or '', reverse=True)
         # Only source identity and conversion controls belong in this response.
         # Full evaluation/label contracts can be megabytes and are unrelated to

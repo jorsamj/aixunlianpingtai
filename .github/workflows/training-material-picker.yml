@@ -15,6 +15,8 @@ on:
       - 'tests/performance/test_training_picker_workbench_scale.py'
       - 'platform_core/training_material_picker_api.py'
       - 'platform_core/training_selection_reference.py'
+      - 'platform_core/training_setup_api.py'
+      - 'platform_core/training_tasks.py'
       - 'platform_core/model_evaluation_service.py'
       - 'platform_core/model_identity.py'
       - 'tests/api/test_evaluation_selection_bridge.py'
@@ -51,7 +53,9 @@ on:
       - 'tests/unit/test_reviewed_negative_projection.py'
       - 'tests/frontend/training-material-picker-negative-review.test.mjs'
       - 'tests/api/test_training_material_picker_api.py'
+      - 'tests/api/test_negative_pool_source_contract.py'
       - 'tests/api/test_training_request.py'
+      - 'tests/api/test_w10_negative_closed_loop.py'
       - 'tests/api/test_training_material_selection_summary_api.py'
       - 'tests/api/test_runtime_router_app_mount.py'
       - 'tests/frontend/training-material-picker-runtime.test.mjs'
@@ -92,6 +96,7 @@ jobs:
           tests/unit/test_training_selection_reference.py
           tests/unit/test_training_material_picker_history_sql.py
           tests/api/test_training_material_picker_api.py
+          tests/api/test_negative_pool_source_contract.py
           tests/api/test_training_material_selection_summary_api.py
           tests/api/test_runtime_router_app_mount.py
           tests/api/test_platform_performance_diagnostics.py
@@ -100,6 +105,9 @@ jobs:
           python -m pytest -q -s
           tests/api/test_training_request.py::test_frozen_20000_http_parent_reaches_real_prepare_worker_reference_guard
           tests/api/test_training_request.py::test_http_frozen_train_reference_reaches_real_prepare_freeze_without_gpu
+          tests/api/test_training_request.py::test_sel02b_union_references_reach_real_prepare
+          'tests/api/test_training_request.py::test_reusable_benchmark_is_resolved_server_side_into_exact_test_ids[none]'
+          tests/api/test_w10_negative_closed_loop.py::test_prepare_rejects_project_pool_negative_without_algorithm_attribution
       - name: Model evaluation selection bridge and frozen identity contract
         run: >-
           python -m pytest -q

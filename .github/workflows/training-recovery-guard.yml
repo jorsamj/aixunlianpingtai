@@ -9,6 +9,7 @@ on:
       - app.py
       - platform_core/training_management_*.py
       - platform_core/training_recovery_api.py
+      - platform_core/training_storage_diagnostics.py
       - platform_core/training_hardened_tasks.py
       - platform_core/training_recovery_tasks.py
       - platform_core/training_checkpoint_resume_tasks.py
@@ -28,6 +29,7 @@ on:
       - tests/test_training_checkpoint_resume.py
       - tests/test_training_checkpoint_resume_projection.py
       - tests/unit/test_training_recovery_api.py
+      - tests/unit/test_training_storage_diagnostics.py
       - tests/unit/test_training_final_validation_oom_hardening.py
       - tests/api/test_training_unified_task_overlay.py
       - tests/frontend/training-checkpoint-resume-ui.test.mjs
@@ -66,6 +68,7 @@ jobs:
           python -m py_compile
           app.py
           platform_core/training_recovery_api.py
+          platform_core/training_storage_diagnostics.py
           platform_core/training_hardened_tasks.py
           platform_core/training_recovery_tasks.py
           platform_core/material_batches.py
@@ -73,6 +76,7 @@ jobs:
       - name: Backend recovery contracts
         run: |
           python -m pytest -q tests/unit/test_training_recovery_api.py
+          python -m pytest -q tests/unit/test_training_storage_diagnostics.py
           python -m pytest -q tests/unit/test_training_final_validation_oom_hardening.py
           python -m pytest -q tests/api/test_training_unified_task_overlay.py -k 'training_job_detail'
 

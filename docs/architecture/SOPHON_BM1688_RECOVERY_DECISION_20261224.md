@@ -1,5 +1,14 @@
 # Sophon BM1688 产物保留与恢复分支决策（2026-12-24，42.24.614）
 
+## 42.24.615 专项复核
+
+- **资源选择根因。** 本地与远程 detector 原先只保留嵌套的 `sophon_probe.chip_capabilities`，转换创建页和资源卡读取顶层。当前 detector 按既有规则产生顶层 `chip_capabilities`、`supported_chips` 和 `supported_precisions`，目录、发现、预检复用同一个资源证据判定。历史多芯片资源在检测有效、SDK 版本一致、矩阵与声明相容且汇总一致时，在读取时补齐顶层字段。已失败、过期、配置变化、缺少或冲突的证据要求重新检测。旧资源保留，实际转换 Worker 重新检查工具、芯片、精度和验证证据。
+- **编译前阻断根因。** 官方 PyPI `tpu_mlir-1.30.2-py3-none-any.whl` 中的 `model_deploy.py`、`auto_remove.py` 与生产报告及原预期一致。发布 wheel 的 `mlir_shell.py` 摘要为 `f01c08e31b38be5a15312e741bd62eb4fa9f40f041e9b4d613afb9921b2874ae`，与生产报告一致，旧实现预期 `f9aeafba76e5392ffc21506343ae15e30cdba15456294b61907213ab76931ae7`。按 HTTP Range 仅读取相关成员，逐个核对 wheel 的 `RECORD`。整个 wheel 未下载或安装。旧摘要的生成现场和原始字节未能独立重建。 [官方发布](https://pypi.org/project/tpu-mlir/1.30.2/) · [官方 Git 标签](https://github.com/sophgo/tpu-mlir/tree/v1.30.2)
+- **字节差异及语义。** wheel 与同标签 `mlir_shell.py` 的实测 diff 只有版权品牌替换和 `pattern_counter` 包限定导入。标签的 `release_pip.sh` 显示发布步骤调用导入重写和品牌替换工具。比较仍向 `npz_tool.py compare` 传入双方 NPZ、原容差及按需排除参数，非零子进程状态仍向上传播。TPU IR NPZ 仍由 `model_deploy.py` 生成，`gen_test_input` 在显式输入下保留原输入和当前产物，`skip_validation` 仍只跳过 SDK 内部 BModel 比较，平台独立仿真和输出身份比对仍为门禁。
+- **可信集合。** 保留原源码和旧 wheel 集合。新增独立的官方发布 wheel 协议，精确核验三个实现文件和包初始化、入口文件。解析启动脚本 AST、配置解释器环境下的包实际来源及 `TPUC_ROOT`。诊断可区分启动器、包路径、环境和具体文件摘要差异。读取发布 wheel 原始成员验证通过，更换根目录或修改摘要立即拒绝。没有生产安装目录的实际 `RECORD`，安装侧记录仍待现场只读比对。
+- **验证范围。** Chrome 对真实隔离应用 API 完成 BM1688 FP16、BM1684X FP16 预检、BM1684 FP16 阻断及无矩阵环境禁选，并通过原任务 Owner 受理 BM1688 FP16；没有启动转换 Worker。截图见 [环境](ui-evidence/vue-final/sophon-p0-environment.png) 和 [BM1688 FP16](ui-evidence/vue-final/sophon-p0-bm1688-fp16.png)。镜像、真实 BModel、正式发布资格和真实硬件仍待验证。
+- **现场顺序。** 获批并部署后对原资源重新检测。先核对已配置的解释器、`TPUC_ROOT`、轮子入口与摘要、工作区磁盘余量，再用用户指定的现有 YOLO11m PT 做 BM1688 FP16 定向验证。需取得当前输入和 TPU IR 参考输出、独立 BModel 仿真、数值及输出契约证据、产物注册和发布资格。保持既有空间检查、失败证据和检查点恢复约束。A800 为 `A800_REAL_VALIDATION_PENDING`，真实硬件为 `HARDWARE_PENDING`。
+
 > 状态：源码审计与隔离验证已完成；R2/R3 正式执行入口、依赖清单扩展、任务安全核心/公共 API 变更均未启用，等待独立审查。无真实 SDK、转换或硬件验证。
 
 ## 1. 源码审计结论

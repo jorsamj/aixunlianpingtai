@@ -564,7 +564,7 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
    <header><h2>新畅联迁移</h2><router-link :to="{name:'external-migration',params:{projectId}}">打开迁移工作台</router-link></header>
   </section>
  </section>
- <el-dialog :model-value="!!mappingEdit" title="编辑交付映射" width="min(560px,95vw)" :close-on-click-modal="!mappingSaving" @close="mappingEdit=null"><template v-if="mappingEdit"><p>正在编辑交付目标 <strong>{{mappingEditLabel}}</strong></p><label>畅联云算力环境<el-select v-model="mappingEdit.platform" filterable allow-create default-first-option aria-label="算力环境" placeholder="选择或输入算力环境 ID"><el-option v-for="row in platformOptions" :key="row.value" :label="row.label" :value="row.value"/></el-select></label><label>固定芯片编码<el-select v-model="mappingEdit.chip" filterable allow-create default-first-option aria-label="固定芯片编码" placeholder="选择或输入芯片编码"><el-option v-for="code in chipOptions" :key="code" :label="code" :value="code"/></el-select></label><div class="chip-binding"><div class="chip-binding-head"><strong>芯片绑定</strong><small>本地芯片 → 畅联云算力环境</small><el-button link @click="toggleAdvanced">{{mappingEdit.advanced?'返回选择器':'高级 JSON'}}</el-button></div><el-input v-if="mappingEdit.advanced" v-model="mappingEdit.advancedJson" type="textarea" :rows="5" aria-label="芯片绑定 JSON" placeholder='{"local-chip":"remote-id"}'/><template v-else><p v-if="!editableChips.length" class="platform-note">本地字典没有可绑定的芯片，请先在“算力环境”维护厂商与芯片。</p><div v-for="chip in editableChips" :key="chip.id" class="chip-binding-row"><span>{{chip.label}}</span><el-select :model-value="mappingEdit.chips[chip.id]||''" filterable clearable aria-label="远端算力环境" placeholder="未绑定" @update:model-value="onChipBindingChange(chip.id,$event)"><el-option v-for="option in platformChoiceOptions" :key="option.value" :label="option.label" :value="option.value"/></el-select></div></template></div><details class="mapping-edit-technical"><summary>技术标识</summary><p>映射键 <code>{{mappingEdit.key}}</code> · 映射 revision {{mappingEdit.revision}}</p></details><p v-if="writeError" role="alert">{{writeError}}</p><div class="preview-actions"><el-button :disabled="mappingSaving" @click="mappingEdit=null">取消</el-button><el-button type="primary" :loading="mappingSaving" @click="saveMappingEdit">保存映射</el-button></div></template></el-dialog>
+ <el-dialog align-center :model-value="!!mappingEdit" title="编辑交付映射" width="min(560px,95vw)" :close-on-click-modal="!mappingSaving" @close="mappingEdit=null"><template v-if="mappingEdit"><p>正在编辑交付目标 <strong>{{mappingEditLabel}}</strong></p><label>畅联云算力环境<el-select v-model="mappingEdit.platform" filterable allow-create default-first-option aria-label="算力环境" placeholder="选择或输入算力环境 ID"><el-option v-for="row in platformOptions" :key="row.value" :label="row.label" :value="row.value"/></el-select></label><label>固定芯片编码<el-select v-model="mappingEdit.chip" filterable allow-create default-first-option aria-label="固定芯片编码" placeholder="选择或输入芯片编码"><el-option v-for="code in chipOptions" :key="code" :label="code" :value="code"/></el-select></label><div class="chip-binding"><div class="chip-binding-head"><strong>芯片绑定</strong><small>本地芯片 → 畅联云算力环境</small><el-button link @click="toggleAdvanced">{{mappingEdit.advanced?'返回选择器':'高级 JSON'}}</el-button></div><el-input v-if="mappingEdit.advanced" v-model="mappingEdit.advancedJson" type="textarea" :rows="5" aria-label="芯片绑定 JSON" placeholder='{"local-chip":"remote-id"}'/><template v-else><p v-if="!editableChips.length" class="platform-note">本地字典没有可绑定的芯片，请先在“算力环境”维护厂商与芯片。</p><div v-for="chip in editableChips" :key="chip.id" class="chip-binding-row"><span>{{chip.label}}</span><el-select :model-value="mappingEdit.chips[chip.id]||''" filterable clearable aria-label="远端算力环境" placeholder="未绑定" @update:model-value="onChipBindingChange(chip.id,$event)"><el-option v-for="option in platformChoiceOptions" :key="option.value" :label="option.label" :value="option.value"/></el-select></div></template></div><details class="mapping-edit-technical"><summary>技术标识</summary><p>映射键 <code>{{mappingEdit.key}}</code> · 映射 revision {{mappingEdit.revision}}</p></details><p v-if="writeError" role="alert">{{writeError}}</p><div class="preview-actions"><el-button :disabled="mappingSaving" @click="mappingEdit=null">取消</el-button><el-button type="primary" :loading="mappingSaving" @click="saveMappingEdit">保存映射</el-button></div></template></el-dialog>
 </template>
 
 <style scoped>
@@ -573,7 +573,7 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
  .connection-form>:is(p,details,.el-alert){grid-column:1/-1;margin:0}
  .platform-status{margin-block:8px 16px}
 }
-@media(min-width:740px){.page-toolbar{justify-content:flex-end}.auto-switch{grid-template-columns:minmax(0,1fr) auto}}
+@media(min-width:740px){.page-toolbar{justify-content:flex-end}}
 .mapping-target,.mapping-availability{display:block}
 .mapping-target{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .mapping-availability{color:var(--workspace-muted)}
@@ -581,21 +581,27 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
 .platform-status {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-  gap: 8px;
+  gap: 0;
   margin: 12px 0;
+  padding: 10px 4px;
+  border: 1px solid var(--ui-border-soft);
+  border-radius: var(--ui-radius-panel);
+  background: var(--ui-surface);
+  font-variant-numeric: tabular-nums;
 }
 .platform-status > div {
-  padding: 10px 12px;
-  background: var(--workspace-surface, #fff);
-  border: 1px solid var(--workspace-line, #e4e4e7);
-  border-radius: 8px;
+  padding: 4px 12px;
+  border-inline-start: 1px solid var(--ui-border-soft);
   min-width: 0;
 }
+.platform-status > div:first-child { border-inline-start: 0; }
 .log-status { width: 140px; }
 .auto-switches { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); }
-.auto-switch { display: grid; grid-template-columns: 96px 64px; align-items: center; gap: 6px 10px; padding: 10px 12px; border: 1px solid var(--workspace-line, #e4e4e7); border-radius: 8px; }
+.auto-switch { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px 12px; padding: 10px 12px; border: 1px solid var(--ui-border-soft); border-radius: var(--ui-radius-control); background: var(--ui-surface); transition: border-color var(--ui-motion-fast) var(--ui-ease), background-color var(--ui-motion-fast) var(--ui-ease); }
 .auto-switch > span { font-weight: 600; }
-.auto-switch > small { grid-column: 1 / -1; color: var(--workspace-muted, #52525b); line-height: 1.6; }
+.auto-switch > small { grid-column: 1 / -1; color: var(--workspace-muted, #52525b); line-height: 1.6; overflow-wrap: anywhere; }
+@media (hover: hover) { .auto-switch:hover { border-color: var(--ui-control-hover-border); } }
+.auto-switch:focus-within { border-color: var(--ui-control-hover-border); }
 .platform-status dt {
   font-size: 12px;
   color: var(--workspace-subtle, #686872);

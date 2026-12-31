@@ -1,4 +1,5 @@
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -154,7 +155,7 @@ def _tool_fixture(root, *, chips="bm1684x,bm1688,cv186x", broken=False):
 
 def _dated_sophon_probe_fixture(root, *, version="v1.30.2-20260831", reference_transform=True,
                                 reference_deploy=True, skip_validation=True, runner=True,
-                                runner_cli=True, npz=True, npz_fails=False):
+                                runner_cli=True, npz=True, npz_fails=False, retention=False):
     """Small real subprocess fixture for probe-to-worker dated TPU-MLIR coverage."""
     import sys
 
@@ -172,6 +173,8 @@ def _dated_sophon_probe_fixture(root, *, version="v1.30.2-20260831", reference_t
         deploy_help += " --test_input --test_reference"
     if skip_validation:
         deploy_help += " --skip_validation"
+    if retention:
+        deploy_help += " --gen_test_input"
     deploy = root / "model_deploy.py"
     deploy.write_text("import sys\n"
         f"if '--help' in sys.argv[1:]: print({deploy_help!r}); sys.exit(0)\n"
@@ -210,6 +213,7 @@ def _dated_sophon_probe_fixture(root, *, version="v1.30.2-20260831", reference_t
 
 @pytest.mark.parametrize("version, accepted", [
     ("1.30.2", True), ("v1.30.2", True), ("1.30.2-20260831", True), ("v1.30.2-20260831", True),
+    ("v1.30.2-gecc9dd6-20260831", True), ("v1.30.2-gecc9dd6-20260831+custom", False),
     ("1.30.20", False), ("1.31.0", False), ("1.30.2.1", False), ("1.30.2-rc1", False),
     ("1.30.2-fixture", False),
     ("TPU-MLIR 1.30.2", False), ("1.30.2-20260831 extra", False), ("v1.30.2-2026083", False),
@@ -294,9 +298,11 @@ def test_sophon_compiler_passes_official_reference_flags_when_sdk_supports_them(
         return path
 
     commands = []
+    observed_timeouts = []
 
     def run(argv, *args, **kwargs):
         commands.append(argv)
+        observed_timeouts.append(kwargs.get("timeout"))
         if "--test_result" in argv:
             np.savez(Path(argv[argv.index("--test_result") + 1]), output=np.ones((1, 3, 32, 32), dtype=np.float32))
         if "--mlir" in argv and "--model_def" in argv:
@@ -310,8 +316,12 @@ def test_sophon_compiler_passes_official_reference_flags_when_sdk_supports_them(
     monkeypatch.setattr(worker, "_sophon_offline_reference_input", sample)
     monkeypatch.setattr(worker, "run_cmd", run)
     result = worker.build_sophon(source, tmp_path, {}, {"chip": "bm1688", "input_height": 32,
-        "input_width": 32, "precision": "fp16"}, None, tmp_path / "log", verified_toolchain=environment)
+        "input_width": 32, "precision": "fp16", "timeout": 1}, None, tmp_path / "log",
+        verified_toolchain=environment)
     assert result.is_file()
+    # Legacy params.timeout=1 no longer sets any execution deadline for
+    # compile, inspect or comparison stages.
+    assert observed_timeouts and all(value is None for value in observed_timeouts)
     assert "--test_input" in commands[0] and "--test_result" in commands[0]
     assert "--test_input" in commands[1] and "--test_reference" in commands[1]
     assert "--compare_all" not in commands[1]  # SDK capability alone must not expand the publishing gate.
@@ -352,6 +362,63 @@ def test_sophon_compiler_reference_failure_is_not_published(tmp_path, monkeypatc
             "input_width": 32, "precision": "fp16"}, None, tmp_path / "log", verified_toolchain=environment)
     assert raised.value.code == "SOPHON_OFFLINE_REFERENCE_FAILED"
     assert not list(tmp_path.glob("*.bmodel"))
+
+
+def test_resume_sophon_bmodel_ignores_legacy_params_timeout(tmp_path, monkeypatch):
+    import numpy as np
+    from platform_core.conversion import file_record
+    import platform_core.deployment.sophon_checkpoint as checkpoint
+    import platform_core.deployment.sophon_numeric as numeric
+
+    work = tmp_path / "work"
+    work.mkdir()
+    files = {}
+    for name in ("model.bmodel", "tpu.npz", "top.npz", "input.npz"):
+        path = work / name
+        path.write_bytes(b"resume-fixture-" + name.encode())
+        files[name] = path
+    onnx_path = work / "model.onnx"
+    _onnx_identity(onnx_path, [1, 3, 32, 32])
+    files["model.onnx"] = onnx_path
+    candidate = {
+        "precision": "fp16",
+        "artifact": file_record(files["model.bmodel"]),
+        "tpu_reference": file_record(files["tpu.npz"]),
+        "top_reference": file_record(files["top.npz"]),
+        "input": file_record(files["input.npz"]),
+        "onnx": file_record(files["model.onnx"]),
+    }
+    monkeypatch.setattr(checkpoint, "restore_bmodel_checkpoint",
+                        lambda *a, **k: (candidate, None))
+    monkeypatch.setattr(worker, "inspect_sophon_model",
+                        lambda *a, **k: (candidate["artifact"], "BMODEL chip: bm1688"))
+    monkeypatch.setattr(numeric, "compare_sophon_outputs",
+                        lambda *a, **k: ({"report": True}, {"mapping": True}))
+    monkeypatch.setattr(worker, "compare_sophon_simulation",
+                        lambda *a, **k: ({"report": True}, {"mapping": True}))
+    observed_timeouts = []
+
+    def run_cmd(cmd, *a, **k):
+        observed_timeouts.append(k.get("timeout"))
+        if "--output" in cmd:
+            target = Path(cmd[cmd.index("--output") + 1])
+            np.savez(target, output=np.ones((1, 3, 32, 32), dtype=np.float32))
+        return ""
+
+    monkeypatch.setattr(worker, "run_cmd", run_cmd)
+    result = worker.resume_sophon_bmodel(
+        files["model.onnx"], work, {}, {"chip": "bm1688", "precision": "fp16", "timeout": 1},
+        tmp_path / "log",
+        toolchain={"tools": {"model_tool": "m", "model_runner": "r"},
+                   "python_path": sys.executable},
+        resume={"path": str(tmp_path / "candidate"), "bmodel": "digest",
+                "job_id": "old", "attempt": 1},
+        identity={}, job_id="new", attempt=2,
+    )
+    assert result.is_file()
+    # Legacy params.timeout=1 does not set any deadline for inspection,
+    # simulation or comparison in the resumed BModel path.
+    assert observed_timeouts and all(value is None for value in observed_timeouts)
 
 
 def test_sophon_comparison_diagnostic_opt_in_requires_sdk_support(tmp_path):

@@ -498,6 +498,65 @@ function expectCardGeometrySame(before,after,label){
   expect(after.document.scrollWidth).toBeLessThanOrEqual(after.document.clientWidth+1);
 }
 
+test('material cache echo restores filter, scroll and verified selection before background refresh completes',async({page,request})=>{
+  test.setTimeout(120000);
+  const project=await createMaterialEvidenceProject(request);
+  await page.setViewportSize({width:1366,height:768});
+  await page.goto(`/app/#/projects/${project.id}/materials?query=${encodeURIComponent('装配线')}`);
+  const cards=page.locator('.material-results .material-card');
+  await expect(cards).toHaveCount(12,{timeout:30000});
+  await expect(page.locator('.material-results')).toHaveAttribute('aria-busy','false');
+  const negativeLink=page.locator('.sample-library-tabs').getByRole('link',{name:'负样本',exact:true});
+  const sourceUrl=page.url();
+  const copiedHref=new URL(await negativeLink.getAttribute('href'),sourceUrl).href;
+  expect(copiedHref).toContain('/materials/negative-pool?');
+  for(const click of [{modifiers:[process.platform==='darwin'?'Meta':'Control']},{button:'middle'}]){
+    const [tab]=await Promise.all([page.context().waitForEvent('page'),negativeLink.click(click)]);
+    try{
+      await expect(tab).toHaveURL(copiedHref);
+      await expect(page).toHaveURL(sourceUrl);
+    }finally{await tab.close()}
+  }
+  await cards.first().locator('.el-checkbox').evaluate(element=>element.click());
+  await expect(page.locator('.material-card.is-selected')).toHaveCount(1);
+  await page.evaluate(()=>window.scrollTo(0,260));
+  const savedScroll=await page.evaluate(()=>Math.round(window.scrollY));
+  expect(savedScroll).toBeGreaterThan(100);
+  // Preserve the real click handler while keeping the scrolled departure state.
+  await negativeLink.evaluate(element=>element.click());
+  await expect(page).toHaveURL(new RegExp(`/projects/${project.id}/materials/negative-pool`));
+  await expect(page.getByRole('heading',{name:'项目公共负样本池',exact:true})).toBeVisible({timeout:30000});
+  let held=false,release;
+  const gate=new Promise(resolve=>{release=resolve});
+  const pattern=new RegExp(`/api/v61/projects/${project.id}/materials\\?`);
+  let completed=false;
+  try{
+    await page.route(pattern,async route=>{
+      const url=new URL(route.request().url());
+      if(route.request().method()==='GET'&&!held&&url.searchParams.get('reader_view')==='true'){
+        held=true;
+        await gate;
+        return route.continue().catch(()=>{});
+      }
+      return route.continue();
+    });
+    await page.getByRole('button',{name:'返回素材库',exact:true}).click();
+    await expect(cards).toHaveCount(12,{timeout:3000});
+    expect(held).toBe(true);
+    await expect(page).toHaveURL(/\/materials\?query=/);
+    await expect.poll(()=>page.evaluate(()=>Math.round(window.scrollY))).toBe(savedScroll);
+    await expect(page.getByText('正在更新素材 · 显示上次读取结果')).toBeVisible();
+    release();
+    await page.unroute(pattern);
+    await expect(page.locator('.material-results')).toHaveAttribute('aria-busy','false',{timeout:30000});
+    await expect(page.locator('.material-card.is-selected')).toHaveCount(1);
+    completed=true;
+  }finally{
+    if(!completed)release();
+    if(!completed)await page.unroute(pattern).catch(()=>{});
+  }
+});
+
 test('material card states keep geometry stable from hover to selection and clearing',async({page,request},info)=>{
   test.setTimeout(180_000);
   const project=await createMaterialEvidenceProject(request);

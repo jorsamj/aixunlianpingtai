@@ -10,6 +10,26 @@
 
 ---
 
+## 0. 最新更新（2026-12-31 算能候选终态与寒武纪 Detect 通用化）
+
+- **算能候选终态（`63aa43549`，LOCALLY_VERIFIED）**：新增 `candidate_ready`（映射 `TaskStatus.PARTIAL_SUCCESS`），不进入成功集合、不登记正式产物、不自动外发；远程同步/恢复保留候选终态与证据且不重复提交；候选下载复用既有 artifact 通道并校验候选回执/摘要/项目隔离；Vue/Legacy 显示「候选已生成 · 数值对照有差异」且 100% 仅表示本次转换执行结束。
+- **寒武纪 Detect 通用合同与数值告警（`d89dd4b39`，LOCALLY_VERIFIED）**：共享合同支持 YOLO11 n/s/m/l/x、单/多类、640/800 静态输入，拒绝动态轴/歧义布局/错误标签/未验证 end2end/NMS/YOLO26/INT8/非 Detect；合同摘要绑定编译/检查/产物证据，优化件纯数值差异回退原 ONNX 并生成 `numeric_quality_warning`（保留测量/阈值/未执行检查、不标数值通过、不人工确认）；资源卡/catalog 展示平台合同与 SDK/反序列化/板端分离兼容矩阵。
+- **部署交付收口（`ef0528ef0`，LOCALLY_VERIFIED）**：新增默认只读的 `cambricon_register_profile.py`（显式 `--apply` 才创建、幂等、冲突不覆盖）与预检磁盘空间核验 `WORK_ROOT_DISK_INSUFFICIENT`；保持 UID/SO_PEERCRED、两条 Socket 权限链、固定镜像/独立 Docker Socket/`--pull=never`、每请求目录权限与 `0640` 产物策略。单权重外发需新增 artifact_id 绑定/风险确认/幂等/权限/准入合同并待确认，未伪装整版本接口；真实 MagicMind SDK/镜像/板端保持 `SDK_REAL_NOT_VERIFIED`/`HARDWARE_PENDING`。
+
+- **Chrome 150% 转换记录行内详情溢出修复（`1cfc4f3ce`，LOCALLY_VERIFIED）**：真实 Chrome 150% 下行操作横向滚动使 Element Plus 表格内展开面板左移至 `dialog.left-82px`；将行内 `ConversionDetailPanel` 移为同一转换记录弹窗内表格下方同级区域，保持单弹窗/行内详情/旧深链/Esc/回焦；`vue-tsc`、`npm run build` 双离线校验、真实 Chrome 125%/150% 2 项及 `native-conversion-history.spec.ts` 定向 6 项通过；修复后 150% 面板 `49.33..804px`、弹窗 `0..853.33px`、body/document overflow 0。
+- **Catalog 懒加载修复、算能首次受理门禁与寒武纪真实 Linux 交接（`5b34f36` / `3e6c523` / `4a60dab`，LOCALLY_VERIFIED）**：删除 ConversionHistory/Detail 间共享静态模块，恢复 Catalog 源路径动态入口，`npm run build` 双套离线校验通过；算能首次确认强制必要证据存在与内容复核、列表零解压资格提示、已有决策离线只读回查；寒武纪真实 Linux WSL2 发现并修复 Worker 交接根 `2770` 共享授权，runner 仅创建映射 UID/GID `0770` 请求目录、产物 `0640`，权限不足 executor 前拒绝且无 `0777`；真实 Linux 预检验证通过。真实 Docker daemon/MagicMind SDK/板端仍 `NOT_VERIFIED`/`HARDWARE_PENDING`，A3/A4 待批准，A800 未操作。
+- **算能内容身份匹配与寒武纪输出权限/双链路预检（`5e723e8` / `2cf1ebb`，LOCALLY_VERIFIED）**：算能 `content_identity` 对 NPZ 按绑定张量键/Shape/dtype/实际内容、MLIR/权重/报告按精确内容建立稳定身份，原 `failure_digest` 不变，归档元数据不同但内容相同可续转、同名同指标但内容变化拒绝；Vue/Legacy 转换记录行在服务端明确可确认时接入「确认风险并继续」，复用详情确认流程与请求身份，普通续跑/诊断保持独立；A3/A4 仍待批准。寒武纪删除 Linux 输出目录 `0777` 回退，按显式 UID/GID 映射建立每请求 `0770` 独立目录并核验产物 `0640`，权限失败在 Docker executor 前拒绝；Profile/systemd/README/只读预检区分 `vipuser→runner Socket` 与 `runner→独立 Docker Socket` 两条链路并报告具体缺失；保留 `--pull=never`、当前请求清理、UID 白名单与 Worker 锚点。定向算能 8 passed、寒武纪 88 passed/1 skipped、前端构建与 Chrome 定向通过；真实 Linux 权限/Socket、MagicMind 镜像与板端仍 `NOT_VERIFIED`/`HARDWARE_PENDING`，A800 未操作。
+- **当前阶段**：Vue 正式工作台定向整改、转换体验收口、同 SHA 发布证据核验；A800 现场仍未放行。
+- **本轮完成（LOCALLY_VERIFIED）**：实现提交 `1b9c69daa9ca1edaa6c0e83278895b99970ed1b4` 在算法库「转换记录」弹窗内整合行内详情与操作、首屏列表优先、训练概况折叠、进度/失败/日志/结果按需读取、状态轮询与迟到响应隔离、旧深链与独立详情路由兼容；测试边界见 handoff 与 `artifacts/test-runs/deepseek-ui-night/1b9c69daa/`。
+- **开放项 / 放行条件**：同最终 SHA 的正式离线制品与前端 CI/P1Z 待核验；真实隔离 FastAPI + SQLite 浏览器读取路径、完整权限矩阵与现场视觉未验；生产静态资源 404 根因缺现场 HAR/响应头/nginx 映射保持未核实；Sophon 数值/检查点继续遵循既有门禁，生产 Worker 真实构建、真实 SDK/板端、真实转换/外发仍 `HARDWARE_PENDING`/未验证；发布链路防断版方案与 Sophon 人工确认方案仍待用户/指挥官确认。
+- **转换治理专项批次 1（`d5a0c887a`，LOCALLY_VERIFIED）**：Sophon 统一输出映射契约（可信编译器映射/精确名/唯一 SDK 别名/单输出独立确认/多输出一对一）、结构化输出归属/结构/证据/数值分类与错误详情已实现；现场 `output0` 错误无 TPU NPZ/ONNX 清单/映射材料，根因保持未核实，未重跑真实转换。定向 228 passed / 2 skipped；任务 B 寒武纪固定镜像受控执行方案与任务 C 质量异常决策最小状态数据合同已写入 `docs/architecture/CONVERSION_GOVERNANCE_PROPOSALS_20261230.md`，**待审定未实施**；涉及 Task 安全核心/数据库迁移/部署空闲门禁须单独确认。
+- **转换治理专项批次 2（`bf42111a5`，LOCALLY_VERIFIED）**：算能实现纯质量容差结构化证据与有界人工确认续转（正式 ONNX 检查点身份绑定、同证据匹配后继续编译候选、后续验证独立阻断、稳定 decision_id 复用创建锁/回执查询、Vue 行内/独立详情与旧前端共用资格回执）；寒武纪实现管理员固定镜像 profile、平台客户端与受控 Unix Socket runner 参考实现、原生 Python 兼容、统一运行身份/重检失效、路径/链接/调用方/超时取消/审计校验及双前端资源状态与解决动作；未改 Task 安全核心/数据库/部署门禁/外发准入/VERSION/CI workflow。后端定向 268 passed/2 skipped，前端契约 4 passed、`vue-tsc` 与 `build:app` 通过；现场算能误差材料仍缺，真实 MagicMind SDK 与板端保持 `SDK_REAL_NOT_VERIFIED`/`HARDWARE_PENDING`，runner 部署待管理员授权。
+- **寒武纪 runner 授权收口（`d14a30beb`，LOCALLY_VERIFIED）**：`cambricon_runner.py` 强制非空 UID 白名单与 `SO_PEERCRED` 可信对端 UID，probe/build/inspect 未授权或对端 UID 缺失/无效均在 executor 前拒绝；build/inspect 强制核对 job 回执，并由 `conversion_tasks.py` 的可信 Worker 入口在启动前通过既有 `write_execution_anchor` 发布当前 attempt 的最小执行证明（绑定 project/task/attempt/job/授权工作目录），runner 只读核验，缺失/不可读/字段不足/错身份/旧 attempt/目录不匹配全部拒绝；未读平台 DB，未改 Task 安全核心、数据库 Schema、VERSION、部署门禁、外发准入或 CI workflow。后端定向 **140 passed, 1 skipped**（Windows 替身）；真实 Linux Unix Socket 握手、真实 MagicMind SDK/镜像与 MLU370-S4 板端仍 `NOT_VERIFIED`/`HARDWARE_PENDING`，runner 生产部署与管理员 profile 待授权。
+- **寒武纪 runner 强制 Worker 锚点（`f44704f94`，LOCALLY_VERIFIED）**：移除 `_authorize_task_execution()` 在 `job.json` 字段齐全且锚点目录缺失时提前返回的兼容分支；build/inspect 始终必须取得当前任务/attempt 的既有可信 Worker 执行锚点，缺失、不可读、身份不一致、旧 attempt、终态或路径不符均在 Docker executor 前拒绝，完整 job.json 不能替代锚点。保留既有 `conversion_tasks.py` 锚点发布/Worker fencing、probe UID 授权、原生路径、算能续转、镜像/SDK/路径/外发门禁；未改 Task 安全核心/数据库/VERSION/部署门禁/CI workflow。定向 `tests/unit/test_cambricon_container.py` **72 passed, 1 skipped**（Windows 替身；真实 Linux Unix Socket 握手和真实 MagicMind/板端保持 `NOT_VERIFIED`/`HARDWARE_PENDING`）。
+- **算能人工确认稳定匹配与寒武纪镜像/端点执行闭环（`48a14d4a6` / `1541ad3cf`，LOCALLY_VERIFIED）**：算能 `failure_digest` 保持不可变，续转匹配仅忽略生成归档文件字节摘要并精确绑定源/阶段/样本/输出/指标/参数/SDK/检查点，640 异常回归通过；Vue/Legacy 风险确认一级动作统一「确认风险并继续」并补 Chrome 用例。寒武纪区分本地 Image ID/RepoDigest/Tag，Profile 登记独立 `docker_binary`/`docker_socket`，同一 daemon `--host unix://...` 检查/运行/取消/清理，run `--pull=never`，清理按请求标签读回确认且未知如实报告；执行器持续有界读取输出、传输连接超时与任务回执等待分离；输出目录非 root 可写；交付部署模板/systemd/只读预检/撤销说明。定向算能后端 7 passed、前端 Chrome 1 passed/契约 1 passed、寒武纪 84 passed/1 skipped；A3 候选登记与 A4 单权重外发涉及状态机/正式准入/API，仍待批准，真实 SDK/镜像/板端保持 `SDK_REAL_NOT_VERIFIED`/`HARDWARE_PENDING`，A800 未操作。
+
+---
+
 ## 1. 使用方式
 
 1. 每次推进**一个阶段或一条独立工作流**；有依赖的阶段未放行时，不得开始依赖它的工作；无依赖的阶段可并行（见第 3 节）。
@@ -623,3 +643,113 @@ SQLite 仍是业务 Owner；PostgreSQL 仍是只读投影；未启用生产读�
 | 真实硬件 | HARDWARE_PENDING | 无 BM1684/RKNN/Ascend 板端证据，编译/ONNX Runtime 不等于硬件验证 |
 
 VERSION 42.24.592；未启用正式 PG Picker，未操作生产或 4070/A800。
+
+## 2026-12-28 · 需求 #12–#21 体验修复索引
+
+> 生效口径以本节及最新用户指令为准；历史阶段章节仅供追溯。
+
+- **#21 ZIP 与图片上传（P0）**。用户现象：选择 ZIP 后上传按钮呈灰色、图片无法完成上传。已确认口径：正式 Vue `/projects/<项目>/materials` 的「上传素材」弹窗与旧深链接 `/materials/upload`、`/materials/zip` 共用现有 Uppy ZIP adapter、ZipImportRuntime、图片 Uppy view、request_id 会话、上传确认及任务中心 Owner；合法文件必须进入真实分片/合并/确认链路，非法文件、权限、网络和未知结果必须区分。本轮已确认并修复的根因：`MaterialUpload.vue` 的活动上传会话 `UPLOADING` 被 `unresolved` 误判为待核验门禁，导致上传期间宿主节点被替换，Uppy Dashboard 被 MutationObserver 销毁。ZIP 原线索的「选择后按钮灰色」在当前隔离环境未能复现，保留为待现场核实。禁止改动：API 路径与响应语义、Web Locks fail-closed、原 request_id 恢复、不重复提交、上传确认及正式素材/GT Owner、存储来源。状态：`LOCALLY_VERIFIED`（隔离后端与真实 Chrome）；ZIP 现场触发条件 `尚未核实`。
+- **#14 菜单切换与返回等待（P1）**。用户需求：看过的菜单返回立即可见，必要的后台刷新不阻塞当前内容。已确认口径：沿用 `workspace-read-cache.ts` 有界快照、`useReadScope`、`refreshReadSnapshot` 同请求合并、`http.ts` 写后精确失效和账号/项目切换清理；新增 `conversion-history` 快照组承载版本转换记录与整个算法累计训练统计，不引入 KeepAlive、全站预取或超时掩盖。状态：`LOCALLY_VERIFIED`（模拟 API 5 次往返与既有后端夹具）；现场网络与完整权限矩阵仍待核实。禁止改动：正式标注、删除、冻结、训练和转换提交的服务端实时复核，任务终态的可见性降频边界。
+- **#12 列表横线太抢眼 / #15 训练任务列表观感 / #16 按钮层次 / #17 配色 / #19 字体（P1）**。已确认口径：白色与中性色为主、现有蓝色承载主操作；表格采用轻分隔、留白、列对齐和选中/悬停层次；按钮语义层级与禁用/加载/焦点保持一致；沿用现有离线字体链，不新增字体资产。以训练任务、算法版本列表和转换记录作为样板，通过 `workspace-tokens.css`、`workspace-controls.css`、`TrainingTasks.vue` 收口；保留原筛选、批量操作、分页、任务详情/报告/暂停/恢复/取消/删除及服务端能力门禁，保留 Train/Val/Test 口径。状态：`LOCALLY_VERIFIED`（1440×900、1366×768、390×844 真实 Chrome 截图与字体 CDP 记录）；其余受影响页面与独立目视仍待核实。
+- **#13 算法库版本信息弹窗（P1）**。已确认口径：保留算法库名称、卡片定位、详情/版本列表 Owner、版本操作历史与外部退役诊断的原触发条件、权限和作用域；不改变点击次数、不把诊断错误包装成可退役。本轮补齐算法/版本身份标题区、版本表独立滚动和子弹窗关闭后的触发按钮焦点归还，保留 Esc 只关最上层、空历史、权限拒绝和 `确认退役` 禁用反馈。状态：`LOCALLY_VERIFIED`（本地与外部来源夹具、1366×768 与 1440×900）；真实外部来源和生产权限待核实。
+- **#18 左侧菜单图标 / #20 右上角信息（P2）**。已确认口径：按左侧菜单图标处理，沿用项目已有 Element Plus 图标体系，只统一尺寸、选中/悬停层次与对齐，保留菜单名称、顺序、分组、路由、折叠名称、键盘导航和当前活动态；右上角保留当前项目、账号、版本、刷新、退出和既有「更多兼容入口」，以紧凑样式突出当前项目，不移动正式入口。若现场用户指向其他区域，需单独确认。状态：`LOCALLY_VERIFIED`（展开/折叠、单项目/多项目、390×844 与既有会话检查）；现场所指区域与完整窄屏交互仍待核实。
+- **#21 取证边界**。隔离后端证据与临时数据目录不提交仓库；真实部署、生产素材、真实训练/转换/外部发布和真实硬件继续需要独立授权，板端保持 `HARDWARE_PENDING`，不得由 UI/模拟测试推断生产通过。
+
+## 2026-12-29 · #12–#21 真实切页、上传与候选准备复核
+
+### 需求 12～27 整合实施任务清单
+
+总目标 `IN_PROGRESS`。有效基线为 `e94056f194534f74513599741d7644eb0db017df`，版本 `42.24.615`。四份受保护文档启动校验一致。实施范围以本轮需求 12～27 整合指令为准。
+
+- [ ] 21、23、24：ZIP 就绪与失败证据、图片单主进度、成功回执与素材用途分阶段，隔离验证确认与恢复。
+- [ ] 14：切页缓存与状态、外部权重重复读取、公共池原生导航及三条受影响路径计时。
+- [ ] 22、13：算法卡片身份及列对齐、版本详情指标口径与去重、历史及诊断入口。
+- [ ] 12、15～20：业务列表、训练任务、共享按钮、配色、侧栏、字体与顶部信息层次。
+- [x] 25：用户明确保留现状，ZIP 导入任务区块维持原样。
+- [ ] 26：普通业务弹窗居中，验证关闭顺序、焦点归还并保留专业例外。
+- [ ] 27：在唯一正式规范 `design-system/MASTER.md` 沉淀 16 条要求及可复查的应用证据。
+- [ ] 候选 A 原始制品及回执核验，候选 B 推送及准确 SHA 的 CI 取证，更新 A800 放行条件。
+- [ ] 交接、功能保留台账和实际浏览器对照证据。
+
+| 需求 | 本轮实际进度和剩余验证 |
+|---|---|
+| 12 | 共用表格轻分隔沿用当前实现。素材列表及空态、训练列表、转换记录和上传已取证。任务中心在三种桌面视口验证实际图片回执、ZIP 状态及项目隔离。 |
+| 13 | `ModelVersionDetails.vue` 按原来源分组显示同值数值别名，保存原始指标入口。隔离 Chrome 验证 0、冲突原值、Val 缺失、独立 Test 和历史与诊断入口。真实外部权限及长字段组合待补齐。 |
+| 14 | `ConversionHistory.vue` 的每次加载按权重 URL 去重，热进入 2→1。`App.vue` 普通点击保留滚动参数，Ctrl 点击和中键符合原生导航。素材五次返回恢复 page=2、滚动 520 和已选 1 项。限定到素材结果区的后续探针五轮均未见骨架，中位耗时仍无下降。 |
+| 15 | `TrainingTasks.vue` 修复 1366×768 按钮分行，完成进度降强调，finished 显示中文，缺失进度继续显示未提供。完整任务状态矩阵待补。 |
+| 16 | 沿用共享控件，确认工作区的动态原生按钮获得同主题的主次、禁用、悬停与焦点样式。其余控件状态矩阵待补。 |
+| 17 | 项目与次级账号区域、算法资格警告复用现有中性色和语义色。对比度按实际浏览器记录，其他页面逐项核验。 |
+| 18 | 现有侧栏图标和展开／折叠保留，本轮含真实 Chrome 截图。现场触控矩阵待验证。 |
+| 19 | 统一样板遵循既有中英文字体栈和数字等宽控制。覆盖范围见样板的计算与渲染字体记录。 |
+| 20 | `app/style.css` 减少顶部版本与头像底色，缩短组内间距，保留项目、账号、登录状态、退出和刷新。 |
+| 21 | ZIP 选文件区提示加载、处理、恢复或重试状态。隔离适配器失败恢复通过。真实混选验证中文、空格、大写扩展名、通用 MIME、空文件及非 ZIP 扩展名。现场灰按钮 `FIELD_PENDING`，证据需求见 `upload-zip-regression/coverage.md`。 |
+| 22 | `Algorithms.vue` 固定卡片指标列、资格和操作位置，保留尚未训练、零值与对应版本身份。没有服务端最佳评测投影的卡片继续使用原版本列表及评测入口。 |
+| 23 | `MaterialUpload.vue` 单一服务端确认进度，完成后移除满进度和空队列，保留选图、失败范围与原请求核验。 |
+| 24 | `upload-confirmation.js` 正式入口显示「确认素材用途」，保留待处理、稍后恢复、普通／负样本和评估动作。全确认及各类权限组合继续定向验收。 |
+| 25 | 用户明确保留现状。ZIP 导入任务区块维持原样。 |
+| 26 | 正式窗口居中覆盖退役、素材、算法历史和生命周期、转换和交付确认、公共池、标签、存储、清洗、训练辅助及视频表单。已有存储重扫坐标和标签、训练功能回归。专业面板继续保持原布局，剩余入口继续按实际交互验收。 |
+| 27 | 十六条规则已登记在 [唯一正式主规范](design-system/MASTER.md)，每条注明实际入口，缺少浏览器证据的组合继续验收。 |
+
+- **候选与状态**：唯一分支 `feature/external-algorithm-publishing`，VERSION `42.24.615` 未改；代码候选 `87b2e8fe1eb927d0d23ef2000c86102230f7c217` 已推送，文档提交独立记录。按该 SHA 单次 CI 查询命中 26 条（push 4 条 queued/in_progress、PR #18 22 条 queued/in_progress，无 conclusion）；P1Z、`vue-catalog-preview`/`p1z-workbench` 制品及同 SHA 前端离线回执尚缺，发布候选暂未冻结。`ae12c2b34` 仅有 Remote Conversion/Portable Deployment 通过，Frontend/P1Z 当时未完成，仅作历史观察。
+- **#21 ZIP 与图片上传**：新 Vue ZIP 路径发现并修复重复创建 upload session（`e39e0345e`），单次上传现只发 1 次 session POST，复用 prefetched session；正式入口/旧深链接、关闭重开、拖拽、移除重选、慢初始化/失败恢复、分片/complete/导入确认等矩阵及图片成功→再选一批→成功、部分失败、丢响应回查通过（隔离真实后端+Chrome，`LOCALLY_VERIFIED`）。**现场灰按钮仍未复现/待现场取证**；禁止改动：原上传/确认/任务中心 Owner、API 语义、request_id 与不重复提交。
+- **#14 菜单切换与返回**：真实隔离后端 3 路径×5 次记录见 `artifacts/test-runs/real-switch-perf/measurements.json`；修复素材库有选中时的缓存回显、滚动恢复与后台失败保留（`87b2e8fe1`），外部权重查询热开为缓存回显+后台刷新各一次，训练结果更新后累计统计由缓存 3→后台 4，迟到 page=1 响应被 page=2 取消不覆盖。模拟 API 数据仍保留 `artifacts/test-runs/vue-visual-polish/after/menu-return-performance.json` 以并列对照。状态 `LOCALLY_VERIFIED`，现场/完整权限矩阵与同 SHA CI 待核实。
+- **#12/#13/#15/#16/#17/#18/#19/#20 视觉**：基于 `89884943b` 与当前构建重采六组前后对照（`artifacts/test-runs/visual-pairs/index.html` 与 `before/after/`，1440×900；训练任务/版本详情/外壳补 1366×768）。训练任务、版本详情、操作历史/外部退役诊断、素材列表/空态、菜单与项目/账号/退出、图片/ZIP 上传状态差异清晰；外壳 1440/1366 无溢出且当前项目、账号、刷新、退出清楚，**不再改布局/隐藏入口**。状态 `LOCALLY_VERIFIED`，现场人工目视与同 SHA 制品仍待核实。
+- **A800 候选准备**：见 `docs/architecture/A800_DEPLOYMENT_CANDIDATE_20261229.md`。当前结论**尚不可申请 A800 放行**；阻断为 `87b2e8fe1` 同 SHA CI/P1Z/前端离线制品身份未齐备，以及现场只读预检/任务空闲/磁盘/任务库与历史库/服务/配置/独立备份与回退负责人均待授权确认。`tools/a800_replacement_check.py` 本地隔离只读结果仅证明版本匹配/隔离库检查与工具参数，`environment_ready=false`、`PRODUCTION_NOT_VERIFIED`、`HARDWARE_PENDING`；未执行现场预检或任何部署/备份/回滚。
+
+## 2026-12-30 · Vue 全站 UI/UX 精细化（样式层进展）
+
+- 实现提交 `40f14e8f0`：按逐页卡片在 19 个 `frontend/src/` 组件完成样式层调整（训练任务状态分段与进度列、创建模式与步骤、选材提示、素材卡片底部状态、审核范围与标注工具、训练策略网格、多页只读统计单面板、平台自动开关布局、存储长地址换行）；未改业务逻辑、API、权限、字段、路由、ZIP 导入任务区或受保护文档。VERSION 保持 `42.24.615`。
+- 本地验证：`vue-tsc --noEmit` 通过、`npm run build:app` 通过（存量 chunk 警告）、定向 Playwright 10 项通过；证据入口 `artifacts/test-runs/deepseek-ui-night/a347a83a8/index.html`。
+- 剩余需求：逐页真实隔离后端 Chrome 1440×900 / 1366×768 整改前后截图、DOM 几何、窄屏/长文本/异常态验收全部未执行（`尚未核实`）；P1Z/完整回归与同 SHA 制品待 CI；真实硬件/生产仍 `HARDWARE_PENDING` / 未验证。A800、真实训练/转换/发布与生产操作仍需独立授权。
+
+### 2026-12-30 · 指挥官接续验收（审查 SHA `1b402b53c`）
+
+- 训练创建先处理 Val 草稿的模式往返回归，已在两套构建复现默认 20% 降为 1%。#26 选材子窗按居中与独立滚动复验。固定 ZIP 有来源的用途预览、受信资源下真实二次确认继续待验。训练范围 4−1→3 有模拟接口及 SQLite 证据；真实浏览器另证实 10−1→9 和跨页旧行只读。
+- #14 已有真实隔离三路径首显、后台请求、切项目及故障证据。#21 原现场仍 `FIELD_PENDING`。#23 单主进度与原请求回查通过定向验证，整条 Uppy 状态栏隐藏仍有差异。#25 原 ZIP 导入任务区作为保护范围。
+- 28 步图证入口 `artifacts/test-runs/deepseek-ui-night/1b402b53c/index.html`。完整业务状态和权限矩阵继续开放。当前候选按自身 CI 与制品收口。真实硬件及生产验收待证。
+
+## 2026-12-30 · 三项整改收口（实现 `22c087cc1`）
+
+- 02 固定 ZIP 往返 Val 比例：已修复并本地定向验证（默认 20、显式 35/15、重开、独立 Test、提交体）。03 选材弹窗居中：已修复并两视口断言、焦点回退验证。13 Uppy 单主进度：已修复并图片三项、ZIP 两项定向通过；「正在确认上传结果」真实网络延迟场景仍待复核，现场灰按钮 `FIELD_PENDING`。
+- 本地验证 Node v22.23.4：类型检查与正式 SPA 离线构建通过；训练 9 项、图片 3 项、ZIP 2 项定向 passed。证据 `artifacts/test-runs/deepseek-ui-night/22c087cc1/index.html`。
+- 仍开放：固定 ZIP 正式用途样例、受信训练资源二次确认、现场上传线索、完整逐页异常/权限矩阵；其余 25 步沿用 `1b402b53c` 真隔离前后图，本轮未改其代码；当前候选 CI/制品与真实硬件（`HARDWARE_PENDING`）仍待独立核验。
+
+## 2026-12-30 · Vue 异步资源加载反馈与前端构建身份
+
+- 实现：Vite 编入实际 checkout SHA/GITHUB_SHA/build_origin；新增可复用异步视图边界与反馈组件，覆盖 Algorithms.vue 六个转换/交付/报告弹窗及 main.ts 全部动态路由；监听 `vite:preloadError`、异步组件错误和路由错误，区分加载中/模块加载失败/API 错误/空数据；构建身份与当前 `offline-assets.json` 比对，缺失资产按清单识别；提供有界 3 次用户重试与刷新按钮，无自动刷新/自动提交重放。
+- 本地验证：`tests/native-async-load.spec.ts` **8 passed**，相关回归 24+16 passed，`vue-offline-chunks.test.mjs` 2 passed，`vue-tsc` 与离线构建通过；真实 FastAPI 缺失 `/app/assets/*.js` 返回 404 JSON。生产现场证据不可得，发布链路改造仅为待确认方案，未改生产升级/Nginx/缓存/清理。真实硬件/生产未验证。
+
+## 2026-12-30 · 版本操作历史弹窗首次 Esc 用例竞态
+
+- 修复提交 `ae8bf3ce6`（基线 `bd44de441`）。根因是空历史测试在加载中（空表文案已显示、`busy=true` 禁用 Esc）发送按键，撞上既有忙碌保护；生产 `AlgorithmCatalogOperations.vue` 行为无需修改。
+- 测试新增可观察就绪同步：等待 loading 遮罩消失且弹窗关闭控件可见后再发送一次 Esc；空历史、403 拒绝和有记录场景均保留单次 Esc、父窗可见及焦点返回触发按钮断言。`native-algorithm-operations.spec.ts` **3 passed**；`vue-tsc`/`build:app` 通过。未改生产 Owner、权限与错误语义；真实硬件/生产未验证。
+
+## 2026-12-30 · ZIP 关闭上传弹窗保留待传文件与任务回显
+
+- 实现提交 `a9f850a9c`（基线 `5883d9f55`）。`Materials.vue` 关闭上传弹窗只释放图片初始化宿主，ZIP 宿主保持原有生命周期，修复关闭重开丢失本地待传 ZIP 队列；图片迟到挂载清理与活动上传保留语义不变。
+- 回归：`native-zip-import-ownership.spec.ts` 覆盖选文件关闭重开待传项保留、既有 ZIP 任务行回显、无 API 写请求；`native-material-selection.spec.ts` 覆盖图片关闭后迟到初始化不回填与读取失败阻断；两 spec 定向 **15 passed**；`vue-tsc`/`build:app` 通过。未测试传输中关闭后的字节续传，真实硬件/生产 `HARDWARE_PENDING`/未验证。
+
+## 2026-12-30 · X02 硬件有效性、上传入口存储来源与 row-action 核对
+
+- 实现提交 `66909f69a`（X02）、`e70296bdd`（上传入口）；基线 `800713bb3`；VERSION `42.24.615`，唯一分支与受保护文档未改。
+- X02：制品预检仅在当前文件存在、实际 SHA 匹配、权威 job/manifest 无身份冲突且板端证据匹配时显示 VERIFIED；交付质量汇总改为基于已登记制品行统一判断，多产物逐行隔离；缺失/同大小篡改/版本冲突均 NOT_VERIFIED，历史板端回执保留。定向测试 numeric+quality endpoints+API **60 passed**，model/external 定向 **6+3 passed**；附件/下载/外发/正式启用/诊断路径保持。
+- 上传：主 Job 失败为 ZIP 入口夹具缺少 `/api/v61/storage-sources` 合法响应导致显式阻断；补齐夹具并保留入口/Dashboard 断言。修关闭无活动上传弹窗时卸载宿主，阻止迟到存储来源响应回填隐藏 Uppy，活动上传继续保留；新增读取失败阻断、迟到不回填/重开挂载用例。定向两 spec **14 passed**；`vue-tsc`/`build:app` 通过。
+- row-action-menu:122：本机同条件重复运行（首用例 repeat 3 次 + 全文件）四视口 20.7–27.8 ms，挂载 1.7–8.4 ms、无长任务，未复现 CI 176.6 ms；CI trace 未认证不可得，根因未确定，未改 Owner/门槛/采样语义，详见 `artifacts/test-runs/deepseek-ui-night/e70296bdd/row_action_menu_review.md`。真实硬件/生产保持 `HARDWARE_PENDING`/未验证。
+
+## 2026-12-30 · 前端 CI / P0 / 上传与训练向导收口及转换只读审查
+
+- 实现提交 `c4e278575`、`9073d6efb`、`efdff290d`、`241583462`；唯一分支 `feature/external-algorithm-publishing`，VERSION `42.24.615` 未改；四份受保护文档哈希未改。
+- 三条 CI 失败收口：任务进度断言按阶段/百分比/停止语义分别校验（保留真实渲染）；素材卡状态容器允许换行且内部标签 nowrap；总览主指标恢复 28px 既有合同。定向 7 passed。
+- P0-01：筛选全选删除强制携带选择修订并校验，后端拒绝过期修订（`BATCH_SELECTION_STALE`/409），错误在操作区可见、零选择禁用；P0-02：鲁棒性显式选材与主冻结日志完全隔离，只提交显式 IDs，修复跨页移除/请求身份清理/最终确认数口径。后端定向 2+20+6、前端选材 3、训练 8 passed。
+- 上传/训练向导：不可用存储目标明确阻断并保留重新选择；MaterialUpload 生命周期 `alive` 保护；备用入口失败名限制；任务中心有界回执读取与尾批续查、查看已上传/已入库移除 200/100 截断；训练比例字段级校验统一阻断步骤前进/回车、独立 Test 选择记忆重验、忙碌关闭保护、秒级耗时；分页失败保留上一成功页与详情、上传异常区分明确拒绝/部分完成/未知、视频限额区分配置目标/预览上限/服务端有效上限、诊断成功提示与错误告警分离。定向：任务中心 1、图片 3、选材 4/6、训练 11/3/3、视频 7 passed。
+- 转换只读审查：X01 预检未传 `expected_identity` 导致 artifact 行 manifest/身份不绑定证据（隔离复现 FORMAL_ACTIVATION）；X02 附件许可忽略 SHA 不匹配且硬件展示仅取可变 metadata，下载/外发另需独立门禁核对；X11 显式 INT8 守卫早于最终精度选择，省略精度+仅 int8 RKNN 能力可进入 live 校准准备。仅只读与临时隔离复现，未改转换/发布/Worker/安全核心；X03–X18 待专项，X15/X16/X19 未授权。
+- 本地验证 `LOCALLY_VERIFIED`（Node v22.23.4）：`vue-tsc --noEmit` 0、`npm run build:app` 0（存量 chunk 警告，非最终 SHA 制品）。现场上传灰按钮 `FIELD_PENDING`；真实网络延迟确认文案未单独取证；真实硬件/生产/真实转换发布 `HARDWARE_PENDING`/未验证。证据 `artifacts/test-runs/deepseek-ui-night/241583462/`；推送后按最终准确 SHA 单次查询 CI。
+
+## 2026-12-30 · 数值验证引用、素材修订、X01/X02 与 X11
+
+- 实现提交 `52f9cbf76`、`b810c63c5`、`3fbda1856`、`063982de0`；唯一分支 `feature/external-algorithm-publishing`，VERSION `42.24.615` 未改；四份受保护文档哈希未改。
+- P0-02：数值验证辅助任务按 `execution_mode` 与权威 `project_id`/`conversion_job_id` 解析 `deployment`/`deploy` 父转换记录，核对项目/算法/版本/芯片/不可变请求证据并关联稳定芯片；历史 payload 缺字段补足、已有字段一致；缺失/冲突/越界/跨项目继续 fail-closed，不按 `nv_` 名/终态跳过。`test_conversion_catalog_crud.py` 55 passed。
+- R1 #01：`/materials/ids` 携带列表 `expected_revision`，前端拒绝缺失修订与响应修订不一致，保留全选/排除/删除预检确认合同；正式素材入口 409、客户端不匹配、刷新后修订 8 重选确认浏览器用例 2 项，文件全量 8 passed；`vue-tsc`/`build:app` 通过。
+- X11：最终精度/资源合同解析后再次阻断 `algorithm_version` INT8，覆盖省略 precision+仅 int8 RKNN 能力，409 前不生成校准/任务；`test_conversion_portable_contract.py` 54 passed。
+- X01/X02：预检构建并传递 `expected_identity`，关闭错版本/错 manifest/跨 A/B 证据/同大小 SHA 篡改及缺失身份；SHA/身份冲突去除附件许可，保留合法原始权重与未验证附件；硬件仅展示当前制品绑定且可复验的 job/manifest 证据；下载校验上传对象字节。定向测试 numeric+quality 53、model 6、external 3、API 5 passed。
+- 核对：Sophon 低概率 72 passed；V19 终态 15 passed；`test_local_material_reclamation` 本机 16 passed/1 skipped，8a3e36d93 CI `UNKNOWN_INPROCESS_CONSUMER` 与本轮改动无关，保留 fail-closed。部署构建只读假进程取证与待确认方案见 `artifacts/test-runs/deepseek-ui-night/063982de0/upgrade_build_review.md`；P0-03/04/05/统一权限方案另列 `pending_design_proposals.md`，均未实施。真实硬件/生产/真实转换发布仍 `HARDWARE_PENDING`/未验证。

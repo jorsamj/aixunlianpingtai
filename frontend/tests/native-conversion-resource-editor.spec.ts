@@ -93,16 +93,34 @@ test('MagicMind resource uses the registered local interpreter and drops previou
  await dialog.getByRole('textbox',{name:'资源名称'}).fill('MLU370-S4 编译资源');
  await choose(page,dialog,'运行位置','远程转换服务器');
  await dialog.getByRole('textbox',{name:'服务地址'}).fill('http://isolated.invalid:8030');
+ await dialog.getByRole('textbox',{name:'API Key'}).fill('fixture-secret-magicmind');
  await choose(page,dialog,'资源类型','寒武纪 MagicMind');
- await expect(dialog.getByRole('combobox',{name:'运行位置'})).toBeDisabled();
+ const mode=dialog.getByRole('combobox',{name:'运行位置'});
+ await expect(mode).toBeDisabled();
+ await expect(mode.locator('xpath=ancestor::div[contains(@class,"el-select__wrapper")][1]')).toContainText('本机');
  await expect(dialog.getByRole('textbox',{name:'服务地址'})).toHaveCount(0);
+ await expect(dialog.getByRole('textbox',{name:'API Key'})).toHaveCount(0);
  await expect(dialog.getByRole('textbox',{name:'Python 路径'})).toHaveCount(0);
- await expect(dialog.getByText('使用管理员登记的 MagicMind 1.14.2。保存后在资源卡片上执行检测。')).toBeVisible();
+ await expect(dialog.getByRole('textbox',{name:'工具目录'})).toHaveCount(0);
+ const profile=dialog.locator('.resource-profile');
+ await expect(profile).toBeVisible();
+ await expect(profile.locator('strong')).toHaveText('MLU370 离线编译');
+ const guidance=profile.locator('p');
+ await expect(guidance).toContainText(/管理员登记的 MagicMind 1\.14\.2/);
+ await expect(guidance).toContainText(/宿主 Python/);
+ await expect(guidance).toContainText(/固定镜像受控容器入口/);
+ await expect(guidance).toContainText(/保存后.*执行检测/);
+ await expect(guidance).toContainText(/不填写镜像或容器路径/);
+ for(const name of ['镜像','镜像路径','Docker Socket','容器路径','入口脚本','工作根','Profile','Runner Socket']){
+  await expect(dialog.getByRole('textbox',{name,exact:true})).toHaveCount(0);
+ }
  await expect(dialog.getByRole('button',{name:'保存并返回'})).toBeInViewport();
  await page.screenshot({path:info.outputPath('magicmind-resource-390x844.png'),animations:'disabled'});
  await dialog.getByRole('button',{name:'保存并返回'}).click();
  await expect(dialog).toHaveCount(0);
  expect(records).toEqual([{method:'POST',body:{name:'MLU370-S4 编译资源',kind:'cambricon',mode:'local',remark:''}}]);
+ expect(JSON.stringify(records)).not.toContain('fixture-secret-magicmind');
+ expect(JSON.stringify(records)).not.toContain('isolated.invalid');
 });
 
 test('editing remote resource clears typed secret on address/vendor/mode changes but keeps blank reuse for same service',async({page})=>{

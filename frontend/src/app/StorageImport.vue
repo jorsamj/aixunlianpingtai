@@ -1,5 +1,5 @@
 <template>
-  <el-dialog :model-value="modelValue" title="从存储导入素材" width="min(760px,96vw)"
+  <el-dialog align-center :model-value="modelValue" title="从存储导入素材" width="min(760px,96vw)"
    :close-on-click-modal="false" @update:model-value="close" @closed="reset">
     <div class="storage-import">
       <p class="si-hint">扫描存储源中的图片并建立素材索引；具有外部标注（YOLO）时先核对类别映射。扫描与入库由既有导入 Worker 执行，不绕过安全校验。</p>

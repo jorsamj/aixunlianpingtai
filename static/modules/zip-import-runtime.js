@@ -270,8 +270,8 @@ function uploadZipPartXHR(projectId,uploadId,part,file,{onTransfer=()=>{},xhrFac
   });
 }
 
-export async function uploadZipMultipartJob(projectId,file,{onTransfer=()=>{},onSession=()=>{},onPhase=()=>{},fetchImpl=globalThis.fetch,xhrFactory=()=>new XMLHttpRequest(),concurrency=4,retries=2,control=null}={}) {
-  const session=await createZipUploadSession(projectId,file,{fetchImpl,expectedUploadId:control?.expectedUploadId||''});
+export async function uploadZipMultipartJob(projectId,file,{onTransfer=()=>{},onSession=()=>{},onPhase=()=>{},fetchImpl=globalThis.fetch,xhrFactory=()=>new XMLHttpRequest(),concurrency=4,retries=2,control=null,session:prefetchedSession=null}={}) {
+  const session=prefetchedSession||await createZipUploadSession(projectId,file,{fetchImpl,expectedUploadId:control?.expectedUploadId||''});
   const uploadId=String(session.upload_id||'');
   if(!uploadId)throw new Error('服务器未返回 ZIP 上传会话 ID');
   onSession(session);
@@ -1723,7 +1723,7 @@ export function installZipImportRuntime({getState=()=>({}),projectId=()=>getStat
               render();
             }
             const response=await uploadZipMultipartJob(project,item.file,{
-              fetchImpl,control,
+              fetchImpl,control,session,
               onSession:session=>{
                 if(String(session.upload_id||'')!==item.id)throw new Error('ZIP 续传身份不符，禁止覆盖其他文件');
               },

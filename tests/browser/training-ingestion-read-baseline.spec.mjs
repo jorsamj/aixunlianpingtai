@@ -845,7 +845,8 @@ test('training page reads under idle, real image ingestion and real ZIP Worker e
     report.scenarios.push(uploadScenario);
     uploadScenario.actions = await uploadActionsPromise;
     await expect(uploadPage.getByText(new RegExp(`服务器已确认 ${uploadCount} \\/ ${uploadCount} 张`))).toBeVisible({timeout: 120000});
-    await expect(uploadPage.locator('.upload-confirmation')).toContainText('成功入库', {timeout: 30000});
+    await expect(uploadPage.locator('.upload-confirmation .uc-summary')).toContainText(new RegExp(`等待处理\\s*${uploadCount}\\s*张`), {timeout: 30000});
+    await expect(uploadPage.locator('.upload-result')).toContainText(new RegExp(`成功\\s*${uploadCount}\\s*.*失败\\s*0`));
     await expect.poll(() => uploadHttp.at(-1)?.finishedAt ?? null, {timeout: 30000}).not.toBeNull();
     const stored = await uploadPage.evaluate(() => {
       const key = Object.keys(localStorage).find(name => name.startsWith('material-upload-session:'));

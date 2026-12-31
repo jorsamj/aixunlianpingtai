@@ -1,4 +1,5 @@
-import {request} from '../app/http';
+import {readApiJson, request} from '../app/http';
+import {withRequestDeadline} from '../../../static/modules/api.js';
 import {normalizeVideoTask, videoTaskFormValues} from '../../../static/modules/video-tasks.js';
 import {digestHex, sha256Bytes} from './file-digest';
 
@@ -38,6 +39,17 @@ export type VideoTask = ReturnType<typeof normalizeVideoTask> & VideoRecord;
 export type VideoRecovery =
   | {state: 'ACCEPTED' | 'TERMINAL'; task: VideoTask}
   | {state: 'IN_FLIGHT' | 'UNREGISTERED' | 'STAGED' | 'UNVERIFIED_INPUT' | 'RETIRED'};
+
+export interface VideoUploadProgress {loadedBytes:number;totalBytes:number|null}
+async function createVideoRequest(url:string,body:FormData,signal:AbortSignal,onProgress?:(value:VideoUploadProgress)=>void){
+  const {fetchWithUploadProgress}=await import('../../../static/modules/api.js') as unknown as {fetchWithUploadProgress:(url:string,
+    options:RequestInit&{onUploadProgress?:(value:{loadedBytes:number;totalBytes:number|null})=>void})=>Promise<Response>};
+  return withRequestDeadline(async requestSignal=>{
+    const response=await fetchWithUploadProgress(url,{method:'POST',body,signal:requestSignal,credentials:'same-origin',
+      onUploadProgress:(value:{loadedBytes:number;totalBytes:number|null})=>onProgress?.({loadedBytes:value.loadedBytes,totalBytes:value.totalBytes})});
+    return readApiJson<VideoRecord>(response,true);
+  },{signal,mutation:true,timeoutMs:120000});
+}
 
 // Hash every byte using bounded reads. This fingerprint is for browser reselection;
 // the task payload still uses the server's full-file SHA-256.
@@ -88,7 +100,8 @@ export function videoTasks(projectId: string) {
       }
       throw new Error('切帧请求回执状态无效');
     },
-    async create(video: File, split: string, values: ReturnType<typeof videoTaskFormValues>, requestId: string, signal: AbortSignal) {
+    async create(video: File, split: string, values: ReturnType<typeof videoTaskFormValues>, requestId: string, signal: AbortSignal,
+      onProgress?:(value:VideoUploadProgress)=>void) {
       const body = new FormData();
       body.set('video', video);
       body.set('split', split);
@@ -96,7 +109,7 @@ export function videoTasks(projectId: string) {
       body.set('backend', 'auto');
       for (const [key, value] of Object.entries(values)) body.set(key, String(value));
       body.set('request_id', requestId);
-      const value = await request<VideoRecord>(url, {method: 'POST', body, signal}, 120000);
+      const value = await createVideoRequest(url,body,signal,onProgress);
       if (value.request_id !== requestId) throw new Error('切帧创建回执身份不一致');
       return checked(value);
     },

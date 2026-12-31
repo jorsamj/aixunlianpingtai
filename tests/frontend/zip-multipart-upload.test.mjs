@@ -83,6 +83,36 @@ test('resume sends only missing parts and never merges before all acknowledgemen
   assert.equal(body.resume_upload_id,'existing');
 });
 
+test('prefetched native ZIP session is not created twice before multipart transfer', async () => {
+  const {uploadZipMultipartJob}=await import('../../static/modules/zip-import-runtime.js');
+  const file=new Blob([Uint8Array.from({length:4},(_,i)=>i)]);
+  Object.defineProperty(file,'name',{value:'native.zip'});
+  Object.defineProperty(file,'lastModified',{value:1234});
+  const requests=[],sent=[],sessions=[];
+  const xhrFactory=()=>({
+    upload:{},status:200,responseText:'{}',
+    open(method,url){this.url=url;this.method=method},
+    setRequestHeader(){},
+    send(){sent.push(this.url);this.onload()},
+    abort(){this.onabort?.()},
+  });
+  const fetchImpl=async (url,options)=>{
+    requests.push({url,method:options?.method||'GET',body:options?.body});
+    return {ok:true,status:200,json:async()=>url.includes('/complete')
+      ? {id:'job-native',status:'selecting'}
+      : {upload_id:'prefetched',part_size:8,completed_parts:[],total_parts:1}};
+  };
+  const prefetched={upload_id:'prefetched',part_size:8,completed_parts:[],total_parts:1};
+  const result=await uploadZipMultipartJob('project',file,{
+    fetchImpl,xhrFactory,session:prefetched,onSession:session=>sessions.push(session.upload_id),
+  });
+  assert.equal(result.id,'job-native');
+  assert.deepEqual(sessions,['prefetched']);
+  assert.equal(requests.filter(r=>r.method==='POST'&&r.url.endsWith('/datasets/default/import/uploads')).length,0);
+  assert.equal(requests.filter(r=>r.url.includes('/complete')).length,1);
+  assert.deepEqual(sent,['/api/v19/projects/project/import/uploads/prefetched/parts/0']);
+});
+
 test('ZIP complete lost response recovers using the same durable job id without a second complete POST', async () => {
   const {completeZipUpload}=await import('../../static/modules/zip-import-runtime.js');
   const requests=[];

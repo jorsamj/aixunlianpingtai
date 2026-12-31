@@ -3,10 +3,11 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {readFileSync} from 'node:fs';
 
-const source=readFileSync(new URL('../../static/app.js',import.meta.url),'utf8').split('\n');
-const toggleLine=source.find(line=>line.trim().startsWith('window.toggleDeployResourceFields='))?.trim();
-const saveLine=source.find(line=>line.trim().startsWith('window.saveDeployResource=async id=>'))?.trim();
-assert.ok(toggleLine&&saveLine);
+const source=readFileSync(new URL('../../static/app.js',import.meta.url),'utf8');
+const editorStart=source.indexOf('  let discoveryResourceDraft=null;');
+const editorEnd=source.indexOf('\n  window.deleteDeployResource=',editorStart);
+assert.ok(editorStart>=0&&editorEnd>editorStart);
+const editorSource=source.slice(editorStart,editorEnd);
 function harness(){
  const values={drMode:'local',drKind:'tensorrt',drName:'旧版资源',drRemark:'备注',drUrl:'',drKey:'',
   drPython:'',drRoot:'',drPaddleDir:'',drP2O:'',drTrtPath:'',drAtcPath:'',drEnv:''};
@@ -17,7 +18,7 @@ function harness(){
  const ctx={window:null,document:{getElementById:element},api:async(url,options)=>{writes.push({url,...options,body:options.body?JSON.parse(options.body):undefined});return {};},
   toast:message=>toasts.push(String(message)),closeModal:()=>{},refreshDeployResourcesV39:async()=>{},renderDeployResources:()=>{}};
  ctx.window=ctx;
- vm.runInNewContext(toggleLine+'\n'+saveLine,ctx,{filename:'static/app.js:resource-location'});
+ vm.runInNewContext(editorSource,ctx,{filename:'static/app.js:resource-location'});
  return {values,writes,toasts,form,...ctx};
 }
 const keys=body=>Object.keys(body).sort();
