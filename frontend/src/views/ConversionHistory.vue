@@ -8,7 +8,7 @@ import {useReadScope} from '../composables/useReadScope';
 import {useVisibleRefresh} from '../composables/useVisibleRefresh';
 import {refreshReadSnapshot,type ReadSnapshot} from '../app/workspace-read-cache';
 import {request} from '../app/http';
-import {confirmSophonRiskContinuation,previewSophonRiskContinuation} from '../api/conversion-jobs';
+import {confirmSophonRiskContinuation,previewSophonRiskContinuation} from '../api/sophon-risk-continuation';
 import {localizedReason} from '../app/verification-reasons';
 import {createAsyncView} from '../app/async-view';
 import PageHeader from '../components/PageHeader.vue';

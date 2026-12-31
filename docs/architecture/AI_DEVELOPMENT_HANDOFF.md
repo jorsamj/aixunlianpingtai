@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-31 · 修复 ConversionHistory 懒加载入口构建阻断（基线 `c867a4880`）
+
+- **根因与修复**：`npm run build` 复现 `Page is not dynamically loaded: ConversionHistory.vue`；新增风险 API 使 `views/ConversionHistory.vue` 与动态子块 `ConversionDetailPanel.vue` 共享静态模块 `api/conversion-jobs.ts`，Rollup 将共享代码并入 `_ConversionHistory-*.js`，manifests 不再以源路径登记该动态页（与历史 `5b34f36` 共享 `conversion-quality-open.ts` 同名故障同类）。现将风险确认 API 拆至独立 `api/sophon-risk-continuation.ts` 并移除 `conversion-jobs.ts` 对该模块的反向关联；`src/views/ConversionHistory.vue` 在 Catalog/独立 SPA manifest 中均恢复为 `isDynamicEntry`，详情子块不再静态导入转换记录页。
+- **边界**：未放宽 `verify_vue_offline.mjs` 构建断言、未改 CI workflow、未修改 ZIP 业务、未触碰寒武纪 `.magicmind` 外发准入/历史只下载边界；Vue/Legacy 两端风险确认入口与既有操作链路保留。
+- **验证（LOCALLY_VERIFIED）**：`npm run build` 双离线构建通过（Catalog **41 local Vue files** 动态页与共享 chunk 校验；独立 SPA **137 local resources** 离线校验）；`node --test` 前端契约 **2 passed**；`node --check static/app.js` 通过；真实 Chrome 隔离复验 Legacy `tests/browser/sophon-risk-continuation.spec.mjs` **1 passed (7.1s)**、Vue `frontend/tests/native-sophon-risk-continuation.spec.ts` **1 passed (6.2s)**。Push Run 52931142335 / Job 163873995774 的 `UNKNOWN_INPROCESS_CONSUMER` 素材回收日志仅记录，本轮未改 `local_material_reclamation.py` 或其 fail-closed 检查；最终 SHA CI 待推送后单次查询。
+
 ## 2026-12-31 · 算能风险确认收口与寒武纪 `.magicmind` 兼容
 
 - **实现提交** `494e46563`（算能列表轻量化、只读回查、双端入口与权限失败关闭）、`a2bb827c0`（寒武纪 `.magicmind` 生成/历史兼容/外发准入）；基线 `2bfda482f`，分支 `feature/external-algorithm-publishing`，VERSION `42.24.615` 与四份保护文档未改。

@@ -1,5 +1,10 @@
 # 既有功能保护与 Vue 试点边界
 
+## 2026-12-31 · ConversionHistory 懒加载入口修复（基线 `c867a4880`）
+- **保持一致**：转换记录页面正常懒加载（Catalog `src/views/ConversionHistory.vue` 与独立 SPA `src/app/ConversionHistory.vue` 均为 `isDynamicEntry`）、Vue/Legacy 两端「确认风险并继续」/「核对发送结果」/下载与既有行操作链路、详情子块懒加载；寒武纪仅 `.magicmind` 可进入外发审核、旧格式仅下载边界未改；未改构建断言、CI workflow、ZIP 业务、后端、VERSION、保护文档。
+- **发现差异（已修复）**：风险 API 位于被转换记录视图和详情子块共同静态导入的 `api/conversion-jobs.ts`，导致 Vite manifest 将转换记录动态页登记为共享 `_ConversionHistory-*.js`，离线校验报 `Page is not dynamically loaded: ConversionHistory.vue`（与 `5b34f36` 历史故障同类）；现拆出仅由转换记录视图使用的 `api/sophon-risk-continuation.ts`，恢复两个 manifest 的源路径动态入口登记。
+- **尚未核实 / 仅记录**：真实 Chrome 隔离复验两端正式转换记录列表入口通过，真实生产浏览器/正式数据未验证；Push/Job 日志中的素材回收 `UNKNOWN_INPROCESS_CONSUMER` 仅记录，未修改其 fail-closed 检查；最终 SHA CI 待推送后单次查询。
+
 ## 2026-12-31 · 算能风险确认收口与寒武纪 `.magicmind` 兼容（`494e46563` / `a2bb827c0`）
 - **保持一致**：只读转换列表最右「操作」列按钮、转换记录弹窗/行内详情/旧深链、任务日志、跳过菜单与筛选、原失败任务终态/错误/真实误差/阈值/未执行项、既有普通算能续转与质量人工续转、普通数值告警候选、历史续编译与整版本发布合同、原训练/GT/候选/模型资产 Owner、SQLite 唯一业务 Owner、Task 安全核心、VERSION、四份保护文档与 CI workflow 未改。
 - **发现差异（已修复）**：列表/刷新/轮询此前调用 `_verify_full` 读取大文件并计算摘要；现列表与普通详情/轮询只走结构化轻量投影，打开确认窗改为定向 `GET .../risk-continuation/preview` 完整核验，提交确认仍服务端强制复核。自动发送后 `sending/unknown` 此前直接跳过；现通过既有发布 Owner 只读回查原 `confirmation_id`/`artifact_id`/SHA 与远端权重身份，匹配则收敛原回执，未匹配保持待核验，绝不新增请求身份、重发或覆盖同槽位权重；Vue/Legacy 提供定向「核对发送结果」入口。确认入口权限不再复用素材治理操作者；现有系统无独立外发权限 Owner，故记录具体权限缺口并采用默认空格外的独立失败关闭白名单 `MC_EXTERNAL_PUBLISH_OPERATORS`（普通登录/项目成员/素材治理账号无发送权限，仍需项目访问）。远端诊断失败任务若缺少受控取回能力，会在记录上明确阻断并保留原因，不把远端路径当本机路径、不开放诊断下载。寒武纪新转换产物实际生成 `.magicmind`（原生/受控 Runner/容器/权限清理/deployment_worker 归档摘要链同步），历史 `.mm_model`/`.mm` 保留原文件名/路径/字节/SHA/artifact_id/版本关联；历史下载经格式证据校验但保持原名，任意伪后缀/缺证/错芯片/跨项目/符号链接拒绝。发布 Owner 在任何上传或远端写入前拒绝历史供体后缀，且校验 `.magicmind` 厂商/MLU370-S4/SDK 1.14.2/反序列化绑定文件名与 SHA；发布替身验证合法 `.magicmind` 只发送指定权重，历史只下载不外发。

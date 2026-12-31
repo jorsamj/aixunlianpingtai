@@ -6,7 +6,7 @@ const read = path => readFileSync(new URL('../../' + path, import.meta.url), 'ut
 
 test('Vue and legacy conversion lists expose the same risk-confirmation chain without rewriting failed results', () => {
   const vueHistory = read('frontend/src/views/ConversionHistory.vue');
-  const vueApi = read('frontend/src/api/conversion-jobs.ts');
+  const vueApi = read('frontend/src/api/sophon-risk-continuation.ts');
   const legacy = read('static/app.js');
   for (const text of [vueApi, legacy]) {
     assert.match(text, /sophon-risk-continuation-v1/);
