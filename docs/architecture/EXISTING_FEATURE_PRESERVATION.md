@@ -1,5 +1,10 @@
 # 既有功能保护与 Vue 试点边界
 
+## 2026-12-31 · MLU370 旧 API 芯片解析补丁（基线 `46a43924a`）
+- **保持一致**：Vue/Legacy 单一 MLU370 入口、显式 `local_vendor_id`/`local_chip_id` 按 ID 校验、其他厂商解析、FP32 输入输出、`force_float16`、`.magicmind` 命名与外发/旧格式只下载规则、ACL、无固定编译超时、历史任务/资源/profile/产物身份、VERSION、PR #18 Draft 与保护文档未改。
+- **发现差异（已修复）**：多字典条目（同时存在新 `mlu370` 与旧 `mlu370-s4`）时旧 API 仅传 `chip` 先归一为系列后丢失精确身份；现 `resolve_source_contract` 先精确匹配启用且同目标厂商的原始 `code`/`sdk_code`（同记录双字段命中计一个候选），精确唯一即用，否则系列唯一回退；多候选拒绝并提示明确 `local_vendor_id` 和 `local_chip_id`，`mtp_372` 不作为目标芯片匹配；新任务仍保存标准 `mlu370`/`mtp_372`。
+- **验证**：现有预览与创建入口定向 API 用例覆盖新旧字典精确命中、仅旧 S4 的别名回退、多精确/多系列拒绝、禁用/跨厂商排除、显式 ID、未知/其他系列拒绝；真实 SDK/板端仍 `SDK_REAL_NOT_VERIFIED`/`HARDWARE_PENDING`。
+
 ## 2026-12-31 · MLU370 系列转换入口与芯片归一化（基线 `9445815b9`）
 - **保持一致**：现有 `force_float16`、FP32 模型输入输出、YOLO11 n/s/m/l/x 普通 Detect 与 640/800 静态尺寸、`.magicmind` 文件名 `mlu370-s4-fp16.magicmind`、历史 `.mm_model`/`.mm` 原名只下载、`.magicmind` 外发审核边界、独立 SDK 脚本入口、Runner 授权/受控容器固定镜像与无固定编译超时、旧 `magicmind-mlu370-s4-fp16-v1` profile 登记、Task 安全核心、SQLite Owner、VERSION、PR #18 Draft、CI workflow 与保护文档未改。
 - **发现差异（已修复）**：此前平台只接受 `mlu370-s4`，其他 MLU370 型号在目录、参数、容器 profile、产物校验被拒绝，且新转换页未在旧 S4 字典下合并系列入口；现以 `cambricon_runtime.py` 单一系列映射将 `mlu370`/`mlu370-s4`/`mlu370-s8`/`mlu370-x4`/`mlu370-x8` 归一为 `mlu370` + `mtp_372`，目录默认建议、能力解析、合同保存、Worker/Runner profile、检测目标字段与产物身份贯通；未知/其他系列拒绝。Vue/Legacy 创建页对旧 S4 字典环境只显示一个 MLU370 入口，保留 `local_chip_id=s4` 提交兼容；资源/硬件信息与历史记录保留真实 S4 型号；新任务保存 `chip=mlu370`。相关定向测试与两端真实 Chrome 隔离用例通过。

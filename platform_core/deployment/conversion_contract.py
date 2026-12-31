@@ -28,9 +28,10 @@ def resolve_source_contract(
     preview=False,
 ):
     from platform_core.compute_platform_catalog import (resolve_conversion_contract,
-        resolve_chip_capability, conversion_templates, conversion_chip_status_label)
+        resolve_chip_capability, conversion_templates, conversion_chip_status_label, local_chip_key)
     vendor_id=str(params.get("local_vendor_id") or "")
     chip_id=str(params.get("local_chip_id") or "")
+    resolution_error=""
     # Existing API clients may use SDK code only, but still require one enabled local identity.
     if not vendor_id and not chip_id:
         template_ids={t["id"] for t in conversion_templates() if t.get("adapter")==target}
@@ -38,16 +39,35 @@ def resolve_source_contract(
         requested=str(params.get("chip") or params.get("soc_version") or "").lower()
         if target == "cambricon":
             from platform_core.cambricon_runtime import ARCH, TARGET_CHIP, normalize_mlu370_chip
-            requested_family = normalize_mlu370_chip(requested)
-            def _chip_family(row):
-                return (normalize_mlu370_chip(row.get("sdk_code") or row.get("code"))
-                        or (TARGET_CHIP if str(row.get("sdk_code") or "").lower() == ARCH else ""))
-            candidates=[c for c in catalog["chips"] if c["vendor_id"] in vendors and c.get("enabled",True)
-                        and requested_family and _chip_family(c) == requested_family]
+            requested_raw=str(params.get("chip") or params.get("soc_version") or "").strip()
+            requested_family=normalize_mlu370_chip(requested_raw)
+            if requested_family:
+                enabled=[c for c in catalog["chips"] if c.get("vendor_id") in vendors and c.get("enabled",True)]
+                requested_key=local_chip_key(requested_raw)
+                exact=[c for c in enabled
+                       if requested_key in {local_chip_key(c.get("code")), local_chip_key(c.get("sdk_code"))}]
+                def _chip_family(row):
+                    return (normalize_mlu370_chip(row.get("sdk_code") or row.get("code"))
+                            or (TARGET_CHIP if str(row.get("sdk_code") or "").lower() == ARCH else ""))
+                if exact:
+                    candidates=exact
+                else:
+                    candidates=[c for c in enabled if _chip_family(c) == requested_family]
+                if len(candidates)==1:
+                    vendor_id,chip_id=candidates[0]["vendor_id"],candidates[0]["id"]
+                elif len(candidates)>1:
+                    resolution_error=(
+                        "本地 MLU370 芯片候选不唯一，请提供明确的 local_vendor_id 和 local_chip_id"
+                        f"（请求芯片：{requested_raw}）"
+                    )
         else:
             candidates=[c for c in catalog["chips"] if c["vendor_id"] in vendors and c.get("enabled",True)
                         and c["sdk_code"].lower()==requested]
-        if len(candidates)==1: vendor_id,chip_id=candidates[0]["vendor_id"],candidates[0]["id"]
+            if len(candidates)==1: vendor_id,chip_id=candidates[0]["vendor_id"],candidates[0]["id"]
+    if resolution_error:
+        return {"ready":False,"status":"not_convertible","errors":[resolution_error],
+                "params":{},"parameter_sources":{},"vendor_id":"","chip_id":"",
+                "allowed_precisions":[],"chip_options":[]}
     version=source.get("_resolved_version") or {}
     if not version and source.get("algorithm_id") and source.get("version_id"):
         # Legacy in-process callers can supply an unfrozen source projection.

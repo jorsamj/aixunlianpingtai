@@ -34,6 +34,158 @@ def write_isolated_onnx(path, *, output_shape=mm.OUTPUT_SHAPE, task="detect", na
     onnx.save_model(model, path)
 
 
+def _legacy_cambricon_api_fixture(tmp_path, monkeypatch, chips):
+    model, jobs, _, repository = _patch_creation(monkeypatch, tmp_path, FakeTransport(result={}))
+    source = tmp_path / "legacy-source.onnx"
+    write_isolated_onnx(source)
+    monkeypatch.setattr(api, "_resolve_deploy_source",
+                        lambda *args: {**_source(source), "kind": "algorithm_version"})
+    catalog_owner = ModelArtifactRepository(tmp_path)
+    catalog = catalog_owner.conversion_catalog()
+    catalog["vendors"].append({"id": "cam", "name": "寒武纪", "template_id": "cambricon"})
+    catalog["chips"].extend(chips)
+    catalog_owner.save_conversion_catalog(catalog, expected_revision=catalog["revision"])
+    monkeypatch.setattr(mm, "probe_toolchain", probe_fixture)
+    resource = api._detect_local_deploy_resource({"id": "magicmind", "name": "MagicMind",
+                                                 "mode": "local", "kind": "cambricon"})
+    monkeypatch.setattr(api, "_deploy_resource_by_id", lambda _: dict(resource))
+    monkeypatch.setattr(api, "_read_deploy_resource_snapshot", lambda: [dict(resource)])
+    return jobs, repository
+
+
+def test_legacy_cambricon_chip_only_requests_match_exact_dictionary_before_family_fallback(tmp_path, monkeypatch):
+    jobs, repository = _legacy_cambricon_api_fixture(tmp_path, monkeypatch, [
+        {"id": "new", "vendor_id": "cam", "name": "MLU370", "code": "mlu370",
+         "sdk_code": "mlu370", "enabled": True},
+        {"id": "s4", "vendor_id": "cam", "name": "MLU370-S4", "code": "MLU370-S4",
+         "sdk_code": "mtp_372", "enabled": True},
+    ])
+
+    def preview(params):
+        return api.v39_resolve_conversion("p1", api.DeployJobReq(
+            source_id="version::algorithm-a::version-1", target="cambricon",
+            resource_id="magicmind", params=params,
+        ))
+
+    for requested, expected_id in (
+        ("mlu370", "new"), ("MLU370", "new"),
+        ("mlu370-s4", "s4"), ("MLU370_S4", "s4"),
+    ):
+        result = preview({"chip": requested})
+        assert result["ready"] is True, result
+        assert result["params"]["local_vendor_id"] == "cam"
+        assert result["params"]["local_chip_id"] == expected_id
+        assert result["params"]["chip"] == result["params"]["sdk_chip_code"] == "mlu370"
+        assert result["params"]["mlu_arch"] == "mtp_372"
+
+    # Explicit dictionary IDs continue to resolve exactly by ID.
+    explicit_old = preview({"local_vendor_id": "cam", "local_chip_id": "s4"})
+    assert explicit_old["ready"] is True
+    assert explicit_old["params"]["local_chip_id"] == "s4"
+    assert explicit_old["params"]["chip"] == "mlu370"
+    explicit_new = preview({"local_vendor_id": "cam", "local_chip_id": "new"})
+    assert explicit_new["ready"] is True
+    assert explicit_new["params"]["local_chip_id"] == "new"
+
+    for rejected in ("mtp_372", "mlu590", "unknown"):
+        assert preview({"chip": rejected})["ready"] is False
+
+    created = []
+    for request_id, requested in (("conv_exact_new_1", "mlu370"),
+                                  ("conv_exact_s4_1", "MLU370-S4")):
+        response = api.v39_create_deploy_job("p1", api.DeployJobReq(
+            source_id="version::algorithm-a::version-1", target="cambricon",
+            resource_id="magicmind", params={"chip": requested}, request_id=request_id,
+        ))
+        created.append(response["job"])
+        assert response["ok"] and response["job"]["request_id"] == request_id
+    assert [job["params"]["local_chip_id"] for job in created] == ["new", "s4"]
+    for job in created:
+        assert job["params"]["chip"] == job["params"]["sdk_chip_code"] == "mlu370"
+        assert job["params"]["mlu_arch"] == "mtp_372"
+    assert len(repository.created) == 2 and len(jobs) == 2
+
+
+def test_legacy_cambricon_chip_only_aliases_fall_back_to_single_old_s4_entry(tmp_path, monkeypatch):
+    jobs, repository = _legacy_cambricon_api_fixture(tmp_path, monkeypatch, [
+        {"id": "s4", "vendor_id": "cam", "name": "MLU370-S4", "code": "MLU370-S4",
+         "sdk_code": "mtp_372", "enabled": True},
+    ])
+    for requested in ("mlu370", "mlu370-s8", "mlu370-x4", "mlu370-x8"):
+        result = api.v39_resolve_conversion("p1", api.DeployJobReq(
+            source_id="version::algorithm-a::version-1", target="cambricon",
+            resource_id="magicmind", params={"chip": requested},
+        ))
+        assert result["ready"] is True, (requested, result)
+        assert result["params"]["local_chip_id"] == "s4"
+        assert result["params"]["chip"] == result["params"]["sdk_chip_code"] == "mlu370"
+        assert result["params"]["mlu_arch"] == "mtp_372"
+    response = api.v39_create_deploy_job("p1", api.DeployJobReq(
+        source_id="version::algorithm-a::version-1", target="cambricon",
+        resource_id="magicmind", params={"chip": "mlu370-x8"}, request_id="conv_fallback_x8_1",
+    ))
+    assert response["ok"]
+    assert response["job"]["params"]["local_chip_id"] == "s4"
+    assert response["job"]["params"]["chip"] == response["job"]["params"]["sdk_chip_code"] == "mlu370"
+    assert response["job"]["params"]["mlu_arch"] == "mtp_372"
+    assert len(repository.created) == 1 and len(jobs) == 1
+
+
+def test_legacy_cambricon_chip_only_ambiguity_rejects_without_guessing(tmp_path, monkeypatch):
+    _jobs, repository = _legacy_cambricon_api_fixture(tmp_path, monkeypatch, [
+        {"id": "exact-a", "vendor_id": "cam", "name": "MLU370-S4", "code": "mlu370-s4",
+         "sdk_code": "mtp_372", "enabled": True},
+        {"id": "exact-b", "vendor_id": "cam", "name": "MLU370-X4", "code": "mlu370-x4",
+         "sdk_code": "MLU370_S4", "enabled": True},
+        {"id": "new", "vendor_id": "cam", "name": "MLU370", "code": "mlu370",
+         "sdk_code": "mlu370", "enabled": True},
+    ])
+    for requested in ("mlu370_s4", "mlu370-x8"):
+        result = api.v39_resolve_conversion("p1", api.DeployJobReq(
+            source_id="version::algorithm-a::version-1", target="cambricon",
+            resource_id="magicmind", params={"chip": requested},
+        ))
+        assert result["ready"] is False, (requested, result)
+        assert result["status"] == "not_convertible"
+        message = " ".join(result["errors"])
+        assert "local_vendor_id" in message and "local_chip_id" in message
+        with pytest.raises(api.HTTPException) as rejected:
+            api.v39_create_deploy_job("p1", api.DeployJobReq(
+                source_id="version::algorithm-a::version-1", target="cambricon",
+                resource_id="magicmind", params={"chip": requested},
+                request_id=f"conv_ambiguous_{requested.replace('-', '_').replace('_', '')}",
+            ))
+        assert rejected.value.status_code == 400
+        assert "local_vendor_id" in rejected.value.detail and "local_chip_id" in rejected.value.detail
+    assert not repository.created
+
+
+def test_legacy_cambricon_chip_only_matching_excludes_disabled_and_other_vendors(tmp_path, monkeypatch):
+    _jobs, repository = _legacy_cambricon_api_fixture(tmp_path, monkeypatch, [
+        {"id": "active-new", "vendor_id": "cam", "name": "MLU370", "code": "mlu370",
+         "sdk_code": "mlu370", "enabled": True},
+        {"id": "disabled-s4", "vendor_id": "cam", "name": "MLU370-S4", "code": "mlu370-s4",
+         "sdk_code": "mtp_372", "enabled": False},
+        {"id": "rk-mlu", "vendor_id": "rk", "name": "MLU370-S4", "code": "mlu370-s4",
+         "sdk_code": "mlu370-s4", "enabled": True},
+    ])
+    for requested in ("mlu370-s4", "mlu370-x8"):
+        result = api.v39_resolve_conversion("p1", api.DeployJobReq(
+            source_id="version::algorithm-a::version-1", target="cambricon",
+            resource_id="magicmind", params={"chip": requested},
+        ))
+        assert result["ready"] is True, (requested, result)
+        assert result["params"]["local_vendor_id"] == "cam"
+        assert result["params"]["local_chip_id"] == "active-new"
+        assert result["params"]["chip"] == "mlu370"
+    unknown = api.v39_resolve_conversion("p1", api.DeployJobReq(
+        source_id="version::algorithm-a::version-1", target="cambricon",
+        resource_id="magicmind", params={"chip": "mlu590"},
+    ))
+    assert unknown["ready"] is False
+    assert not repository.created
+
+
 def test_mlu370_uses_the_same_evidence_for_detection_preview_and_durable_admission(tmp_path, monkeypatch):
     model, jobs, _, repository = _patch_creation(monkeypatch, tmp_path, FakeTransport(result={}))
     selected = model
