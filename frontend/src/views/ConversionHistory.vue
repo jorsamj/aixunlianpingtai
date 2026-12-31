@@ -171,11 +171,12 @@ const evidence=(value:boolean|undefined)=>value===true?'已有通过字段':valu
 const stateLabels:Record<string,string>={queued:'排队中',running:'执行中',done:'已结束',completed:'已完成',
   succeeded:'已完成',failed:'失败',cancelled:'已取消',passed:'通过',matched:'一致',mismatched:'不一致',
   waiting_resource:'等待资源',cancel_requested:'正在取消',stopping:'正在停止',stopped:'已停止',
-  blocked_by_hardware:'硬件待验证',hardware_pending:'硬件待验证',blocked_by_environment:'环境不可用',imported:'外部导入'};
+  blocked_by_hardware:'硬件待验证',hardware_pending:'硬件待验证',blocked_by_environment:'环境不可用',
+  candidate_ready:'候选已生成',candidate_unverified:'候选未完成验证',imported:'外部导入'};
 const stateLabel=(value?:string)=>value?stateLabels[value.toLowerCase()]||'状态待核验':'未提供';
-const warningCheckLabels:Record<string,string>={coordinates:'坐标误差',scores:'类别概率',thresholds:'检测阈值',nms:'NMS 比较'};
+const warningCheckLabels:Record<string,string>={coordinates:'坐标误差',scores:'类别概率',thresholds:'检测阈值',nms:'NMS 比较',official_comparison:'官方输出对照'};
 const warningCheckStatuses:Record<string,string>={passed:'已通过',failed:'未通过',not_run:'未执行'};
-const warningSummary=(row:ConversionRecord)=>row.sophon_quality_warning?.summary||'数值对照有差异，转换继续';
+const warningSummary=(row:ConversionRecord)=>String(row.status||'').toLowerCase()==='candidate_ready'?'候选已生成 · 数值对照有差异':(row.sophon_quality_warning?.summary||'数值对照有差异，转换继续');
 function warningDiffFacts(diff:SophonNumericDifference):[string,unknown][]{
  const details=diff.details||{};
  const checks=Object.entries(diff.checks||{}).map(([key,value])=>`${warningCheckLabels[key]||key}：${warningCheckStatuses[value]||value}`).join('；')||'未提供';
@@ -204,7 +205,7 @@ const shownLineageFact=(key:string)=>{
 function elapsedLabel(row:ConversionRecord){if(!row.started_at||!row.finished_at)return '未记录';const start=Date.parse(row.started_at),finish=Date.parse(row.finished_at);if(!Number.isFinite(start)||!Number.isFinite(finish)||finish<start)return '未记录';const seconds=Math.floor((finish-start)/1000);return seconds<60?`${seconds} 秒`:seconds<3600?`${Math.floor(seconds/60)} 分 ${seconds%60} 秒`:`${Math.floor(seconds/3600)} 小时 ${Math.floor(seconds%3600/60)} 分`}
 function statusTone(value?:string){
  const code=String(value||'').toLowerCase();
- if(['blocked_by_hardware','hardware_pending','waiting_resource'].includes(code))return 'warning';
+ if(['blocked_by_hardware','hardware_pending','waiting_resource','candidate_ready'].includes(code))return 'warning';
  if(['failed','blocked_by_environment'].includes(code))return 'danger';
  return 'info';
 }
@@ -314,11 +315,12 @@ onBeforeUnmount(()=>{document.removeEventListener('keydown',onDocumentKeydown);a
   </section>
   <h3>验证与交付</h3>
   <ReadOnlyFacts :fields="[['产物完整性状态',stateLabel(record.validation_status)],['数值一致性状态',stateLabel(record.numeric_status)],['目标硬件验证',evidence(record.hardware_verified)],['发布状态',stateLabel(record.publication_status)]]"/>
-  <section v-if="record.sophon_quality_warning" class="conversion-warning-details" aria-label="数值对照质量告警">
+  <section v-if="record.sophon_quality_warning||record.sophon_candidate" class="conversion-warning-details" aria-label="数值对照质量告警">
    <h3>{{ warningSummary(record) }}</h3>
+   <p v-if="String(record.status||'').toLowerCase()==='candidate_ready'" class="evidence-note">100% 仅表示本次转换执行结束；数值对照、真实图片诊断及目标板端验证仍未完成。</p>
    <p class="evidence-note">数值验证保持未通过（有差异）；编译、产物完整性、数值验证与硬件验证状态独立展示。</p>
-   <ReadOnlyFacts :fields="[['官方对照状态',record.sophon_quality_warning.official?.transform_status],['官方容差',record.sophon_quality_warning.official?.tolerance],['未执行验证',warningUnexecuted(record)]]"/>
-   <article v-for="(item,index) in record.sophon_quality_warning.differences||[]" :key="index" class="conversion-warning-row">
+   <ReadOnlyFacts :fields="[['候选终态',record.sophon_candidate?.terminal_status],['编译/转换',record.sophon_candidate?.compiler_status==='passed'?'已完成':'未提供'],['产物完整性',record.sophon_candidate?.artifact_integrity==='verified'?'已校验':'未验证'],['结构与芯片',record.sophon_candidate?.structure_status==='passed'?'已核验':'未核验'],['官方对照状态',record.sophon_quality_warning?.official?.transform_status],['官方容差',record.sophon_quality_warning?.official?.tolerance],['未执行验证',warningUnexecuted(record)],['未完成验证',(record.sophon_candidate?.unfinished_verifications||record.sophon_quality_warning?.unfinished_verifications||[]).join('；')||'真实图片诊断与目标板端推理未验证']]"/>
+   <article v-for="(item,index) in record.sophon_quality_warning?.differences||record.sophon_candidate?.quality_warning?.differences||[]" :key="index" class="conversion-warning-row">
     <ReadOnlyFacts :fields="warningDiffFacts(item)" compact/>
     <p v-if="item.message" class="evidence-note">{{ item.message }}</p>
    </article>

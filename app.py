@@ -1692,10 +1692,20 @@ def _business_file_records(project_id, kind, identifier):
         job = _read(_deploy_job_dir(project_id, job_id) / 'job.json', DATA_DIR)
         if job.get('id') != job_id or job.get('project_id', project_id) != project_id:
             return
-        if job.get('status') not in {'done', 'blocked_by_hardware'}:
-            return
-        for item in job.get('outputs') or []:
-            if isinstance(item, dict) and item.get('path'):
+        if job.get('status') in {'done', 'blocked_by_hardware'}:
+            for item in job.get('outputs') or []:
+                if isinstance(item, dict) and item.get('path'):
+                    yield record(item['path'], str(item.get('sha256') or ''))
+        elif job.get('status') == 'candidate_ready':
+            from platform_core.deployment.sophon_candidate import candidate_download_records
+            try:
+                records = candidate_download_records(
+                    _deploy_job_dir(project_id, job_id), job,
+                    expected_identity={'job_id': str(job.get('id') or '')},
+                )
+            except (OSError, ValueError, TypeError, KeyError):
+                return
+            for item in records:
                 yield record(item['path'], str(item.get('sha256') or ''))
     elif kind == 'predictions':
         parts = identifier.split('/')

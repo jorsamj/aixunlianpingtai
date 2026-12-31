@@ -401,6 +401,60 @@ def _new_contract_bundle(*, tamper=False, with_digest=True):
     return bundle(mutate=mutate)
 
 
+def _candidate_bundle(job_id="same-id", source_sha="", chip="bm1688"):
+    from platform_core.deployment import sophon_candidate, sophon_warning
+    from platform_core.conversion import file_record
+
+    import tempfile
+    data = b"isolated-candidate-bmodel"
+    onnx_data = b"isolated-onnx-protocol-fixture"
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        bmodel = root / "model.bmodel"; bmodel.write_bytes(data)
+        onnx = root / "model.onnx"; onnx.write_bytes(onnx_data)
+        identity = {"project_id": "p1", "source_sha256": source_sha or hashlib.sha256(b"source").hexdigest()}
+        source_identity = {"job_id": job_id, "algorithm_id": "a1", "version_id": "v1",
+                           "source_sha256": source_sha or hashlib.sha256(b"source").hexdigest()}
+        warning = sophon_warning.build_numeric_warning(
+            differences=[{
+                "schema": "sophon-numeric-difference-v1", "status": "failed",
+                "metric": "coordinate_max_abs_error", "message": "数值对照有差异",
+                "stage": "TOP_MLIR_SUPPLEMENTAL_SAMPLE", "sample_id": "bright",
+                "output_name": "output_Concat", "actual": 0.00381469726562,
+                "reference_threshold": 0.00244140625,
+                "details": {"max_abs_error": 0.00381469726562, "budget": 0.00244140625,
+                            "thresholds_checked": True, "nms_checked": True},
+                "checks": {"coordinates": "failed", "nms": "passed"},
+            }],
+            samples=[{"id": "bright", "source_vs_top": {"status": "failed"}}],
+            official={"transform_status": "FAILED", "exit_code": 1, "tolerance": "0.99,0.99",
+                      "failed_tensors": ["score_Sigmoid"], "original_compared": 2,
+                      "sdk_version": "1.30.2"},
+            contract={"input_shape": [1, 3, 640, 640]}, source_identity=source_identity,
+            attempt=1, checkpoint_identity_sha256=sophon_warning.digest(identity),
+        )
+        record = {
+            "schema": sophon_candidate.CANDIDATE_RECEIPT_SCHEMA, "schema_version": 1,
+            "status": "CANDIDATE", "terminal_status": "candidate_ready",
+            "compiler_numeric_status": "NUMERIC_DIFFERENCES_RECORDED",
+            "official_transform_status": "FAILED",
+            "formal_activation_eligible": False, "hardware_verified": False,
+            "chip": chip, "precision": "fp16", "inspection": f"BMODEL chip: {chip}",
+            "artifact": file_record(bmodel), "onnx": file_record(onnx),
+            "source_identity": source_identity, "attempt": 1,
+            "checkpoint_identity_sha256": sophon_warning.digest(identity),
+            "quality_warning": warning, "unfinished_verifications": ["真实图片诊断与目标板端推理未验证"],
+        }
+        public = sophon_candidate.public_candidate_projection(record)
+        stream = io.BytesIO()
+        with zipfile.ZipFile(stream, "w") as zf:
+            zf.writestr("sophon_candidate.json", json.dumps(record))
+            zf.writestr("sophon_quality_warning.json", json.dumps(warning))
+            zf.writestr("model.bmodel", data)
+            zf.writestr("model.onnx", onnx_data)
+        return stream.getvalue(), public
+
+
 def _mark_new_contract(job_dir):
     job = json.loads((job_dir / 'job.json').read_text())
     job['params']['source_manifest_schema'] = 1
@@ -438,6 +492,52 @@ def test_new_contract_remote_manifest_valid_digest_is_recorded(task):
     assert manifest['manifest_integrity']['status'] == 'digest_verified'
     from platform_core.conversion import verify_source_manifest_digest
     assert verify_source_manifest_digest(manifest)['valid'] is True
+
+
+def test_remote_candidate_sync_preserves_terminal_evidence_and_reconnect_does_not_resubmit(task):
+    context, request, jd = task
+    payload, public = _candidate_bundle()
+    remote_job = {
+        "status": "candidate_ready", "stage": "候选已生成",
+        "message": "候选已生成 · 数值对照有差异", "progress": 100,
+        "sophon_candidate": public, "sophon_quality_warning": public["quality_warning"],
+        "finished_at": "2026-12-31T00:00:00Z", "conversion_finished_at": "2026-12-31T00:00:00Z",
+    }
+    calls = {"get": [], "post": []}
+
+    def get(url, **kwargs):
+        calls["get"].append(url)
+        if url.endswith(".zip"):
+            return Response(content=payload)
+        return Response(remote_job)
+
+    def post(url, **kwargs):
+        calls["post"].append(url)
+        raise AssertionError("reconnect must not resubmit a remote conversion")
+
+    http = SimpleNamespace(get=get, post=post)
+    result = runtime.synchronize_remote_conversion(context, request, recovering=True, http=http)
+    assert result["status"] == "candidate_ready"
+    assert result["conversion_status"] == "candidate_ready"
+    assert result["validation_status"] == "candidate_unverified"
+    assert result["hardware_verified"] is False
+    assert result["sophon_candidate"]["terminal_status"] == "candidate_ready"
+    assert result["sophon_candidate"]["numeric_status"] == "failed"
+    assert result["sophon_quality_warning"]["status"] == "failed"
+    assert result["sophon_quality_warning"]["numeric_verification"] == "failed"
+    assert result["sophon_quality_warning"]["official"]["transform_status"] == "FAILED"
+    assert result["outputs"] and all(row["sha256"] for row in result["outputs"])
+    assert (jd / "artifacts" / "sophon_candidate.json").is_file()
+    assert (jd / "artifacts" / "model.bmodel").read_bytes() == b"isolated-candidate-bmodel"
+    assert calls["post"] == []
+    saved = json.loads((jd / "job.json").read_text(encoding="utf-8"))
+    assert saved["status"] == "candidate_ready"
+    assert saved["sophon_quality_warning"]["status"] == "failed"
+    before = len(calls["get"])
+    again = runtime.synchronize_remote_conversion(context, request, recovering=True, http=http)
+    assert again["status"] == "candidate_ready"
+    assert len(calls["get"]) == before
+    assert calls["post"] == []
 
 
 def test_new_contract_remote_manifest_tampered_digest_fails_closed(task):

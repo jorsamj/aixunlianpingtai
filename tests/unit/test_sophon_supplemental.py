@@ -547,9 +547,16 @@ def test_transform_failure_replay_and_candidate_boundary(tmp_path, monkeypatch, 
             "numeric_compare_verified": True, "separate_bmodel_simulation": split,
             "artifact_retention": {"supported": True, **sophon_runtime.SOPHON_RETENTION_1302},
         }
-        return worker.build_sophon(source, tmp_path, {}, {"chip": "bm1688", "input_height": 32, "input_width": 32},
-                            None, tmp_path / "convert.log", verified_detect_labels=["example"],
-                            verified_toolchain=verified)
+        kwargs = {"verified_detect_labels": ["example"], "verified_toolchain": verified}
+        if mode.startswith("numeric_warning"):
+            kwargs.update(
+                source_identity={"job_id": "job-1", "project_id": "p1", "source_sha256": "a" * 64},
+                attempt=1, checkpoint_identity={"project_id": "p1", "source_sha256": "a" * 64},
+            )
+        return worker.build_sophon(
+            source, tmp_path, {}, {"chip": "bm1688", "input_height": 32, "input_width": 32},
+            None, tmp_path / "convert.log", **kwargs,
+        )
     if mode == "ordinary_split":
         assert build().is_file()
         assert actions == ["deploy", "simulate"]
@@ -560,6 +567,45 @@ def test_transform_failure_replay_and_candidate_boundary(tmp_path, monkeypatch, 
         if dated_probe:
             assert receipt["toolchain"]["version"] == "v1.30.2-20260831"
         assert not (tmp_path / "sophon_candidate.json").exists()
+        return
+    if mode == "numeric_warning":
+        model = build()
+        assert model.is_file()
+        assert actions == ["top"] * 4 + ["deploy"]
+        assert not (tmp_path / "sophon_validation.json").exists()
+        evidence = json.loads((tmp_path / "sophon_top_supplemental.json").read_text(encoding="utf-8"))
+        assert evidence["official_transform_status"] == "FAILED"
+        assert len(evidence["samples"]) == 5
+        candidate = json.loads((tmp_path / "sophon_candidate.json").read_text(encoding="utf-8"))
+        assert candidate["schema"] == "sophon-candidate-result-v1"
+        assert candidate["terminal_status"] == "candidate_ready"
+        assert candidate["compiler_numeric_status"] == "NUMERIC_DIFFERENCES_RECORDED"
+        assert candidate["official_transform_status"] == "FAILED"
+        assert candidate["formal_activation_eligible"] is False
+        assert candidate["hardware_verified"] is False
+        assert candidate["attempt"] == 1
+        assert len(candidate["checkpoint_identity_sha256"]) == 64
+        warning = candidate["quality_warning"]
+        assert warning["schema"] == "sophon-numeric-quality-warning-v1"
+        assert warning["status"] == "failed"
+        assert warning["summary"] == "数值对照有差异，转换继续"
+        assert warning["conversion_continues"] is True
+        assert warning["numeric_verification"] == "failed"
+        assert warning["hardware_verified"] is False
+        assert warning["formal_activation_eligible"] is False
+        assert candidate["sophon_quality_warning"] == warning
+        assert evidence["quality_warning"] == warning
+        bright = next(item for item in warning["differences"]
+                      if item["sample_id"] == "bright")
+        assert bright["metric"] == "coordinate_max_abs_error"
+        assert bright["status"] == "failed"
+        assert bright["details"]["thresholds_checked"] is True
+        assert bright["details"]["nms_checked"] is True
+        assert bright["checks"]["thresholds"] == "passed"
+        assert bright["checks"]["nms"] == "passed"
+        assert warning["unexecuted_checks"] == []
+        assert warning["unfinished_verifications"]
+        assert not list(tmp_path.glob("quality-continuations/*"))
         return
 
     with pytest.raises(worker.ConversionError) as raised:
@@ -620,6 +666,109 @@ def test_transform_failure_replay_and_candidate_boundary(tmp_path, monkeypatch, 
         assert raised.value.code == "SOPHON_TRANSFORM_NUMERIC_FAILED"
         assert "deploy" not in actions
         assert not list(tmp_path.glob("*.bmodel"))
+
+
+def test_top_passes_bmodel_numeric_difference_is_candidate_warning_not_promotion(tmp_path, monkeypatch):
+    from onnx import TensorProto, helper, save
+    from platform_core import sophon_runtime
+
+    source = tmp_path / "detector.onnx"
+    graph = helper.make_graph([
+        helper.make_node("Sigmoid", ["logits"], ["score"]),
+        helper.make_node("Concat", ["boxes", "score"], ["output"], axis=1),
+    ], "detect", [helper.make_tensor_value_info("images", TensorProto.FLOAT, [1, 3, 32, 32])],
+        [helper.make_tensor_value_info("output", TensorProto.FLOAT, [1, 5, 2])], [
+            helper.make_tensor("boxes", TensorProto.FLOAT, [1, 4, 2],
+                               [16, 20, 17, 22, 4, 5, 6, 7]),
+            helper.make_tensor("logits", TensorProto.FLOAT, [1, 1, 2], [-18, -12.25]),
+        ])
+    save(helper.make_model(graph, opset_imports=[helper.make_opsetid("", 12)], ir_version=7), source)
+    tools = {role: str(tmp_path / f"{role}.py") for role in
+             ("model_transform", "model_deploy", "model_runner", "npz_tool", "model_tool")}
+    for path in tools.values():
+        Path(path).write_text("test SDK", encoding="utf-8")
+    expected = np.array([[[16, 20], [17, 22], [4, 5], [6, 7],
+                          [1 / (1 + np.exp(18)), 1 / (1 + np.exp(12.25))]]], dtype=np.float32)
+    observed = expected.copy()
+    observed[0, 0, 0] = np.float32(float(observed[0, 0, 0]) + 0.00016)
+    actions = []
+
+    def run(argv, *args, **kwargs):
+        def arg(flag):
+            return Path(argv[argv.index(flag) + 1])
+        if "--help" in argv:
+            return "--input --model --output"
+        if "--model_def" in argv:
+            actions.append("transform")
+            arg("--mlir").write_text('module.weight_file = "weights.npz"', encoding="utf-8")
+            np.savez(tmp_path / "weights.npz", weights=np.ones(1, dtype=np.float32))
+            np.savez(arg("--test_result"), output_Concat=expected)
+            return ""
+        if "--save" in argv:
+            target = arg("--save")
+            if "bmodel_simulated" in " ".join(argv) or "sophon_bmodel_simulated" in " ".join(argv):
+                actions.append("bmodel_compare")
+                target.write_text("name, op, quant, pass, sim_cos, sim_euc, sqnr\n"
+                                  "output_Concat, -, -, False, 0.98, 0.89, 18\n", encoding="utf-8")
+                return ""
+            actions.append("tpu_compare")
+            target.write_text("name, op, quant, pass, sim_cos, sim_euc, sqnr\n"
+                              "output_Concat, -, -, True, 1, 1, 133\n", encoding="utf-8")
+            return ""
+        if "--output" in argv:
+            if str(arg("--model")).endswith(".bmodel"):
+                actions.append("simulate")
+                np.savez(arg("--output"), output_Concat=observed)
+            else:
+                actions.append("top")
+                np.savez(arg("--output"), output_Concat=observed)
+            return ""
+        if "--quantize" in argv:
+            actions.append("deploy")
+            arg("--model").write_bytes(b"candidate-bmodel")
+            np.savez(tmp_path / "detector_bm1688_f16_tpu_outputs.npz", output_Concat=expected)
+            return ""
+        if "--info" in argv:
+            return "bm1688"
+        return ""
+
+    monkeypatch.setattr(worker, "run_cmd", run)
+    environment = {
+        "version": "1.30.2", "tools": tools, "python_path": "python",
+        "reference_supported": True, "offline_reference_available": True,
+        "numeric_compare_verified": True, "separate_bmodel_simulation": True,
+        "artifact_retention": {"supported": True, **sophon_runtime.SOPHON_RETENTION_1302},
+    }
+    checkpoint_identity = {"project_id": "p1", "source_sha256": "a" * 64}
+    model = worker.build_sophon(
+        source, tmp_path, {}, {"chip": "bm1688", "precision": "fp16",
+                               "input_height": 32, "input_width": 32},
+        None, tmp_path / "convert.log", verified_toolchain=environment,
+        verified_detect_labels=["example"], source_identity={"job_id": "job-1", "project_id": "p1",
+                                                             "source_sha256": "a" * 64},
+        attempt=1, checkpoint_identity=checkpoint_identity,
+    )
+    assert model.is_file()
+    assert actions == ["transform", "deploy", "tpu_compare", "simulate", "bmodel_compare"]
+    candidate = json.loads((tmp_path / "sophon_candidate.json").read_text(encoding="utf-8"))
+    assert candidate["schema"] == "sophon-candidate-result-v1"
+    assert candidate["terminal_status"] == "candidate_ready"
+    assert candidate["compiler_numeric_status"] == "NUMERIC_DIFFERENCES_RECORDED"
+    assert candidate["formal_activation_eligible"] is False
+    assert candidate["hardware_verified"] is False
+    warning = candidate["quality_warning"]
+    assert warning["status"] == "failed"
+    assert warning["numeric_verification"] == "failed"
+    assert warning["conversion_continues"] is True
+    assert warning["official"]["transform_status"] == "PASSED"
+    assert warning["differences"]
+    assert {item["metric"] for item in warning["differences"]} == {"official_output_comparison"}
+    assert all(item["stage"] == "Sophon BMODEL 官方数值比较" for item in warning["differences"])
+    assert all(details["details"]["thresholds_checked"] is True and details["details"]["nms_checked"] is False
+               for details in warning["differences"])
+    assert not (tmp_path / "sophon_promotion.json").exists()
+    assert not (tmp_path / "sophon_validation.json").exists()
+    assert not list(tmp_path.glob("quality-continuations/*"))
 
 
 @pytest.mark.parametrize("capability", [

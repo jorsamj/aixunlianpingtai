@@ -282,6 +282,74 @@ def test_unbound_conversion_records_that_it_cannot_be_registered_or_published(tm
     assert "未绑定正式算法版本" in chain["artifact_registration"]["reason"]
 
 
+def test_candidate_ready_is_partial_success_and_never_registers_or_auto_publishes(tmp_path, monkeypatch):
+    from platform_core import model_artifacts as artifacts_module
+
+    config = tmp_path / "external_algorithm_platform" / "config.json"
+    config.parent.mkdir(parents=True)
+    config.write_text(json.dumps({"mode": "external"}), encoding="utf-8")
+    project = tmp_path / "projects" / "p1"
+    project.mkdir(parents=True)
+    (project / "algorithms.json").write_text(json.dumps([{
+        "id": "a1", "source_type": "EXTERNAL",
+        "versions": [{"id": "v1", "external_publish_status": "READY"}],
+    }]), encoding="utf-8")
+    registered = []
+    monkeypatch.setattr(
+        artifacts_module, "refresh_conversion_artifact_registration",
+        lambda **kwargs: registered.append(kwargs) or {
+            "status": "registered", "artifacts_registered": 1,
+            "artifact_ids": ["should-not-register"], "reason": "", "error_code": ""},
+    )
+    job_dir = project / "deployment" / "jobs" / "convert-candidate"
+    (job_dir / "artifacts").mkdir(parents=True)
+    job_file = job_dir / "job.json"
+    job = {
+        "id": "convert-candidate", "project_id": "p1",
+        "status": "candidate_ready", "target": "sophon",
+        "source_id": "version::a1::v1",
+        "source_trace": {"algorithm_id": "a1", "version_id": "v1"},
+        "params": {"chip": "bm1688", "precision": "fp16"},
+        "hardware_verified": False, "formal_activation_eligible": False,
+        "progress": 100,
+        "outputs": [{"path": str(job_dir / "artifacts" / "model.bmodel")}],
+        "sophon_quality_warning": {"schema": "sophon-numeric-quality-warning-v1",
+                                   "status": "failed", "summary": "数值对照有差异，转换继续"},
+        "sophon_candidate": {"schema": "sophon-candidate-result-v1",
+                             "status": "candidate_ready", "numeric_status": "failed"},
+    }
+    context = _fake_context("convert-candidate")
+    status, ref = _finalize_conversion_job(
+        context, job_file, job, recovered_from_completed_work=False, data_dir=tmp_path,
+    )
+    assert status is TaskStatus.PARTIAL_SUCCESS
+    assert conversion_outcome({"status": "candidate_ready"}) is TaskStatus.PARTIAL_SUCCESS
+    committed = json.loads(job_file.read_text(encoding="utf-8"))
+    assert committed["status"] == "candidate_ready"
+    assert committed["progress"] == 100
+    assert context.last_heartbeat["progress"] == 100.0
+    result = context.artifacts.values[("convert-candidate", ref)]
+    assert result["sophon_quality_warning"]["status"] == "failed"
+    assert result["sophon_candidate"]["status"] == "candidate_ready"
+    assert result["delivery_chain"]["artifact_registration"]["status"] == "not_applicable"
+    assert result["delivery_chain"]["artifact_registration"]["artifacts_registered"] == 0
+    assert result["delivery_chain"]["publish_request"]["status"] == "not_requested"
+    assert registered == []
+    versions = json.loads((project / "algorithms.json").read_text(encoding="utf-8"))[0]["versions"]
+    assert "external_publish_requested_at" not in versions[0]
+    # Replaying the same completed receipt is idempotent and never promotes it.
+    replay_status, replay_ref = _finalize_conversion_job(
+        context, job_file, committed, recovered_from_completed_work=True, data_dir=tmp_path,
+    )
+    assert replay_status is TaskStatus.PARTIAL_SUCCESS
+    assert replay_ref == ref
+    assert registered == []
+    replay = context.artifacts.values[("convert-candidate", ref)]
+    assert replay["delivery_chain"] == result["delivery_chain"]
+    assert "external_publish_requested_at" not in json.loads(
+        (project / "algorithms.json").read_text(encoding="utf-8"))[0]["versions"][0]
+
+
 def _numeric_layout(tmp_path):
     deploy = tmp_path / "deployment"
     job_id = "conversion-numeric-1"

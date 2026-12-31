@@ -30,6 +30,7 @@ TERMINAL_CONVERSION_STATUSES = {
     "cancelled",
     "blocked_by_hardware",
     "blocked_by_environment",
+    "candidate_ready",
 }
 
 
@@ -66,6 +67,8 @@ def conversion_outcome(job: dict) -> TaskStatus:
         return TaskStatus.BLOCKED_BY_HARDWARE
     if job_status == "blocked_by_environment":
         return TaskStatus.BLOCKED_BY_ENVIRONMENT
+    if job_status == "candidate_ready":
+        return TaskStatus.PARTIAL_SUCCESS
     if job_status == "done":
         if str(job.get("target")) in VENDOR_TARGETS and not bool(job.get("hardware_verified")):
             return TaskStatus.BLOCKED_BY_HARDWARE
@@ -114,7 +117,8 @@ def _finalize_conversion_job(
         "hardware_verified": bool(job.get("hardware_verified")),
         "recovered_from_completed_work": bool(recovered_from_completed_work),
     }
-    for key in ("quality_exception", "quality_exception_accepted", "sophon_quality_warning"):
+    for key in ("quality_exception", "quality_exception_accepted", "sophon_quality_warning",
+                "sophon_candidate"):
         if isinstance(job.get(key), dict):
             result[key] = job[key]
     if status is TaskStatus.FAILED and job.get("target") == "sophon":
@@ -150,7 +154,7 @@ def _finalize_conversion_job(
                 pass
     result_ref = "conversion/result.json"
     progress = float(job.get("progress") or 0)
-    if status in {TaskStatus.SUCCEEDED, TaskStatus.BLOCKED_BY_HARDWARE}:
+    if status in {TaskStatus.SUCCEEDED, TaskStatus.PARTIAL_SUCCESS, TaskStatus.BLOCKED_BY_HARDWARE}:
         progress = 100.0
     context.heartbeat(
         progress=progress,
@@ -221,7 +225,9 @@ def _finalize_conversion_job(
             )
             delivery_chain["publish_request"] = {
                 "status": "requested" if requested else "not_requested",
-                "reason": "" if requested else "自动发布未启用、算法不是外部来源或版本不可发布",
+                "reason": ("" if requested else
+                           "候选终态不进入自动外发" if job_status == "candidate_ready"
+                           else "自动发布未启用、算法不是外部来源或版本不可发布"),
             }
         except Exception as error:
             delivery_chain["publish_request"] = {

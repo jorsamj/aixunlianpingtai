@@ -143,7 +143,8 @@ def _unexecuted_checks(differences, sample_rows):
 
 def build_numeric_warning(*, differences, samples, official, contract=None,
                           source_identity=None, attempt=0,
-                          checkpoint_identity_sha256="") -> dict:
+                          checkpoint_identity_sha256="",
+                          unfinished_verifications=None) -> dict:
     safe_differences = []
     for item in differences or []:
         safe = _difference(item)
@@ -190,6 +191,9 @@ def build_numeric_warning(*, differences, samples, official, contract=None,
         "contract_sha256": digest(contract) if contract is not None else "",
         "differences": safe_differences,
         "unexecuted_checks": _unexecuted_checks(safe_differences, sample_rows),
+        "unfinished_verifications": [
+            _safe_text(item, 160) for item in (unfinished_verifications or [])[:16]
+        ],
         "samples": sample_rows,
     }
     return warning
@@ -248,5 +252,8 @@ def public_warning(value):
         ),
         "differences": safe_differences,
         "unexecuted_checks": [str(item) for item in (value.get("unexecuted_checks") or [])[:8]],
+        "unfinished_verifications": [
+            _safe_text(item, 160) for item in (value.get("unfinished_verifications") or [])[:16]
+        ],
         "samples": samples,
     }

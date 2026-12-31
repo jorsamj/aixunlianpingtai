@@ -110,6 +110,98 @@ def test_sophon_timeout_candidate_cannot_be_downloaded_or_packaged(client, seede
 
 
 
+def test_candidate_ready_archive_download_checks_project_permission_and_digest(client, seeded_project):
+    from platform_core.conversion import file_record, sha256_file
+    from platform_core.deployment import sophon_candidate, sophon_warning
+
+    project_id, _image = seeded_project
+    job_id = f"candidate-ready-{uuid.uuid4().hex[:8]}"
+    job_dir = platform_app.deploy_root(project_id) / "jobs" / job_id
+    artifacts = job_dir / "artifacts"
+    artifacts.mkdir(parents=True)
+    onnx = artifacts / "model.onnx"
+    onnx.write_bytes(b"candidate-onnx")
+    bmodel = artifacts / "model_bm1688_f16.bmodel"
+    bmodel.write_bytes(b"candidate-bmodel")
+    identity = {"project_id": project_id, "source_sha256": "a" * 64}
+    source_identity = {"job_id": job_id, "project_id": project_id, "source_sha256": "a" * 64}
+    warning = sophon_warning.build_numeric_warning(
+        differences=[{"schema": "sophon-numeric-difference-v1", "status": "failed",
+                      "metric": "coordinate_max_abs_error", "message": "数值对照有差异",
+                      "stage": "TOP_MLIR_SUPPLEMENTAL_SAMPLE", "sample_id": "bright",
+                      "output_name": "output_Concat", "actual": 0.00381469726562,
+                      "reference_threshold": 0.00244140625,
+                      "details": {"max_abs_error": 0.00381469726562,
+                                  "budget": 0.00244140625, "thresholds_checked": True,
+                                  "nms_checked": True}}],
+        samples=[{"id": "bright", "source_vs_top": {"status": "failed"}}],
+        official={"transform_status": "FAILED", "exit_code": 1, "tolerance": "0.99,0.99"},
+        contract={"input_shape": [1, 3, 640, 640]}, source_identity=source_identity,
+        attempt=1, checkpoint_identity_sha256=sophon_warning.digest(identity),
+    )
+    receipt = {
+        "schema": sophon_candidate.CANDIDATE_RECEIPT_SCHEMA, "schema_version": 1,
+        "status": "CANDIDATE", "terminal_status": "candidate_ready",
+        "compiler_numeric_status": "NUMERIC_DIFFERENCES_RECORDED",
+        "official_transform_status": "FAILED", "formal_activation_eligible": False,
+        "hardware_verified": False, "chip": "bm1688", "precision": "fp16",
+        "inspection": "BMODEL chip: bm1688", "artifact": file_record(bmodel),
+        "onnx": file_record(onnx), "source_identity": source_identity, "attempt": 1,
+        "checkpoint_identity_sha256": sophon_warning.digest(identity),
+        "quality_warning": warning, "unfinished_verifications": ["真实图片诊断与目标板端推理未验证"],
+    }
+    (artifacts / "sophon_candidate.json").write_text(json.dumps(receipt), encoding="utf-8")
+    (artifacts / "sophon_quality_warning.json").write_text(json.dumps(warning), encoding="utf-8")
+    public = sophon_candidate.public_candidate_projection(receipt)
+    outputs = []
+    for path in (onnx, bmodel, artifacts / "sophon_candidate.json", artifacts / "sophon_quality_warning.json"):
+        outputs.append({"name": path.name, "path": str(path),
+                        "rel": path.relative_to(job_dir).as_posix(),
+                        "size_bytes": path.stat().st_size, "sha256": sha256_file(path)})
+    job = {
+        "id": job_id, "project_id": project_id, "status": "candidate_ready",
+        "target": "sophon", "params": {"chip": "bm1688", "precision": "fp16"},
+        "hardware_verified": False, "progress": 100,
+        "sophon_quality_warning": public["quality_warning"], "sophon_candidate": public,
+        "outputs": outputs,
+    }
+    (job_dir / "job.json").write_text(json.dumps(job, ensure_ascii=False), encoding="utf-8")
+    base = f"/api/v39/projects/{project_id}/deploy/jobs/{job_id}"
+    detail = client.get(base)
+    assert detail.status_code == 200
+    detail_json = detail.json()
+    assert detail_json["status"] == "candidate_ready"
+    assert detail_json["sophon_candidate"]["terminal_status"] == "candidate_ready"
+    assert detail_json["sophon_quality_warning"]["status"] == "failed"
+    assert "sophon_quality_continuation" not in detail_json
+    listed_jobs = client.get(f"/api/v39/projects/{project_id}/deploy/jobs").json()["items"]
+    listed_job = next(row for row in listed_jobs if row["id"] == job_id)
+    assert listed_job["status"] == "candidate_ready"
+    assert listed_job["sophon_candidate"]["numeric_status"] == "failed"
+    response = client.get(base + "/artifact", params={"rel": "artifacts/model_bm1688_f16.bmodel"})
+    assert response.status_code == 200 and response.content == b"candidate-bmodel"
+    assert response.headers["cache-control"] == "private, no-store"
+    assert client.get(base + "/package").status_code == 400
+    listed = client.get(f"/api/v39/projects/{project_id}/deploy/artifacts").json()["items"]
+    assert all(row["job_id"] != job_id for row in listed)
+    # Path traversal and registered-parent escape are rejected by the existing owner.
+    assert client.get(base + "/artifact", params={"rel": "../job.json"}).status_code in (404, 422)
+    # Another project cannot read the same job through its own project root.
+    other = client.post("/api/projects", json={"name": f"isolated-other-{uuid.uuid4().hex[:8]}"}).json()
+    assert client.get(
+        f"/api/v39/projects/{other['id']}/deploy/jobs/{job_id}/artifact",
+        params={"rel": "artifacts/model_bm1688_f16.bmodel"},
+    ).status_code in (403, 404)
+    # Byte tampering fails the existing business-file digest check.
+    bmodel.write_bytes(b"tampered-bmodel")
+    assert client.get(base + "/artifact", params={"rel": "artifacts/model_bm1688_f16.bmodel"}).status_code == 404
+    bmodel.write_bytes(b"candidate-bmodel")
+    # A candidate receipt that claims formal eligibility is not exposed for download.
+    receipt["formal_activation_eligible"] = True
+    (artifacts / "sophon_candidate.json").write_text(json.dumps(receipt), encoding="utf-8")
+    assert client.get(base + "/artifact", params={"rel": "artifacts/model_bm1688_f16.bmodel"}).status_code == 404
+
+
 def test_successful_conversion_record_cannot_be_deleted_independently(client, seeded_project):
     project_id, _image = seeded_project
     job_id = f"immutable-{uuid.uuid4().hex[:8]}"

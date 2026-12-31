@@ -231,6 +231,8 @@ async def convert(source_model:UploadFile=File(...), target:str=Form(...), param
         try:
             with (jd/'convert.log').open('ab') as log:
                 command=[sys.executable,str(BASE_DIR/'deployment_worker.py'),'--job-dir',str(jd)]
+                if target == 'sophon':
+                    command.extend(['--conversion-attempt', '1'])
                 options=dict(cwd=str(BASE_DIR),stdout=log,stderr=subprocess.STDOUT,env={**os.environ.copy(),'PYTHONUTF8':'1','PYTHONIOENCODING':'utf-8'})
                 if target == 'sophon':
                     launched=launch_process(command,**options)

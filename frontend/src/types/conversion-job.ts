@@ -288,7 +288,33 @@ export interface SophonNumericQualityWarning {
   contract_sha256?: string;
   differences?: SophonNumericDifference[];
   unexecuted_checks?: string[];
+  unfinished_verifications?: string[];
   samples?: { id?: string; status?: string; checks?: Record<string, string> }[];
+}
+
+export interface SophonCandidateProjection {
+  schema?: string;
+  status?: string;
+  terminal_status?: string;
+  compiler_status?: string;
+  artifact_integrity?: string;
+  structure_status?: string;
+  numeric_status?: string;
+  hardware_status?: string;
+  compiler_numeric_status?: string;
+  official_transform_status?: string;
+  chip?: string;
+  precision?: string;
+  attempt?: number;
+  source_identity?: Record<string, unknown>;
+  checkpoint_identity_sha256?: string;
+  artifact?: { name?: string; sha256?: string; size_bytes?: number };
+  onnx?: { name?: string; sha256?: string; size_bytes?: number };
+  inspection?: string;
+  quality_warning?: SophonNumericQualityWarning;
+  formal_activation_eligible?: boolean;
+  hardware_verified?: boolean;
+  unfinished_verifications?: string[];
 }
 
 export interface SophonQualityContinuationJobRef {
@@ -451,6 +477,7 @@ export interface ConversionJobDetail {
   sophon_diagnostic_available?: boolean;
   sophon_quality_continuation?: SophonQualityContinuation;
   sophon_quality_warning?: SophonNumericQualityWarning;
+  sophon_candidate?: SophonCandidateProjection;
   quality_continuation?: SophonQualityContinuationJobRef;
   source_trace?: Record<string, unknown>;
   source_meta?: Record<string, unknown>;

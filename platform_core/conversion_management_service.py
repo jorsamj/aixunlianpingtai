@@ -1136,6 +1136,8 @@ class ConversionManagementService:
             result["status"] = "stopped"
         elif durable.status is TaskStatus.FAILED:
             result["status"] = "failed"
+        elif durable.status is TaskStatus.PARTIAL_SUCCESS and str(job.get("status") or "").lower() == "candidate_ready":
+            result["status"] = "candidate_ready"
         return result
 
     def _safe_extract_zip(self, zf: zipfile.ZipFile, dst: Path) -> None:
@@ -1153,6 +1155,8 @@ class ConversionManagementService:
         jd=self._deploy_job_dir(project_id,job_id); jf=jd/"job.json"; job=self.dependencies.read_json(jf,{})
         resource=self.dependencies._deploy_resource_by_id(str(job.get("resource_id") or "")); base=str(resource.get("base_url") or "").rstrip("/"); key=str(resource.get("api_key") or "")
         try:
+            if str(job.get("status") or "").lower() in {"candidate_ready", "done", "blocked_by_hardware", "failed", "stopped", "cancelled"}:
+                return
             if admission is None and all(self.dependencies._deploy_job_version_identity(job)):
                 raise HTTPException(409, detail="版本转换缺少原远端发送预约")
             source_raw = str(job.get("source_path") or "").strip()
@@ -1160,35 +1164,47 @@ class ConversionManagementService:
             if source is None or not source.is_file():
                 raise ValueError("远程转换源模型不存在或不是有效文件，请检查任务源文件")
             params = job.get("params") or {}
-            # Path("") becomes "."; an absent optional config is not a file.
-            config_raw = str(params.get("config_path") or "").strip()
-            cfg = Path(config_raw).expanduser() if config_raw else None
-            if cfg is not None and not cfg.is_file():
-                raise ValueError("远程转换配置文件不存在或不是有效文件，请检查 config_path")
-            files={"source_model":(source.name,source.open("rb"),"application/octet-stream")}
-            cfg_fp=None
-            if cfg is not None: cfg_fp=cfg.open("rb"); files["config_file"]=(cfg.name,cfg_fp,"application/octet-stream")
-            cal_dir=Path(job.get("calibration_dir") or "") if job.get("calibration_dir") else None
-            cal_zip=None
-            if cal_dir and cal_dir.exists():
-                cal_zip=jd/"calibration.zip"
-                with zipfile.ZipFile(cal_zip,"w",zipfile.ZIP_DEFLATED) as zf:
-                    for p in cal_dir.rglob("*"):
-                        if p.is_file(): zf.write(p,p.relative_to(cal_dir))
-                files["calibration_zip"]=(cal_zip.name,cal_zip.open("rb"),"application/zip")
-            job.update({"status":"running","stage":"上传到转换服务器","progress":5,"message":"正在上传源模型","updated_at":self.dependencies.now_iso()});self.dependencies._write_job_json(jf,job)
-            try:
-                if admission is not None:
-                    self._record_conversion_effect(admission, "remote-send", job_id)
-                r=requests.post(base+"/api/deploy/convert",headers={"X-API-Key":key},files=files,data={"target":job.get("target"),"params_json":json.dumps(params,ensure_ascii=False),"source_trace_json":json.dumps(job.get("source_trace") or {},ensure_ascii=False)},timeout=600)
-            finally:
-                for v in files.values():
-                    try:v[1].close()
-                    except OSError:pass
-            if not r.ok: raise RuntimeError(f"远程创建任务失败 HTTP {r.status_code}: {r.text[:1000]}")
-            rid=r.json().get("job_id"); job["remote_job_id"]=rid; job["stage"]="远程转换中"; job["progress"]=8;self.dependencies._write_job_json(jf,job)
+            rid=str(job.get("remote_job_id") or "")
             if not rid:
-                raise RuntimeError("远端转换请求未返回任务 ID")
+                # Persist the client-side identity before upload so reconnect or
+                # crash recovery never submits a second remote conversion.
+                rid=job_id
+                job.update({"remote_job_id":rid,"remote_upload_attempted":True,"status":"running","stage":"上传到转换服务器","progress":5,"message":"正在上传源模型","updated_at":self.dependencies.now_iso()});self.dependencies._write_job_json(jf,job)
+                # Path("") becomes "."; an absent optional config is not a file.
+                config_raw = str(params.get("config_path") or "").strip()
+                cfg = Path(config_raw).expanduser() if config_raw else None
+                if cfg is not None and not cfg.is_file():
+                    raise ValueError("远程转换配置文件不存在或不是有效文件，请检查 config_path")
+                files={"source_model":(source.name,source.open("rb"),"application/octet-stream")}
+                cfg_fp=None
+                if cfg is not None: cfg_fp=cfg.open("rb"); files["config_file"]=(cfg.name,cfg_fp,"application/octet-stream")
+                cal_dir=Path(job.get("calibration_dir") or "") if job.get("calibration_dir") else None
+                cal_zip=None
+                if cal_dir and cal_dir.exists():
+                    cal_zip=jd/"calibration.zip"
+                    with zipfile.ZipFile(cal_zip,"w",zipfile.ZIP_DEFLATED) as zf:
+                        for p in cal_dir.rglob("*"):
+                            if p.is_file(): zf.write(p,p.relative_to(cal_dir))
+                    files["calibration_zip"]=(cal_zip.name,cal_zip.open("rb"),"application/zip")
+                try:
+                    if admission is not None:
+                        self._record_conversion_effect(admission, "remote-send", job_id)
+                    r=requests.post(base+"/api/deploy/convert",headers={"X-API-Key":key},files=files,data={"target":job.get("target"),"params_json":json.dumps(params,ensure_ascii=False),"source_trace_json":json.dumps(job.get("source_trace") or {},ensure_ascii=False),"client_job_id":rid},timeout=600)
+                finally:
+                    for v in files.values():
+                        try:v[1].close()
+                        except OSError:pass
+                if not r.ok: raise RuntimeError(f"远程创建任务失败 HTTP {r.status_code}: {r.text[:1000]}")
+                returned=r.json().get("job_id")
+                if not returned:
+                    raise RuntimeError("远端转换请求未返回任务 ID")
+                if str(returned) != rid:
+                    rid=str(returned)
+                    job["remote_job_id"]=rid
+                    job["remote_job_id_rebound"]=True
+                job["stage"]="远程转换中"; job["progress"]=8;self.dependencies._write_job_json(jf,job)
+            else:
+                job.update({"remote_upload_attempted":True,"status":"running","stage":"远程转换中","progress":8,"updated_at":self.dependencies.now_iso()});self.dependencies._write_job_json(jf,job)
             while True:
                 cur=self.dependencies.read_json(jf,{})
                 if cur.get("cancel_requested"):
@@ -1201,12 +1217,50 @@ class ConversionManagementService:
                 lr=requests.get(base+f"/api/deploy/jobs/{rid}/log",headers={"X-API-Key":key},timeout=15)
                 if lr.ok:(jd/"convert.log").write_text(lr.text,encoding="utf-8",errors="ignore")
                 cur=self.dependencies.read_json(jf,{})
-                cur.update(status=remote.get("status",cur.get("status")),stage=remote.get("stage",cur.get("stage")),progress=remote.get("progress",cur.get("progress",0)),message=remote.get("message",cur.get("message")),error=remote.get("error",""),updated_at=self.dependencies.now_iso(),remote_status=remote)
+                if remote.get("status") == "candidate_ready":
+                    cur.update(stage=remote.get("stage",cur.get("stage")),progress=remote.get("progress",cur.get("progress",0)),message=remote.get("message",cur.get("message")),error="",updated_at=self.dependencies.now_iso(),remote_status=remote)
+                else:
+                    cur.update(status=remote.get("status",cur.get("status")),stage=remote.get("stage",cur.get("stage")),progress=remote.get("progress",cur.get("progress",0)),message=remote.get("message",cur.get("message")),error=remote.get("error",""),updated_at=self.dependencies.now_iso(),remote_status=remote)
                 self.dependencies._write_job_json(jf,cur)
-                if remote.get("status") in {"done","failed","stopped"}: break
+                if remote.get("status") in {"done","failed","stopped","candidate_ready"}: break
                 time.sleep(2)
             cur=self.dependencies.read_json(jf,{})
-            if cur.get("status")=="done":
+            if str(remote.get("status") or "").lower()=="candidate_ready":
+                zr=requests.get(base+f"/api/deploy/jobs/{rid}/artifacts.zip",headers={"X-API-Key":key},timeout=600)
+                if not zr.ok: raise RuntimeError("远程候选已生成，但候选证据下载失败："+zr.text[:800])
+                from platform_core.remote_conversion_runtime import validate_remote_candidate_artifacts
+                import tempfile
+                with tempfile.TemporaryDirectory(prefix="remote-candidate-",dir=jd) as temporary:
+                    staged=Path(temporary)
+                    zp=jd/"remote_artifacts.zip";zp.write_bytes(zr.content)
+                    try:
+                        with zipfile.ZipFile(zp,"r") as zf:self._safe_extract_zip(zf,staged)
+                    finally:
+                        zp.unlink(missing_ok=True)
+                    public,_=validate_remote_candidate_artifacts(staged,cur,expected_job_id=rid,remote=remote)
+                    ad=jd/"artifacts";ad.mkdir(exist_ok=True)
+                    for p in staged.rglob("*"):
+                        if p.is_file():
+                            target=ad/p.relative_to(staged);target.parent.mkdir(parents=True,exist_ok=True)
+                            os.replace(p,target)
+                outputs=[]
+                for p in (jd/"artifacts").rglob("*"):
+                    if p.is_file():
+                        outputs.append({"name":p.name,"path":str(p),"rel":p.relative_to(jd).as_posix(),
+                                        "size_mb":round(p.stat().st_size/1024/1024,3),
+                                        "size_bytes":p.stat().st_size,"sha256":sha256_file(p)})
+                received_at=datetime.now(timezone.utc).isoformat()
+                cur.update(status="candidate_ready",progress=100,stage=remote.get("stage") or "候选已生成",
+                           message=remote.get("message") or "候选已生成 · 数值对照有差异",
+                           error="",error_code="",solution="",
+                           conversion_status="candidate_ready",validation_status="candidate_unverified",
+                           hardware_verified=False,runtime_verified=False,
+                           sophon_quality_warning=public["quality_warning"],sophon_candidate=public,
+                           outputs=outputs,finished_at=received_at,conversion_finished_at=received_at,
+                           manifest_path="",manifest_digest="",manifest_integrity={},
+                           updated_at=self.dependencies.now_iso())
+                self.dependencies._write_job_json(jf,cur)
+            elif cur.get("status")=="done":
                 zr=requests.get(base+f"/api/deploy/jobs/{rid}/artifacts.zip",headers={"X-API-Key":key},timeout=600)
                 if not zr.ok: raise RuntimeError("远程转换完成，但部署产物下载失败："+zr.text[:800])
                 zp=jd/"remote_artifacts.zip";zp.write_bytes(zr.content);ad=jd/"artifacts";ad.mkdir(exist_ok=True)
@@ -1229,7 +1283,7 @@ class ConversionManagementService:
                 request_external_auto_publish_for_conversion_if_enabled(
                     data_dir=self.dependencies.DATA_DIR(), project_id=project_id, conversion_job=cur,
                 )
-            if admission is not None and remote.get("status") in {"done", "failed", "stopped"}:
+            if admission is not None and remote.get("status") in {"done", "failed", "stopped", "candidate_ready"}:
                 receipt = self.dependencies.read_json(jf, {})
                 if receipt.get("remote_job_id") == rid and receipt.get("status") == remote.get("status"):
                     proof = {"remote_job_id": rid, "remote_status": remote["status"]}
@@ -3403,6 +3457,9 @@ class ConversionManagementService:
             warning = self._sophon_quality_warning_projection(job)
             if warning is not None:
                 job["sophon_quality_warning"] = warning
+            candidate = self._sophon_candidate_projection(job)
+            if candidate is not None:
+                job["sophon_candidate"] = candidate
         return {'ok':True,'items':rows}
 
     def _delivery_model_artifact_service(self, ) -> ModelArtifactService:
@@ -3587,12 +3644,19 @@ class ConversionManagementService:
         from platform_core.deployment.sophon_warning import public_warning
         return public_warning(job.get("sophon_quality_warning")) if isinstance(job, dict) else None
 
+    def _sophon_candidate_projection(self, job: dict):
+        from platform_core.deployment.sophon_candidate import public_candidate_projection
+        return public_candidate_projection(job.get("sophon_candidate")) if isinstance(job, dict) else None
+
     def v39_get_deploy_job(self, project_id: str, job_id: str):
         job = self._read_deploy_job(project_id,job_id)
         result = {**job, "delivery_quality": self._conversion_delivery_quality_projection(project_id, job)}
         warning = self._sophon_quality_warning_projection(job)
         if warning is not None:
             result["sophon_quality_warning"] = warning
+        candidate = self._sophon_candidate_projection(job)
+        if candidate is not None:
+            result["sophon_candidate"] = candidate
         if job.get("target") == "sophon" and job.get("status") == "failed":
             task = self.dependencies.shared_task_repository().get(job_id)
             receipt = {}
@@ -4113,6 +4177,9 @@ class ConversionManagementService:
                 warning = self._sophon_quality_warning_projection(job)
                 if warning is not None:
                     row['sophon_quality_warning'] = warning
+                candidate = self._sophon_candidate_projection(job)
+                if candidate is not None:
+                    row['sophon_candidate'] = candidate
             history['filter_options']={key:[value for value in values if isinstance(value,str) and text(value)==value] for key,values in history.get('filter_options',{}).items()}
             return {'ok':True,'project_id':project_id,'algorithm_id':algorithm_id,'version_id':version_id,'version':version,**{key:value for key,value in history.items() if key not in ('items','diagnostics')},'diagnostics':[{'error':text(row.get('error'))} for row in history.get('diagnostics',[])],'items':rows}
         # Conversion history is scoped to one algorithm. Hydrating the full project
@@ -4169,6 +4236,9 @@ class ConversionManagementService:
             warning = self._sophon_quality_warning_projection(job)
             if warning is not None:
                 rows[-1]['sophon_quality_warning'] = warning
+            candidate = self._sophon_candidate_projection(job)
+            if candidate is not None:
+                rows[-1]['sophon_candidate'] = candidate
         rows.sort(key=lambda x: x.get('created_at') or '', reverse=True)
         # Only source identity and conversion controls belong in this response.
         # Full evaluation/label contracts can be megabytes and are unrelated to

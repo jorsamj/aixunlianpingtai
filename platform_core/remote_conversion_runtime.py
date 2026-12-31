@@ -223,11 +223,83 @@ def validate_remote_artifacts(directory, job):
     return manifest
 
 
+def validate_remote_candidate_artifacts(directory, job, *, expected_job_id="", remote=None):
+    """Validate a candidate-only remote package without promoting it."""
+    from platform_core.deployment import sophon_candidate, sophon_warning
+    directory = Path(directory).resolve()
+    receipt_path = directory / sophon_candidate.CANDIDATE_EVIDENCE_NAME
+    record = sophon_candidate.read_candidate_receipt(receipt_path)
+    artifact = record.get("artifact") or {}
+    onnx = record.get("onnx") or {}
+    for item in (artifact, onnx):
+        name = str(item.get("name") or "")
+        if (not name or "/" in name or "\\" in name or ":" in name
+                or ".." in PurePosixPath(name).parts):
+            raise ValueError("远程候选产物路径非法")
+        path = (directory / name).resolve()
+        try:
+            path.relative_to(directory)
+        except ValueError as error:
+            raise ValueError("远程候选产物越过解压目录") from error
+    trace = job.get("source_trace") or {}
+    source_path = Path(str(job.get("source_path") or ""))
+    source_sha = str(trace.get("sha256") or "").lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", source_sha):
+        source_sha = sha256_file(source_path) if source_path.is_file() else ""
+    identity = {
+        "job_id": str(expected_job_id or job.get("remote_job_id") or job.get("id") or ""),
+        "algorithm_id": str(trace.get("algorithm_id") or ""),
+        "version_id": str(trace.get("version_id") or ""),
+        "source_sha256": source_sha,
+    }
+    identity = {key: value for key, value in identity.items() if value}
+    sophon_candidate.validate_candidate_record(
+        record, artifact_path=directory / artifact["name"], onnx_path=directory / onnx["name"],
+        expected_source_identity=identity,
+    )
+    for key in ("supplemental", "fp16_source_comparison"):
+        evidence = record.get(key)
+        if not isinstance(evidence, dict):
+            continue
+        name = str(evidence.get("name") or "")
+        if (not name or "/" in name or "\\" in name or ":" in name
+                or ".." in PurePosixPath(name).parts or not (directory / name).is_file()
+                or file_record_sha(directory / name) != evidence):
+            raise ValueError(f"远程候选证据文件身份不匹配：{key}")
+    public = sophon_candidate.public_candidate_projection(record)
+    if public is None:
+        raise ValueError("远程候选投影无效")
+    if isinstance(remote, dict):
+        remote_public = remote.get("sophon_candidate")
+        if isinstance(remote_public, dict):
+            for key in ("status", "terminal_status", "compiler_numeric_status",
+                        "official_transform_status", "artifact", "onnx"):
+                if remote_public.get(key) != public.get(key):
+                    raise ValueError(f"远程任务回执与候选证据不一致：{key}")
+        remote_warning = remote.get("sophon_quality_warning")
+        if isinstance(remote_warning, dict):
+            if (sophon_warning.canonical_json(sophon_warning.public_warning(remote_warning))
+                    != sophon_warning.canonical_json(public["quality_warning"])):
+                raise ValueError("远程任务告警与候选证据不一致")
+    return public, record
+
+
+def _sha_file(path: Path) -> str:
+    return sha256_file(path)
+
+
+def file_record_sha(path: Path) -> dict:
+    return {
+        "name": path.name, "sha256": sha256_file(path), "size_bytes": path.stat().st_size,
+    }
+
+
 def synchronize_remote_conversion(context, request, *, recovering=False, http=requests):
     jd = Path(request["job_dir"])
     jf = jd / "job.json"
     job = json.loads(jf.read_text(encoding="utf-8"))
-    terminal = {"done", "failed", "stopped", "cancelled", "blocked_by_hardware", "blocked_by_environment"}
+    terminal = {"done", "failed", "stopped", "cancelled", "blocked_by_hardware",
+                "blocked_by_environment", "candidate_ready"}
     if job.get("status") in terminal:
         return job
     connection = request.get("remote_connection") or {}
@@ -311,7 +383,8 @@ def synchronize_remote_conversion(context, request, *, recovering=False, http=re
             for field in ("status", "stage", "progress", "message", "error", "error_code", "solution"):
                 if field in remote:
                     job[field] = remote[field]
-            if str(remote.get("status") or "").lower() in {"done", "blocked_by_hardware"}:
+            if str(remote.get("status") or "").lower() in {"done", "blocked_by_hardware", "candidate_ready"}:
+                candidate_ready = str(remote.get("status") or "").lower() == "candidate_ready"
                 response = http.get(base + f"/api/deploy/jobs/{rid}/artifacts.zip", headers=headers, timeout=30, stream=True)
                 _check_response(response)
                 import tempfile
@@ -334,6 +407,39 @@ def synchronize_remote_conversion(context, request, *, recovering=False, http=re
                         archive.unlink(missing_ok=True)
                         if hasattr(response, "close"):
                             response.close()
+                    if candidate_ready:
+                        public, candidate_record = validate_remote_candidate_artifacts(
+                            staged, job, expected_job_id=rid, remote=remote,
+                        )
+                        artifacts = jd / "artifacts"
+                        artifacts.mkdir(exist_ok=True)
+                        for path in staged.rglob("*"):
+                            if path.is_file():
+                                context.assert_current_execution()
+                                target = artifacts / path.relative_to(staged)
+                                target.parent.mkdir(parents=True, exist_ok=True)
+                                os.replace(path, target)
+                        outputs = [{
+                            "name": p.name, "path": str(p), "rel": str(p.relative_to(jd)),
+                            "size_bytes": p.stat().st_size, "sha256": sha256_file(p),
+                        } for p in sorted(artifacts.rglob("*")) if p.is_file()]
+                        job.update(
+                            status="candidate_ready", progress=100,
+                            stage=str(remote.get("stage") or "候选已生成"),
+                            message=str(remote.get("message") or "候选已生成 · 数值对照有差异"),
+                            error="", error_code="", solution="",
+                            conversion_status="candidate_ready",
+                            validation_status="candidate_unverified",
+                            hardware_verified=False, runtime_verified=False,
+                            sophon_quality_warning=public["quality_warning"],
+                            sophon_candidate=public, outputs=outputs,
+                            manifest_path="", manifest_digest="", manifest_integrity={},
+                            finished_at=str(remote.get("finished_at") or job.get("finished_at") or ""),
+                            conversion_finished_at=str(remote.get("conversion_finished_at")
+                                                       or job.get("conversion_finished_at") or ""),
+                        )
+                        persist()
+                        return job
                     manifest = validate_remote_artifacts(staged, job)
                     manifest_integrity = dict(manifest.get("manifest_integrity") or {})
                     manifest.update(hardware_verified=False, status="converted_unverified")

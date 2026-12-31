@@ -9,7 +9,7 @@ import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Mapping, Optional
 
 from platform_core.rknn_runtime import (
     RKNN_ONNX_DEPENDENCY_CODE,
@@ -854,7 +854,7 @@ def verify_sophon_top_failure(error, *, onnx, onnx_identity, mlir, name, baselin
 
 def compare_sophon_simulation(simulator_output, tpu_output, *, command, required_outputs, onnx,
                               allow_additional_outputs=False, semantic_confirmed=False,
-                              return_mapping=False):
+                              return_mapping=False, differences=None):
     from platform_core.deployment.sophon_numeric import compare_sophon_outputs
 
     # TPU-MLIR 1.30.2 model_deploy's default BModel correctness threshold,
@@ -867,6 +867,7 @@ def compare_sophon_simulation(simulator_output, tpu_output, *, command, required
         allow_additional_left=allow_additional_outputs,
         allow_additional_right=allow_additional_outputs,
         semantic_confirmed=semantic_confirmed, return_mapping=return_mapping,
+        differences=differences,
     )
 
 
@@ -898,16 +899,22 @@ def verify_sophon_fp16_candidate(onnx, model, supplemental, *, run_sample):
                 raise ValueError("FP16 验证输入与源 RGB 张量合同不一致")
         reference = session.run([output_name], {input_name: value})[0]
         output_file = run_sample(sample["id"], input_path)
+        output_record = file_record(output_file)
         with np.load(output_file, allow_pickle=False) as outputs:
             key = numeric.bind_final_outputs([output_name], outputs.files)[output_name]
             metrics = numeric.compare_detector_outputs(
                 reference, outputs[key], class_count=len(contract["labels"]),
                 input_extent=max(contract["input_shape"][-2:]), fp16=True,
+                stage="FP16_SOURCE_ONNX_COMPARISON", sample_id=sample["id"], output_name=key,
             )
+            for difference in metrics.get("differences") or []:
+                difference["verification"] = "fp16_source_comparison"
+                difference["input"] = sample["input"]
+                difference["output"] = output_record
         if (file_record(input_path) != sample["input"] or file_record(model) != artifact
                 or file_record(onnx) != supplemental["identity"]["onnx"]):
             raise ValueError("FP16 验证执行期间输入、BMODEL 或源 ONNX 发生变化")
-        rows.append({"id": sample["id"], "input": sample["input"], "output": file_record(output_file),
+        rows.append({"id": sample["id"], "input": sample["input"], "output": output_record,
                      "output_binding": {output_name: key}, "metrics": metrics})
     return {"policy": numeric.FP16_POLICY, "scope": "SYNTHETIC_ONLY", "artifact": artifact,
             "source_onnx": supplemental["identity"]["onnx"], "contract": contract, "samples": rows}
@@ -1121,11 +1128,15 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
     supplemental_path.unlink(missing_ok=True)
     fp16_evidence_path = out_dir / "sophon_fp16_source_comparison.json"
     fp16_evidence_path.unlink(missing_ok=True)
+    quality_warning_path = out_dir / "sophon_quality_warning.json"
+    quality_warning_path.unlink(missing_ok=True)
     accepted_exception_path = out_dir / "sophon_quality_exception_accepted.json"
     accepted_exception_path.unlink(missing_ok=True)
     supplemental = None
     accepted_quality_exception = None
     quality_warning = None
+    post_compile_differences = []
+    unfinished_verifications = []
     timeout = max(1, min(int(params.get("timeout") or 3600), 14400))
     reference_supported = environment.get("reference_supported") is True
     reference_available = environment.get("offline_reference_available") is True
@@ -1204,34 +1215,6 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
                 top_output=reference_output, labels=list(verified_detect_labels), preprocessing=params["preprocessing"],
                 shape=[1, 3, height, width], environment=environment, sdk_env=sdk_env, timeout=timeout, log_file=log_file,
             )
-            from platform_core.deployment import sophon_warning
-            numeric_differences = (supplemental.get("numeric_differences")
-                                   if isinstance(supplemental, dict) else [])
-            if numeric_differences:
-                quality_warning = sophon_warning.build_numeric_warning(
-                    differences=numeric_differences,
-                    samples=supplemental.get("samples") or [],
-                    official={
-                        "transform_status": supplemental.get("official_transform_status") or "FAILED",
-                        "exit_code": supplemental.get("official_exit_code", error.returncode),
-                        "tolerance": supplemental.get("official_tolerance") or "0.99,0.99",
-                        "failed_tensors": supplemental.get("failed_tensors") or [],
-                        "original_compared": supplemental.get("original_compared"),
-                        "sdk_version": supplemental.get("sdk_version") or environment.get("version") or "",
-                    },
-                    contract=supplemental.get("contract"),
-                    source_identity=source_identity,
-                    attempt=int(attempt or 0),
-                    checkpoint_identity_sha256=(
-                        sophon_warning.digest(checkpoint_identity)
-                        if isinstance(checkpoint_identity, dict) and checkpoint_identity else ""
-                    ),
-                )
-                supplemental["quality_warning"] = quality_warning
-                append_log(log_file, "数值对照有差异，转换继续：" + "; ".join(
-                    f"{item.get('stage')}/{item.get('sample_id')} {item.get('metric')}="
-                    f"{item.get('actual')} > {item.get('reference_threshold')}"
-                    for item in quality_warning.get("differences", [])[:4]))
             write_json_atomic(supplemental_path, supplemental)
         except Exception as verification_error:
             from platform_core.deployment import sophon_numeric as numeric
@@ -1344,7 +1327,7 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
                 "official_transform_status": "FAILED" if supplemental else "PASSED",
                 "tpu_ir_official_status": "PASSED",
             }
-        write_json_atomic(candidate_evidence, {
+        record = {
             **checkpoint,
             "schema_version": 1, "status": "CANDIDATE", "compiler_numeric_status": status,
             "official_deploy_status": official_deploy_status, "hardware_verified": False,
@@ -1367,7 +1350,23 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
                 "top_reference": top_mapping, "tpu_ir": tpu_mapping,
                 "bmodel_comparison": bmodel_mapping,
             }.items() if value},
-        })
+        }
+        if status == "NUMERIC_DIFFERENCES_RECORDED" and isinstance(quality_warning, dict):
+            from platform_core.deployment import sophon_candidate
+            from platform_core.deployment import sophon_warning
+            record.update({
+                "schema": sophon_candidate.CANDIDATE_RECEIPT_SCHEMA,
+                "terminal_status": sophon_candidate.CANDIDATE_TERMINAL_STATUS,
+                "attempt": int(attempt or 0),
+                "checkpoint_identity": checkpoint_identity,
+                "checkpoint_identity_sha256": (
+                    sophon_warning.digest(checkpoint_identity)
+                    if isinstance(checkpoint_identity, dict) and checkpoint_identity else ""
+                ),
+                "quality_warning": quality_warning,
+                "unfinished_verifications": list(unfinished_verifications),
+            })
+        write_json_atomic(candidate_evidence, record)
 
     try:
         stage_command("model_deploy", *deploy_args, deadline=timeout,
@@ -1439,6 +1438,7 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
                 allow_additional_left=compare_all_requested,
                 allow_additional_right=True,
                 semantic_confirmed=bool(verified_detect_labels), return_mapping=True,
+                differences=post_compile_differences,
             )
         except (OSError, ValueError, RuntimeError) as error:
             raise sophon_numeric_failure(
@@ -1476,6 +1476,7 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
                     *args, **kwargs, deadline=min(timeout, 300)),
                 allow_additional_outputs=compare_all_requested,
                 semantic_confirmed=bool(verified_detect_labels), return_mapping=True,
+                differences=post_compile_differences,
             )
             if (file_record(model) != artifact or file_record(tpu_output) != tpu_identity
                     or file_record(reference_input) != simulation_input
@@ -1494,40 +1495,77 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
                           "output_mappings": {"top_reference": top_mapping, "tpu_ir": tpu_mapping,
                                               "tpu_comparison": tpu_compare_mapping,
                                               "bmodel_comparison": bmodel_mapping}}
-    if supplemental:
-        if split_evidence and params["precision"] == "fp16":
-            def run_fp16_sample(sample_id, input_file):
-                if sample_id == "rgb-gradient":
-                    return model_output
-                output_file = out_dir / f"sophon_fp16_{sample_id}.npz"
-                output_file.unlink(missing_ok=True)
-                stage_command("model_runner", "--input", str(input_file), "--model", str(model),
-                              "--output", str(output_file), deadline=min(timeout, 1200),
-                              stage=f"Sophon FP16 源 ONNX 对照 {sample_id}")
-                return output_file
+    if supplemental and split_evidence and params["precision"] == "fp16":
+        def run_fp16_sample(sample_id, input_file):
+            if sample_id == "rgb-gradient":
+                return model_output
+            output_file = out_dir / f"sophon_fp16_{sample_id}.npz"
+            output_file.unlink(missing_ok=True)
+            stage_command("model_runner", "--input", str(input_file), "--model", str(model),
+                          "--output", str(output_file), deadline=min(timeout, 1200),
+                          stage=f"Sophon FP16 源 ONNX 对照 {sample_id}")
+            return output_file
 
-            try:
-                evidence = verify_sophon_fp16_candidate(onnx, model, supplemental, run_sample=run_fp16_sample)
-                write_json_atomic(fp16_evidence_path, evidence)
-            except Exception as error:
-                append_log(log_file, f"FP16 源 ONNX 独立数值对照未通过：{error}")
-                if isinstance(error, ConversionCommandTimeout) and error.scope_stopped:
-                    record_candidate("SIMULATION_TIMEOUT", artifact, info,
-                                     tpu_reference=split_evidence["tpu_reference"], official_deploy_status="PASSED")
-                raise ConversionError("SOPHON_FP16_SOURCE_COMPARISON_FAILED", "FP16 BMODEL 与源 ONNX 独立对照未通过",
-                                      solution="检查合成输入对照日志和正式输出合同。") from error
-        record_candidate("NUMERIC_DIFFERENCES_RECORDED" if quality_warning else
-                         "PASSED_SYNTHETIC_SOURCE_COMPARISON" if fp16_evidence_path.is_file()
-                         else "NOT_VERIFIED_AGAINST_SOURCE_ONNX", artifact, info, official_deploy_status="PASSED",
-                         tpu_reference=split_evidence["tpu_reference"] if split_evidence else None)
-        warning_evidence = {"sophon_quality_warning": quality_warning} if quality_warning else None
-        if fp16_evidence_path.is_file():
-            raise ConversionError("SOPHON_SUPPLEMENTAL_CANDIDATE", "BMODEL 候选已通过源 ONNX 合成输入对照，尚未正式登记",
-                                  solution="保留原始官方失败和合成输入对照证据，候选仍需经正式验证和登记入口。",
-                                  evidence=warning_evidence)
-        raise ConversionError("SOPHON_SUPPLEMENTAL_CANDIDATE", "TOP MLIR 补充验证通过，BMODEL 候选仍需独立数值验证",
-                              solution="保留候选证据，完成绑定源 ONNX 的独立 BMODEL 数值验证后方可登记。",
-                              evidence=warning_evidence)
+        try:
+            evidence = verify_sophon_fp16_candidate(onnx, model, supplemental, run_sample=run_fp16_sample)
+            write_json_atomic(fp16_evidence_path, evidence)
+            for row in evidence.get("samples") or []:
+                metrics = row.get("metrics") if isinstance(row, dict) else None
+                for difference in (metrics or {}).get("differences") or []:
+                    if isinstance(difference, dict):
+                        item = dict(difference)
+                        item.setdefault("verification", "fp16_source_comparison")
+                        post_compile_differences.append(item)
+        except Exception as error:
+            append_log(log_file, f"FP16 源 ONNX 独立数值对照未通过：{error}")
+            if isinstance(error, ConversionCommandTimeout) and error.scope_stopped:
+                record_candidate("SIMULATION_TIMEOUT", artifact, info,
+                                 tpu_reference=split_evidence["tpu_reference"], official_deploy_status="PASSED")
+            raise ConversionError("SOPHON_FP16_SOURCE_COMPARISON_FAILED", "FP16 BMODEL 与源 ONNX 独立对照未通过",
+                                  solution="检查合成输入对照日志和正式输出合同。") from error
+    top_differences = (supplemental.get("numeric_differences")
+                       if isinstance(supplemental, dict) else [])
+    all_differences = [item for item in (top_differences or []) if isinstance(item, dict)]
+    all_differences.extend(item for item in post_compile_differences if isinstance(item, dict))
+    if all_differences:
+        from platform_core.deployment import sophon_warning
+        unfinished_verifications = []
+        if not split_evidence:
+            unfinished_verifications.append("独立 TPU IR/BMODEL 模拟对照未执行")
+        if not fp16_evidence_path.is_file():
+            unfinished_verifications.append("FP16 源 ONNX 独立对照未执行")
+        unfinished_verifications.append("真实图片诊断与目标板端推理未验证")
+        official_source = supplemental if isinstance(supplemental, dict) else {}
+        quality_warning = sophon_warning.build_numeric_warning(
+            differences=all_differences,
+            samples=(official_source.get("samples") or []),
+            official={
+                "transform_status": official_source.get("official_transform_status") or "PASSED",
+                "exit_code": official_source.get("official_exit_code"),
+                "tolerance": official_source.get("official_tolerance") or (
+                    "0.99,0.90" if split_evidence else "0.99,0.99"
+                ),
+                "failed_tensors": official_source.get("failed_tensors") or [],
+                "original_compared": official_source.get("original_compared"),
+                "sdk_version": official_source.get("sdk_version") or environment.get("version") or "",
+            },
+            contract=official_source.get("contract") if official_source else source_contract,
+            source_identity=source_identity,
+            attempt=int(attempt or 0),
+            checkpoint_identity_sha256=(
+                sophon_warning.digest(checkpoint_identity)
+                if isinstance(checkpoint_identity, dict) and checkpoint_identity else ""
+            ),
+            unfinished_verifications=unfinished_verifications,
+        )
+        if isinstance(supplemental, dict):
+            supplemental["quality_warning"] = quality_warning
+            write_json_atomic(supplemental_path, supplemental)
+        write_json_atomic(quality_warning_path, quality_warning)
+        append_log(log_file, "数值对照有差异，转换继续：" + "; ".join(
+            f"{item.get('stage')}/{item.get('sample_id') or '-'} {item.get('metric')}="
+            f"{item.get('actual')} > {item.get('reference_threshold')}"
+            for item in quality_warning.get("differences", [])[:4]))
     if accepted_quality_exception is not None:
         from platform_core.deployment import sophon_numeric as numeric
         expected = accepted_quality_exception.get("identity") or {}
@@ -1592,6 +1630,22 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
                               solution=quality.CONTINUATION_SOLUTION,
                               evidence={"quality_exception": accepted_quality_exception,
                                         "quality_exception_accepted": accepted_record})
+    if quality_warning:
+        record_candidate("NUMERIC_DIFFERENCES_RECORDED", artifact, info,
+                         tpu_reference=(split_evidence or {}).get("tpu_reference"),
+                         official_deploy_status="PASSED")
+        append_log(log_file, "候选已生成 · 数值对照有差异；数值仍为未通过，等待正式验证与登记")
+        return model
+    if supplemental:
+        record_candidate("PASSED_SYNTHETIC_SOURCE_COMPARISON" if fp16_evidence_path.is_file()
+                         else "NOT_VERIFIED_AGAINST_SOURCE_ONNX", artifact, info,
+                         official_deploy_status="PASSED",
+                         tpu_reference=split_evidence["tpu_reference"] if split_evidence else None)
+        if fp16_evidence_path.is_file():
+            raise ConversionError("SOPHON_SUPPLEMENTAL_CANDIDATE", "BMODEL 候选已通过源 ONNX 合成输入对照，尚未正式登记",
+                                  solution="保留原始官方失败和合成输入对照证据，候选仍需经正式验证和登记入口。")
+        raise ConversionError("SOPHON_SUPPLEMENTAL_CANDIDATE", "TOP MLIR 补充验证通过，BMODEL 候选仍需独立数值验证",
+                              solution="保留候选证据，完成绑定源 ONNX 的独立 BMODEL 数值验证后方可登记。")
     write_json(out_dir / "sophon_validation.json", {
         "structure": "passed", "chip": params["chip"], "hardware_verified": False,
         "toolchain": environment, "inspection": info, "artifact": artifact,
@@ -1712,6 +1766,125 @@ def copy_artifact(src: Path, artifacts: Path):
     dst = artifacts / src.name
     if src.resolve() != dst.resolve(): shutil.copy2(src, dst)
     return dst
+
+
+def persist_sophon_candidate_ready(*, job_file: Path, job: Mapping[str, Any], work: Path,
+                                   artifacts: Path, onnx: Path, bmodel: Path, params: Mapping[str, Any],
+                                   source_identity: Mapping[str, Any] | None, attempt: int | None,
+                                   checkpoint_contract: Mapping[str, Any] | None,
+                                   environment: Mapping[str, Any], source_sha_recheck: Mapping[str, Any],
+                                   log_file: Path) -> dict:
+    """Validate, persist and publish the candidate terminal record.
+
+    Every candidate file and identity is written before the job becomes
+    candidate_ready. This path deliberately does not write a formal
+    converted manifest or successful validation receipt.
+    """
+    from platform_core.deployment import sophon_candidate, sophon_warning
+    if not isinstance(attempt, int) or attempt < 1 or not isinstance(checkpoint_contract, dict) or not checkpoint_contract:
+        raise ConversionError(
+            "SOPHON_NUMERIC_EVIDENCE_FAILED",
+            "候选终态缺少当前转换尝试或检查点身份，拒绝标记为候选已生成",
+            solution="使用当前任务的正式 attempt 与冻结 ONNX 检查点重新执行转换。",
+        )
+    candidate_path = work / sophon_candidate.CANDIDATE_EVIDENCE_NAME
+    candidate_record = read_json(candidate_path, {})
+    expected_identity = dict(source_identity or {})
+    expected_identity.setdefault("job_id", job.get("id"))
+    expected_identity.setdefault("project_id", job.get("project_id"))
+    try:
+        sophon_candidate.validate_candidate_record(
+            candidate_record, artifact_path=Path(bmodel), onnx_path=Path(onnx),
+            expected_source_identity=expected_identity, expected_attempt=attempt,
+            expected_checkpoint_sha256=sophon_warning.digest(dict(checkpoint_contract)),
+        )
+    except (OSError, ValueError, TypeError) as error:
+        raise ConversionError(
+            "SOPHON_NUMERIC_EVIDENCE_FAILED",
+            f"候选终态文件或身份校验失败：{error}",
+            solution="保留原始日志并核对候选回执、BMODEL、ONNX 与当前 attempt 身份；不得把未验证候选登记为可用产物。",
+        ) from error
+    copied = []
+    copied_onnx = copy_artifact(Path(onnx), artifacts)
+    if file_record(copied_onnx) != candidate_record["onnx"]:
+        raise ConversionError("SOPHON_NUMERIC_EVIDENCE_FAILED", "候选源 ONNX 归档摘要不一致",
+                              solution="停止发布候选并重新执行转换。")
+    copied_bmodel = copy_artifact(Path(bmodel), artifacts)
+    if file_record(copied_bmodel) != candidate_record["artifact"]:
+        raise ConversionError("SOPHON_NUMERIC_EVIDENCE_FAILED", "候选 BMODEL 归档摘要不一致",
+                              solution="停止发布候选并重新执行转换。")
+    copied.extend([copied_onnx, copied_bmodel])
+    for key in ("supplemental", "fp16_source_comparison"):
+        record = candidate_record.get(key)
+        if not isinstance(record, dict):
+            continue
+        name = str(record.get("name") or "")
+        source = work / name
+        if not name or source.is_symlink() or not source.is_file() or file_record(source) != record:
+            raise ConversionError("SOPHON_NUMERIC_EVIDENCE_FAILED", f"候选证据文件缺失或身份变化：{key}",
+                                  solution="保留原始日志并重新执行转换。")
+        copied_file = copy_artifact(source, artifacts)
+        if file_record(copied_file) != record:
+            raise ConversionError("SOPHON_NUMERIC_EVIDENCE_FAILED", f"候选证据归档摘要不一致：{key}",
+                                  solution="停止发布候选并重新执行转换。")
+        copied.append(copied_file)
+    for name in ("sophon_quality_warning.json", sophon_candidate.CANDIDATE_EVIDENCE_NAME):
+        source = work / name
+        if not source.is_file() or source.is_symlink():
+            raise ConversionError("SOPHON_NUMERIC_EVIDENCE_FAILED", f"候选落盘证据缺失：{name}",
+                                  solution="保留原始日志并重新执行转换。")
+        copied_file = copy_artifact(source, artifacts)
+        if file_record(copied_file) != file_record(source):
+            raise ConversionError("SOPHON_NUMERIC_EVIDENCE_FAILED", f"候选落盘证据复制后摘要变化：{name}",
+                                  solution="停止发布候选并重新执行转换。")
+        if name == sophon_candidate.CANDIDATE_EVIDENCE_NAME:
+            copied_candidate = copied_file
+        else:
+            copied_warning = copied_file
+        copied.append(copied_file)
+    public = sophon_candidate.public_candidate_projection(candidate_record)
+    if public is None:
+        raise ConversionError("SOPHON_NUMERIC_EVIDENCE_FAILED", "候选公开投影无效",
+                              solution="停止发布候选并重新执行转换。")
+    output_rows = []
+    for path in copied:
+        output_rows.append({
+            "name": path.name, "path": str(path),
+            "rel": path.relative_to(artifacts.parent).as_posix(),
+            "size_mb": round(path.stat().st_size / 1024 / 1024, 3),
+            "size_bytes": path.stat().st_size,
+            "sha256": sha256_file(path),
+        })
+    completed_at = datetime.now(timezone.utc).isoformat()
+    execution_evidence = {
+        "compiler_completed": True,
+        "compiler_numeric_status": "NUMERIC_DIFFERENCES_RECORDED",
+        "compiler_numeric_scope": "synthetic_and_independent_checks",
+        "sdk_version": candidate_record.get("sdk_version") or environment.get("version") or "",
+        "sophon_candidate_status": "candidate_ready",
+        "artifact_integrity": "verified",
+        "structure_status": "passed",
+        "numeric_status": "failed",
+        "hardware_status": "not_verified",
+        "source_sha256_recheck": dict(source_sha_recheck or {}),
+    }
+    update(
+        job_file,
+        status="candidate_ready", progress=100,
+        stage="候选已生成", message="候选已生成 · 数值对照有差异",
+        finished_at=completed_at, conversion_finished_at=completed_at,
+        outputs=output_rows, params=dict(params), execution_evidence=execution_evidence,
+        validation_status="candidate_unverified", conversion_status="candidate_ready",
+        runtime_verified=False, hardware_verified=False,
+        error="", error_code="", solution="",
+        manifest_path="", manifest_digest="", manifest_integrity={},
+        source_sha256_recheck=dict(source_sha_recheck or {}),
+        sophon_quality_warning=public["quality_warning"], sophon_candidate=public,
+        candidate_evidence=file_record(copied_candidate),
+        candidate_warning_evidence=file_record(copied_warning),
+    )
+    append_log(log_file, "候选已生成 · 数值对照有差异；数值保持未通过，未进入正式产物登记或自动外发。")
+    return public
 
 
 def frozen_export_images(params: Dict[str, Any], onnx_validation: Dict[str, Any]) -> Optional[List[int]]:
@@ -1969,19 +2142,29 @@ def main():
                     identity=checkpoint_contract, job_id=job["id"], attempt=args.conversion_attempt,
                 )
             else:
+                source_identity = {
+                    'job_id': job.get('id'), 'project_id': job.get('project_id'),
+                    'algorithm_id': source_trace.get('algorithm_id'),
+                    'version_id': source_trace.get('version_id'),
+                    'artifact_id': source_trace.get('artifact_id'),
+                    'source_sha256': computed_source_sha,
+                    'label_mapping_sha256': binding.get('mapping_sha256'),
+                }
                 bmodel = build_sophon(onnx, work, resource, params, calibration_dir, log_file,
                                   verified_toolchain=toolchain, verified_detect_labels=detect_labels,
                                   checkpoint_identity=checkpoint_contract, attempt=args.conversion_attempt,
                                   quality_continuation=quality_continuation,
-                                  source_identity={
-                                      'job_id': job.get('id'), 'project_id': job.get('project_id'),
-                                      'algorithm_id': source_trace.get('algorithm_id'),
-                                      'version_id': source_trace.get('version_id'),
-                                      'artifact_id': source_trace.get('artifact_id'),
-                                      'source_sha256': computed_source_sha,
-                                      'label_mapping_sha256': binding.get('mapping_sha256'),
-                                  },
+                                  source_identity=source_identity,
                                   stage_update=lambda stage: update(job_file, stage=stage, message=stage))
+                if read_json(work / "sophon_candidate.json", {}).get("terminal_status") == "candidate_ready":
+                    persist_sophon_candidate_ready(
+                        job_file=job_file, job=job, work=work, artifacts=artifacts,
+                        onnx=onnx, bmodel=bmodel, params=params, source_identity=source_identity,
+                        attempt=args.conversion_attempt, checkpoint_contract=checkpoint_contract,
+                        environment=toolchain, source_sha_recheck=source_sha_recheck,
+                        log_file=log_file,
+                    )
+                    return
             outputs.extend([copy_artifact(onnx, artifacts), copy_artifact(bmodel, artifacts)])
             promotion = read_json(work / "sophon_validation.json", {}).get("promotion")
             if promotion:

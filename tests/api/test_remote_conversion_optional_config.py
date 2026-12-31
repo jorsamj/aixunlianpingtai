@@ -150,6 +150,63 @@ def test_legacy_version_conversion_keeps_original_remote_send_receipt(tmp_path, 
     assert job["status"] == ("failed" if response_lost else "done")
 
 
+def test_legacy_remote_candidate_sync_preserves_evidence_without_resubmitting(tmp_path, monkeypatch):
+    from tests.unit.test_remote_conversion_transport import _candidate_bundle
+    job_dir = tmp_path / "remote-candidate"
+    job_dir.mkdir()
+    source = job_dir / "source.onnx"
+    source.write_bytes(b"candidate-source")
+    source_sha = hashlib.sha256(source.read_bytes()).hexdigest()
+    job_id = "same-id"
+    api.write_json(job_dir / "job.json", {
+        "id": job_id, "resource_id": "remote-fixture-resource",
+        "source_path": str(source), "target": "sophon",
+        "source_trace": {"sha256": source_sha},
+        "params": {"chip": "bm1688", "precision": "fp16"},
+        "status": "running", "remote_job_id": job_id, "remote_upload_attempted": True,
+    })
+    monkeypatch.setattr(ConversionManagementService, "_deploy_job_dir", staticmethod(lambda _project, _job_id: job_dir))
+    monkeypatch.setattr(api, "_deploy_resource_by_id", lambda _resource_id: {
+        "base_url": "https://remote-fixture.invalid", "api_key": "fixture-key",
+    })
+    payload, public = _candidate_bundle(job_id=job_id, source_sha=source_sha)
+    remote_job = {
+        "status": "candidate_ready", "stage": "候选已生成",
+        "message": "候选已生成 · 数值对照有差异", "progress": 100,
+        "sophon_candidate": public, "sophon_quality_warning": public["quality_warning"],
+    }
+    calls = {"post": [], "get": []}
+
+    def fake_post(*args, **kwargs):
+        calls["post"].append(args)
+        raise AssertionError("reconnect must not resubmit legacy remote conversion")
+
+    def fake_get(url, **_kwargs):
+        calls["get"].append(url)
+        if url.endswith("/artifacts.zip"):
+            return SimpleNamespace(ok=True, content=payload)
+        if url.endswith("/log"):
+            return SimpleNamespace(ok=True, text="candidate log")
+        return SimpleNamespace(ok=True, text="", json=lambda: remote_job)
+
+    monkeypatch.setattr(api.requests, "post", fake_post)
+    monkeypatch.setattr(api.requests, "get", fake_get)
+    service = api._conversion_management_service()
+    service._sync_remote_deploy_job("p1", job_id)
+    saved = json.loads((job_dir / "job.json").read_text(encoding="utf-8"))
+    assert saved["status"] == "candidate_ready", saved.get("error")
+    assert saved["conversion_status"] == "candidate_ready"
+    assert saved["validation_status"] == "candidate_unverified"
+    assert saved["sophon_candidate"]["terminal_status"] == "candidate_ready"
+    assert saved["sophon_quality_warning"]["status"] == "failed"
+    assert saved["outputs"] and all(row["sha256"] for row in saved["outputs"])
+    assert (job_dir / "artifacts" / "model.bmodel").is_file()
+    assert calls["post"] == []
+    before = len(calls["get"])
+    service._sync_remote_deploy_job("p1", job_id)
+    assert len(calls["get"]) == before and calls["post"] == []
+
+
 @pytest.mark.parametrize("config", [None, "", "  ", "omitted"])
 def test_blank_config_does_not_upload_current_directory(tmp_path, monkeypatch, config):
     params = {} if config == "omitted" else {"config_path": config}

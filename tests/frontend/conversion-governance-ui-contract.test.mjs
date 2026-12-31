@@ -49,6 +49,15 @@ test('Vue and legacy frontends share bounded Sophon quality continuation and con
   }
   assert.match(legacy, /sophonWarningDetails428/);
   assert.match(legacy, /未通过（有差异）/);
+  for (const text of [vueDetail, vueHistory, legacy]) {
+    assert.match(text, /candidate_ready/);
+    assert.match(text, /sophon_candidate/);
+  }
+  for (const label of ['候选已生成 · 数值对照有差异', '100% 仅表示本次转换执行结束']) {
+    assert.ok(vueDetail.includes(label), `Vue candidate display missing: ${label}`);
+  }
+  assert.match(legacy, /候选已生成 · 数值对照有差异/);
+  assert.match(legacy, /编译\/转换：已完成/);
 
   const vueCard = read('frontend/src/app/ConversionEnvironmentResourceCard.vue');
   const vueEditor = read('frontend/src/components/ConversionResourceEditor.vue');

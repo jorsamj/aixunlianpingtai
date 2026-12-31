@@ -141,3 +141,47 @@ test('numeric quality warning is shown without routine confirmation popup and ke
  await page.setViewportSize({width:1440,height:1000});
  await page.screenshot({path:info.outputPath('numeric-quality-warning.png'),animations:'disabled'});
 });
+
+test('candidate_ready shows candidate summary, independent verification states and no routine confirmation',async({page},info)=>{
+ const candidateJob={
+  ...job,status:'candidate_ready',stage:'候选已生成',progress:100,
+  message:'候选已生成 · 数值对照有差异',error_code:'',error:'',
+  validation_status:'candidate_unverified',conversion_status:'candidate_ready',
+  sophon_quality_continuation:undefined,
+  sophon_quality_warning:{
+   schema:'sophon-numeric-quality-warning-v1',status:'failed',summary:'数值对照有差异，转换继续',
+   conversion_continues:true,numeric_verification:'failed',hardware_verified:false,formal_activation_eligible:false,
+   official:{transform_status:'FAILED',exit_code:1,tolerance:'0.99,0.99',failed_tensors:['score_Sigmoid'],original_compared:2},
+   differences:[{
+    schema:'sophon-numeric-difference-v1',status:'failed',metric:'coordinate_max_abs_error',
+    message:'TOP 坐标绝对误差超过输入像素尺度预算：max_abs_error=0.00381469726562, budget=0.00244140625, input_extent=640',
+    stage:'TOP_MLIR_SUPPLEMENTAL_SAMPLE',sample_id:'bright',output_name:'output_Concat',
+    actual:0.00381469726562,reference_threshold:0.00244140625,
+    details:{max_abs_error:0.00381469726562,budget:0.00244140625,thresholds_checked:true,nms_checked:true},
+    checks:{coordinates:'failed',thresholds:'passed',nms:'passed'},
+   }],
+   unexecuted_checks:[],unfinished_verifications:['真实图片诊断与目标板端推理未验证'],
+  },
+  sophon_candidate:{
+   schema:'sophon-candidate-result-v1',status:'candidate_ready',terminal_status:'candidate_ready',
+   compiler_status:'passed',artifact_integrity:'verified',structure_status:'passed',numeric_status:'failed',
+   hardware_status:'not_verified',compiler_numeric_status:'NUMERIC_DIFFERENCES_RECORDED',
+   official_transform_status:'FAILED',formal_activation_eligible:false,hardware_verified:false,
+   unfinished_verifications:['真实图片诊断与目标板端推理未验证'],
+  },
+ };
+ await serve(page,candidateJob);
+ await page.goto(`/app/#/projects/p/conversions/${jobId}`);
+ const warning=page.getByRole('region',{name:'数值对照质量告警'});
+ await expect(warning).toBeVisible();
+ await expect(warning).toContainText('候选已生成 · 数值对照有差异');
+ await expect(warning).toContainText('编译/转换');
+ await expect(warning).toContainText('产物完整性');
+ await expect(warning).toContainText('结构与芯片');
+ await expect(warning).toContainText('真实图片诊断与目标板端推理未验证');
+ await expect(page.getByText('100% 仅表示本次转换执行结束',{exact:false})).toBeVisible();
+ await expect(warning).not.toContainText('确认风险并继续');
+ await expect(page.getByRole('dialog',{name:'确认质量异常并继续编译'})).toHaveCount(0);
+ await page.setViewportSize({width:1440,height:1000});
+ await page.screenshot({path:info.outputPath('candidate-ready.png'),animations:'disabled'});
+});

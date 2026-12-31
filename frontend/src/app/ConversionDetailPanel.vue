@@ -11,11 +11,11 @@ import type {ConversionJobDetail,ConversionJobOutput,ConversionNumericHistoryEnt
 const props=defineProps<{projectId:string;jobId:string;embedded?:boolean;initialTab?:string;expectedAlgorithmId?:string;expectedVersionId?:string;qualityRequest?:number}>();
 const emit=defineEmits<{changed:[];tabChange:[tab:string]}>();
 const projectId=props.projectId,jobId=props.jobId;
-const conversionStatusLabels:Record<string,string>={QUEUED:'排队中',PENDING:'等待中',WAITING:'等待中',WAITING_RESOURCE:'等待资源',RUNNING:'转换中',SUCCEEDED:'已完成',DONE:'已完成',FINISHED:'已完成',FAILED:'失败',STOPPED:'已停止',CANCELLED:'已取消',CANCEL_REQUESTED:'正在停止',STOPPING:'正在停止',BLOCKED:'已阻断',BLOCKED_BY_HARDWARE:'硬件待验证',BLOCKED_BY_ENVIRONMENT:'环境不可用',REVIEW_QUEUED:'等待标注入库',APPLYING_REVIEW:'统一标签并入库'};
+const conversionStatusLabels:Record<string,string>={QUEUED:'排队中',PENDING:'等待中',WAITING:'等待中',WAITING_RESOURCE:'等待资源',RUNNING:'转换中',SUCCEEDED:'已完成',DONE:'已完成',FINISHED:'已完成',FAILED:'失败',STOPPED:'已停止',CANCELLED:'已取消',CANCEL_REQUESTED:'正在停止',STOPPING:'正在停止',BLOCKED:'已阻断',BLOCKED_BY_HARDWARE:'硬件待验证',BLOCKED_BY_ENVIRONMENT:'环境不可用',CANDIDATE_READY:'候选已生成',PARTIAL_SUCCESS:'部分完成',REVIEW_QUEUED:'等待标注入库',APPLYING_REVIEW:'统一标签并入库'};
 const conversionStatusLabel=(value?:string)=>{const raw=String(value||'');return conversionStatusLabels[raw.toUpperCase()]||raw||'未提供'};
 const conversionStageLabels:Record<string,string>={finished:'已完成',done:'已完成',completed:'已完成',converting:'转换中',convert:'转换中',queued:'排队中',pending:'等待中',waiting:'等待中',preparing:'准备中',validating:'验证中',uploading:'上传中',downloading:'下载中',failed:'失败',stopped:'已停止',cancelled:'已取消',cancel_requested:'正在停止',waiting_resource:'等待资源',resource_waiting:'等待资源',blocked_by_hardware:'硬件待验证',blocked_by_environment:'环境不可用',starting:'启动中',recovering:'恢复中',running:'转换中',succeeded:'已完成'};
 const conversionStageLabel=(value?:string)=>{const raw=String(value||'');return conversionStageLabels[raw.toLowerCase()]||raw||'未提供'};
-const validationStatusLabels:Record<string,string>={passed:'通过',completed:'已完成',verified:'已验证',runtime_verified:'Runtime 已验证',hardware_verified:'硬件已验证',digest_verified:'摘要已验证',digest_recorded:'已记录摘要',digest_mismatch:'摘要不一致',failed:'未通过',blocked:'已阻断',pending:'待验证',not_verified:'未验证',missing:'缺失'};
+const validationStatusLabels:Record<string,string>={passed:'通过',completed:'已完成',verified:'已验证',runtime_verified:'Runtime 已验证',hardware_verified:'硬件已验证',digest_verified:'摘要已验证',digest_recorded:'已记录摘要',digest_mismatch:'摘要不一致',failed:'未通过',blocked:'已阻断',pending:'待验证',not_verified:'未验证',missing:'缺失',candidate_ready:'候选已生成',candidate_unverified:'候选未完成验证'};
 const validationStatusLabel=(value?:string)=>{const raw=String(value||'');return validationStatusLabels[raw.toLowerCase()]||raw||'未提供'};
 const verdictLabels:Record<string,string>={consistent:'一致',matched:'一致',difference_detected:'检测到差异',not_comparable:'不可比较',unavailable:'不可用或未完成',not_verified:'未验证'};
 const verdictLabel=(value?:string)=>{const raw=String(value||'');return verdictLabels[raw.toLowerCase()]||raw||'未提供'};
@@ -693,12 +693,17 @@ const status=computed(()=>String(job.value?.status||''));
 const quality=computed(()=>job.value?.delivery_quality);
 const numeric=computed(()=>job.value?.numeric_validation);
 const numericWarning=computed(()=>job.value?.sophon_quality_warning);
-const numericWarningFailed=computed(()=>numericWarning.value?.status==='failed'||numericWarning.value?.numeric_verification==='failed');
-const numericWarningSummary=computed(()=>numericWarning.value?.summary||'数值对照有差异，转换继续');
+const candidateRecord=computed(()=>job.value?.sophon_candidate);
+const candidateReady=computed(()=>String(job.value?.status||'').toLowerCase()==='candidate_ready'||candidateRecord.value?.terminal_status==='candidate_ready');
+const candidateSummary=computed(()=>candidateReady.value?'候选已生成 · 数值对照有差异':(numericWarning.value?.summary||'数值对照有差异，转换继续'));
+const numericWarningFailed=computed(()=>numericWarning.value?.status==='failed'||candidateRecord.value?.numeric_status==='failed'||numericWarning.value?.numeric_verification==='failed');
+const numericWarningSummary=computed(()=>candidateSummary.value);
 const numericWarningDifferences=computed(()=>numericWarning.value?.differences||[]);
-const warningCheckLabels:Record<string,string>={coordinates:'坐标误差',scores:'类别概率',thresholds:'检测阈值',nms:'NMS 比较'};
+const warningCheckLabels:Record<string,string>={coordinates:'坐标误差',scores:'类别概率',thresholds:'检测阈值',nms:'NMS 比较',official_comparison:'官方输出对照'};
 const warningCheckStatuses:Record<string,string>={passed:'已通过',failed:'未通过',not_run:'未执行'};
 const numericWarningUnexecuted=computed(()=>{const names=numericWarning.value?.unexecuted_checks||[];return names.length?names.map(name=>warningCheckLabels[name]||name).join('、'):'无（其余可执行检查已执行）'});
+const candidateUnfinished=computed(()=>{const names=candidateRecord.value?.unfinished_verifications||numericWarning.value?.unfinished_verifications||[];return names.length?names.join('；'):'真实图片诊断与目标板端推理未验证'});
+const candidateFacts=computed<[string,unknown][]>(()=>[['编译/转换',candidateRecord.value?.compiler_status==='passed'?'已完成':'未提供'],['产物完整性',candidateRecord.value?.artifact_integrity==='verified'?'已校验':'未验证'],['结构与芯片',candidateRecord.value?.structure_status==='passed'?'已核验':'未核验'],['数值对照',candidateRecord.value?.numeric_status==='failed'||numericWarningFailed.value?'未通过（有差异）':'未提供'],['目标硬件验证',candidateRecord.value?.hardware_verified===true?'已通过':'未验证'],['正式启用/外发',candidateRecord.value?.formal_activation_eligible===true?'允许':'不允许'],['未完成验证',candidateUnfinished.value]]);
 function warningDifferenceFacts(diff:SophonNumericDifference):[string,unknown][]{
  const details=diff.details||{};
  const checks=Object.entries(diff.checks||{}).map(([key,value])=>`${warningCheckLabels[key]||key}：${warningCheckStatuses[value]||value}`).join('；')||'未提供';
@@ -721,6 +726,7 @@ const numericWarningFacts=computed<[string,unknown][]>(()=>{
   ['失败张量',(w.official?.failed_tensors||[]).join('、')||'未提供'],
   ['官方比较张量数',w.official?.original_compared??'未提供'],
   ['未执行验证',numericWarningUnexecuted.value],
+  ['未完成验证',candidateUnfinished.value],
   ['硬件验收',w.hardware_verified===true?'已通过':'未验证'],
   ['正式启用/外发资格',w.formal_activation_eligible===true?'允许':'不允许'],
  ];
@@ -784,6 +790,7 @@ const tagType=computed<'success'|'warning'|'danger'|'info'>(()=>{
   const value=status.value.toLowerCase();
   if(value==='done')return 'success';
   if(value==='blocked_by_hardware'&&magicmindCompiled.value)return 'warning';
+  if(value==='candidate_ready')return 'warning';
   if(['failed','stopped','cancelled','blocked_by_hardware','blocked_by_environment'].includes(value))return 'danger';
   if(['queued','waiting_resource','pending','waiting'].includes(value))return 'warning';
   return 'info';
@@ -883,11 +890,14 @@ function downloadUrl(output:ConversionJobOutput){
     <el-button v-if="canStop" type="danger" plain :loading="stopBusy" :disabled="reads.busy.job" @click="openStopDialog">停止转换</el-button>
     <p v-if="stopNotice" role="status">{{ stopNotice }}</p>
     <p v-if="stopError&&(!stopReceipt||(stopReceipt==='unknown'&&ACTIVE.has(status.toLowerCase())&&!cancellationRequested(job)))" role="alert">{{ stopError }}</p>
+    <p v-if="candidateReady" class="evidence-note">100% 仅表示本次转换执行结束；数值对照、真实图片诊断及目标板端验证仍未完成，分别显示在下方。</p>
     <el-alert v-if="job.error" :title="`转换错误：${job.error}`" type="error" :closable="false"/>
+    <el-alert v-else-if="candidateReady" :title="candidateSummary" type="warning" :closable="false"/>
     <el-alert v-else-if="job.message" :title="job.message" type="info" :closable="false"/>
-    <section v-if="numericWarning" class="quality-warning" aria-label="数值对照质量告警" data-sophon-quality-warning>
+    <section v-if="numericWarning||candidateReady" class="quality-warning" aria-label="数值对照质量告警" data-sophon-quality-warning>
      <el-alert :title="numericWarningSummary" type="warning" :closable="false"/>
      <p class="evidence-note">数值对照结果保留为未通过（有差异）；编译、产物完整性、数值验证与硬件验证状态独立展示，不代表验证通过或正式准入。</p>
+     <ReadOnlyFacts v-if="candidateReady" :fields="candidateFacts" compact/>
      <details class="technical-disclosure" open>
       <summary><strong>数值对照差异详情</strong><span>阶段、实际误差与参考阈值</span></summary>
       <ReadOnlyFacts :fields="numericWarningFacts" compact/>

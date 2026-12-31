@@ -833,8 +833,13 @@ def validate_final_output_archive(path, contract, *, allow_additional=False,
 def compare_sophon_outputs(onnx, left_output, right_output, *, command, required_outputs,
                             tolerance, stage, report_path=None, allow_additional_left=False,
                             allow_additional_right=False, semantic_confirmed=False,
-                            compiler_mapping=None, return_mapping=False):
-    """Compare every declared final output using an actual, complete npz_tool report."""
+                            compiler_mapping=None, return_mapping=False, differences=None):
+    """Compare every declared final output using an actual, complete npz_tool report.
+
+    When ``differences`` is supplied, official report failures are recorded as
+    structured numeric differences and returned after identity checks instead
+    of raising; structural, mapping and report-evidence failures still raise.
+    """
     import numpy as np
 
     contract = source_output_contract(onnx)
@@ -879,16 +884,17 @@ def compare_sophon_outputs(onnx, left_output, right_output, *, command, required
             f"官方数值比较未产生完整可读报告：{stage}", stage=stage,
             cause="comparison_report_missing") from command_error
     try:
-        failed = read_official_comparison(report, common)
+        rows = read_official_comparison_rows(report, common)
+        failed = {name for name, row in rows.items() if row.get("pass") == "False"}
     except Exception as error:
         raise NumericEvidenceError(
             f"官方数值比较报告不完整或格式无效：{error}", stage=stage,
             cause="comparison_report_invalid") from (command_error or error)
-    if failed:
+    if failed and differences is None:
         raise NumericToleranceError(
             f"阶段数值比较存在未通过输出：{', '.join(sorted(failed))}",
             stage=stage, failed_outputs=sorted(failed), tolerance=tolerance, report=str(report))
-    if command_error is not None:
+    if command_error is not None and not failed:
         raise NumericEvidenceError(
             f"官方数值比较命令失败但报告声称全部通过，证据不一致：{command_error}",
             stage=stage, cause="comparison_command_report_mismatch") from command_error
@@ -897,6 +903,40 @@ def compare_sophon_outputs(onnx, left_output, right_output, *, command, required
         raise NumericEvidenceError("阶段数值比较期间输入或报告身份发生变化",
                                    stage=stage, cause="comparison_identity_changed")
     record = file_record(report)
+    if failed and differences is not None:
+        for output_name in sorted(failed):
+            row = rows.get(output_name) or {}
+            missing = [key for key in ("sim_cos", "sim_euc", "sqnr") if key not in row]
+            if missing:
+                raise NumericEvidenceError(
+                    f"官方数值比较报告缺少输出指标列：{output_name}",
+                    stage=stage, cause="comparison_report_metric_missing")
+            differences.append({
+                "schema": NUMERIC_DIFFERENCE_SCHEMA,
+                "category": "numeric_tolerance",
+                "status": "failed",
+                "metric": "official_output_comparison",
+                "message": (
+                    f"阶段数值比较存在未通过输出：{output_name}；"
+                    f"pass={row.get('pass')}，sim_cos={row.get('sim_cos')}，"
+                    f"sim_euc={row.get('sim_euc')}，sqnr={row.get('sqnr')}；"
+                    f"官方容差={tolerance}"
+                ),
+                "stage": stage,
+                "sample_id": "",
+                "output_name": output_name,
+                "actual": row.get("sim_cos"),
+                "reference_threshold": tolerance,
+                "details": {
+                    "failed_outputs": [output_name],
+                    "tolerance": tolerance,
+                    "official_row": dict(row),
+                    "report": record,
+                    "thresholds_checked": True,
+                    "nms_checked": False,
+                },
+                "checks": {"official_comparison": "failed"},
+            })
     if return_mapping:
         return record, {"schema": OUTPUT_MAPPING_SCHEMA, "stage": stage,
                         "left": left_mapping, "right": right_mapping}
@@ -978,22 +1018,27 @@ def verify_candidate_images(onnx, model, supplemental, directory, records, *, si
             "onnx": onnx_record, "artifact": model_record, "contract": contract, "samples": rows}
 
 
-def read_official_comparison(path, expected_keys):
-    failed = set()
-    names = set()
+def read_official_comparison_rows(path, expected_keys):
+    rows_by_name = {}
     with path.open(encoding="utf-8", newline="") as stream:
         rows = csv.reader(stream, skipinitialspace=True)
         if next(rows, None) != ["name", "op", "quant", "pass", "sim_cos", "sim_euc", "sqnr"]:
             raise ValueError("官方数值重放报表格式未知")
         for row in rows:
-            if len(row) != 7 or not row[0] or row[0] in names or row[3] not in {"True", "False"}:
+            if len(row) != 7 or not row[0] or row[0] in rows_by_name or row[3] not in {"True", "False"}:
                 raise ValueError("官方数值重放报表含无效或重复记录")
-            names.add(row[0])
-            if row[3] == "False":
-                failed.add(row[0])
-    if not names or names != expected_keys:
+            rows_by_name[row[0]] = {
+                "name": row[0], "op": row[1], "quant": row[2], "pass": row[3],
+                "sim_cos": row[4], "sim_euc": row[5], "sqnr": row[6],
+            }
+    if not rows_by_name or set(rows_by_name) != set(expected_keys):
         raise ValueError("官方数值重放张量集合不完整")
-    return failed
+    return rows_by_name
+
+
+def read_official_comparison(path, expected_keys):
+    rows = read_official_comparison_rows(path, expected_keys)
+    return {name for name, row in rows.items() if row.get("pass") == "False"}
 
 
 def detector_contract(onnx_path, *, labels, preprocessing, shape):
