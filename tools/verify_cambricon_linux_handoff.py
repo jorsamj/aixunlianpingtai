@@ -609,6 +609,34 @@ def main(argv=None) -> int:
             raise AssertionError("work dir must grant traverse only")
         if _acl_entries(work_a.parent / "job.json").get(f"group:{caller_gid}") != "r--":
             raise AssertionError("job.json must grant group read only")
+        anchor_v1 = work_root / "task_runtime" / "artifacts" / "joba1111" / "execution-inputs" / "v1"
+        probe = _run_as(
+            runner_uid, caller_gid, [caller_gid, docker_gid],
+            "import os\n"
+            f"d={str(anchor_v1)!r}\n"
+            "names=sorted(os.listdir(d))\n"
+            "assert names==['attempt-1.json'], names\n"
+            "try:\n"
+            f" open(os.path.join({str(work_a)!r},'must-not-list'),'w').close()\n"
+            " print('WROTE')\n"
+            "except PermissionError:\n print('DENIED')\n"
+            "try:\n"
+            f" open(os.path.join({str(anchor_v1)!r},'forged.json'),'w').close()\n"
+            " print('WROTE_V1')\n"
+            "except PermissionError:\n print('DENIED_V1')\n",
+        )
+        report["runner_v1_enumeration"] = {
+            "v1_acl": _acl_entries(anchor_v1),
+            "execution_inputs_acl": _acl_entries(anchor_v1.parent),
+            "stdout": probe.stdout.strip(),
+            "returncode": probe.returncode,
+        }
+        if probe.returncode != 0 or "WROTE" in probe.stdout or probe.stdout.count("DENIED") != 2:
+            raise AssertionError(f"runner v1 enumeration/write isolation failed: {probe.stdout} {probe.stderr}")
+        if _acl_entries(anchor_v1).get(f"group:{caller_gid}") != "r-x":
+            raise AssertionError("v1 dir must grant r-x list permission")
+        if _acl_entries(anchor_v1.parent).get(f"group:{caller_gid}") != "--x":
+            raise AssertionError("execution-inputs must remain traverse only")
 
         # 4) Runner validates job A and creates request dir; mapped container writes.
         request_id_a = "mm_" + "c" * 32

@@ -553,12 +553,16 @@ def prepare_attempt_access(profile: dict, *, work_root: Path, project_id: str, j
         work_root / TASK_ARTIFACTS_RELATIVE[0] / TASK_ARTIFACTS_RELATIVE[1],
     ]
     artifacts_root = work_root / TASK_ARTIFACTS_RELATIVE[0] / TASK_ARTIFACTS_RELATIVE[1]
+    version_dir = artifacts_root / task_id / "execution-inputs" / "v1"
+    # Traverse-only ancestors.  The Runner must additionally list attempt file
+    # names inside this task's own execution-inputs/v1 (its latest-attempt
+    # check uses iterdir), while individual anchor files stay read-only for the
+    # current attempt only.
     exclusive_ancestors = [
         job_dir,
         work_dir,
         artifacts_root / task_id,
         artifacts_root / task_id / "execution-inputs",
-        artifacts_root / task_id / "execution-inputs" / "v1",
     ]
     for path in shared_ancestors:
         resolved = _inside_without_symlinks(work_root, path)
@@ -606,6 +610,13 @@ def prepare_attempt_access(profile: dict, *, work_root: Path, project_id: str, j
                 raise _permission_error(
                     f"受控任务目录不可用：{path}", reason_code="MAGICMIND_PATH_REJECTED")
             apply_exclusive(resolved, 1, "attempt_ancestor_traverse")
+        resolved_version_dir = _inside_without_symlinks(work_root, version_dir)
+        if not resolved_version_dir.is_dir():
+            raise _permission_error(
+                f"受控任务授权目录不可用：{version_dir}", reason_code="MAGICMIND_PATH_REJECTED")
+        # r-x (4|1): Runner may enumerate attempt file names here but cannot
+        # write, and the per-attempt anchor remains the only readable file.
+        apply_exclusive(resolved_version_dir, 5, "attempt_anchor_dir_list")
         for path, role in ((job_file, "job_record_read"), (anchor, "attempt_anchor_read")):
             if path.is_symlink() or not path.is_file():
                 raise _permission_error(

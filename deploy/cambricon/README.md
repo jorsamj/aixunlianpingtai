@@ -95,7 +95,10 @@ modify a production service or Docker daemon.
      attempts because sibling tasks in the same project may still need them);
    - job/attempt-exclusive paths get traverse/read only: `jobs/<job_id>`,
      `work`, the current `job.json`, `task_runtime/artifacts/<task_id>/...` and
-     the current `attempt-N.json` anchor;
+     the current `attempt-N.json` anchor; this task's own `execution-inputs/v1`
+     directory is the single exception with `r-x` so the Runner can list only
+     the attempt file names for its latest-attempt check, while old attempt
+     files, other tasks and write access remain denied;
    - `work/magicmind-input.onnx` is exposed read-only to the mapped runner group
      right before the runner build request;
    - `work/.magicmind-runner` is created/verified Worker-owned with

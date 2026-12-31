@@ -121,6 +121,30 @@ def test_grant_and_revoke_named_group_is_minimal_idempotent_and_preserves_acl(tm
     assert refused.value.reason_code == "MAGICMIND_PERMISSION_READBACK_FAILED"
 
 
+def test_v1_directory_read_grant_refuses_masking_in_existing_named_user_rights(tmp_path, monkeypatch):
+    fake = FakeAcl()
+    fake.install(monkeypatch, tmp_path)
+    work_root, job_dir, work, job_file, anchor = _prepare_tree(tmp_path)
+    _seed_public_root(fake, work_root)
+    profile = _profile(tmp_path, work_root=work_root)
+    v1 = anchor.parent.resolve()
+    # Pre-existing named user has r but mask=-x, so it is intentionally
+    # masked off. Extending the mask to r-x for Runner would unmask it.
+    fake.store[str(v1)] = {"user::": 7, "group::": 5, "user:3000": 4, "mask::": 1,
+                           "other::": 0}
+    before = dict(fake.store[str(v1)])
+    with pytest.raises(cc.CambriconContainerError) as refused:
+        cp.prepare_attempt_access(profile, work_root=work_root, project_id="p1",
+                                  job_id="job12345", task_id="job12345", attempt=1,
+                                  anchor_path=anchor)
+    assert refused.value.reason_code == "MAGICMIND_PERMISSION_READBACK_FAILED"
+    # The failed grant never widens the pre-existing masked entry; exclusive
+    # entries created earlier in this call are rolled back.
+    assert fake.store[str(v1)] == before
+    assert "group:2002" not in fake.entries(v1)
+    assert "group:2002" not in fake.entries(job_file.resolve())
+
+
 def test_revoke_keeps_entries_with_extra_bits_from_other_owners(tmp_path, monkeypatch):
     fake = FakeAcl()
     fake.install(monkeypatch, tmp_path)
@@ -178,11 +202,18 @@ def test_prepare_attempt_access_grants_minimal_acl_and_tracks_exclusive(tmp_path
     assert str(anchor.resolve()) in exclusive_paths
     assert fake.store[str(job_file.resolve())]["group:2002"] == 4
     assert fake.store[str(anchor.resolve())]["group:2002"] == 4
+    # Runner can list attempt names inside this task's v1 (r-x), while other
+    # ancestors/execution-inputs remain traverse-only (--x).
+    v1_dir = (anchor.parent.resolve())
+    assert fake.store[str(v1_dir)]["group:2002"] == 5
+    assert fake.store[str((v1_dir.parent))]["group:2002"] == 1
+    assert fake.store[str((v1_dir.parent.parent))]["group:2002"] == 1
     # Public root is not modified by the runtime (still admin-managed).
     assert fake.store[str(work_root.resolve())]["group:2002"] == 1
     cp.revoke_attempt_access(profile, exclusive=receipt["exclusive"], work_dir=work)
     assert "group:2002" not in fake.store[str(job_file.resolve())]
     assert "group:2002" not in fake.store[str(anchor.resolve())]
+    assert "group:2002" not in fake.store[str(v1_dir)]
     assert fake.store[str((work_root / "projects").resolve())]["group:2002"] == 1
 
 
@@ -333,10 +364,13 @@ def test_same_job_old_attempt_cleanup_preserves_job_grants_for_new_attempt(tmp_p
     assert fake.store[str(work.resolve())]["group:2002"] == 1
     assert "group:2002" not in fake.entries(anchor1)
     assert fake.store[str(anchor2.resolve())]["group:2002"] == 4
+    # The new attempt can still enumerate v1 after the old attempt cleanup.
+    assert fake.store[str(anchor2.parent.resolve())]["group:2002"] == 5
     cp.revoke_attempt_access(profile, exclusive=receipt2["exclusive"],
                              attempt=2, anchor_dir=receipt2["anchor_dir"], work_dir=work)
     assert "group:2002" not in fake.entries(job_file.resolve())
     assert "group:2002" not in fake.entries(anchor2.resolve())
+    assert "group:2002" not in fake.entries(anchor2.parent.resolve())
 
 
 def test_request_directory_cleanup_uses_recorded_request_identity_only(tmp_path, monkeypatch):
