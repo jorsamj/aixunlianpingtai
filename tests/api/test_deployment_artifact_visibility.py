@@ -228,6 +228,30 @@ def test_successful_conversion_record_cannot_be_deleted_independently(client, se
     assert job_dir.exists()
 
 
+def test_candidate_ready_unreferenced_conversion_record_can_be_deleted(client, seeded_project):
+    project_id, _image = seeded_project
+    job_id = f"candidate-delete-{uuid.uuid4().hex[:8]}"
+    job_dir = platform_app.deploy_root(project_id) / "jobs" / job_id
+    artifacts = job_dir / "artifacts"
+    artifacts.mkdir(parents=True, exist_ok=True)
+    (artifacts / "model_bm1688_f16.bmodel").write_bytes(b"candidate-bmodel")
+    (job_dir / "job.json").write_text(json.dumps({
+        "id": job_id,
+        "project_id": project_id,
+        "status": "candidate_ready",
+        "target": "sophon",
+        "outputs": [{
+            "name": "model_bm1688_f16.bmodel",
+            "rel": "artifacts/model_bm1688_f16.bmodel",
+        }],
+    }), encoding="utf-8")
+
+    response = client.delete(f"/api/v39/projects/{project_id}/deploy/jobs/{job_id}")
+    assert response.status_code == 200, response.text
+    assert response.json()["job_id"] == job_id
+    assert not job_dir.exists()
+
+
 def test_failed_unreferenced_conversion_record_can_be_deleted(client, seeded_project):
     project_id, _image = seeded_project
     job_id = f"failed-delete-{uuid.uuid4().hex[:8]}"
