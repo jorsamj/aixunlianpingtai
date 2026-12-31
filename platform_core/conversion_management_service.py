@@ -1232,9 +1232,7 @@ class ConversionManagementService:
                             validate_remote_failure_diagnostic,
                         )
                         validated = validate_remote_failure_diagnostic(
-                            remote, expected_job_id=rid,
-                            expected_attempt=cur.get("attempt") or cur.get("conversion_attempt"),
-                        )
+                            remote, expected_job_id=rid)
                         if validated is not None and str(remote.get("status") or "").lower() == "failed":
                             cur["sophon_failure_diagnostic"] = validated["diagnostic"]
                             if validated["quality_warning"] is not None:

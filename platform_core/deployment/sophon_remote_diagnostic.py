@@ -271,26 +271,26 @@ def validate_remote_failure_diagnostic(remote, *, expected_job_id, expected_atte
     """Return sanitized ``{"diagnostic", "quality_warning"}`` or None.
 
     ``remote`` is the remote job receipt payload.  The remote job id must be
-    present and equal ``expected_job_id``.  The verified attempt is the remote
-    receipt ``attempt`` and/or the current local attempt; when both exist they
-    must agree.  Any missing/invalid/unsanitized/stale field rejects the whole
-    diagnostic so callers keep only the original failure status/error/log.
+    present and equal ``expected_job_id`` and the remote receipt must carry its
+    authoritative ``attempt`` recorded by the remote task Owner; the diagnostic
+    attempt must equal that remote attempt.  Local scheduling attempts are
+    execution fencing only and are deliberately not used as the remote
+    compilation attempt (``expected_attempt`` is ignored for compatibility).
+    Any missing/invalid/unsanitized/stale field rejects the whole diagnostic so
+    callers keep only the original failure status/error/log.
     """
+    del expected_attempt  # local scheduling attempt is never the remote compile attempt
     if not isinstance(remote, dict) or not isinstance(expected_job_id, str) or not expected_job_id:
         return None
     remote_id = remote.get("id") if remote.get("id") is not None else remote.get("job_id")
     if not isinstance(remote_id, str) or remote_id != expected_job_id:
         return None
     receipt_attempt = remote.get("attempt")
-    if receipt_attempt is not None and not _positive_int(receipt_attempt):
+    if not _positive_int(receipt_attempt):
+        # Old remotes without an authoritative receipt attempt cannot verify
+        # diagnostic identity; keep only the original failure/error/log.
         return None
-    local_attempt = expected_attempt if _positive_int(expected_attempt) else None
-    if local_attempt is not None and receipt_attempt is not None and local_attempt != receipt_attempt:
-        return None
-    verified_attempt = local_attempt if local_attempt is not None else (
-        receipt_attempt if _positive_int(receipt_attempt) else None)
-    if verified_attempt is None:
-        return None
+    verified_attempt = receipt_attempt
     diagnostic = remote.get("sophon_failure_diagnostic")
     if diagnostic is None:
         return None

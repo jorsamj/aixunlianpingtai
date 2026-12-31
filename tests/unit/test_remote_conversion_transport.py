@@ -594,7 +594,10 @@ def _failed_remote(diagnostic=None, *, job_id="same-id", attempt=1, extra=None):
 
 def test_remote_failed_binding_sync_accepts_matching_sanitized_diagnostic(task):
     context, request, jd = task
-    context.task = SimpleNamespace(attempt=1)
+    # Local scheduling attempt 2 recovered the same remote job created with
+    # authoritative remote conversion attempt 1; local attempt must not be
+    # mistaken for the remote compile attempt.
+    context.task = SimpleNamespace(attempt=2)
     diagnostic = _binding_diagnostic()
     remote_job = _failed_remote(diagnostic)
 
@@ -615,29 +618,23 @@ def test_remote_failed_binding_sync_accepts_matching_sanitized_diagnostic(task):
     assert not list((jd / "artifacts").glob("*.bmodel")) if (jd / "artifacts").exists() else True
 
 
-@pytest.mark.parametrize("case", ["wrong_job", "remote_id_mismatch", "stale_local_attempt",
+@pytest.mark.parametrize("case", ["wrong_job", "remote_id_mismatch",
                                   "stale_diagnostic_attempt", "unsanitized_path",
-                                  "missing_compiler_mapping", "old_remote_without_diagnostic"])
+                                  "missing_compiler_mapping", "old_remote_without_diagnostic",
+                                  "old_remote_without_authoritative_attempt"])
 def test_remote_failed_binding_sync_rejects_untrusted_diagnostic_but_keeps_failure(task, case):
     context, request, jd = task
-    context.task = SimpleNamespace(attempt=1)
+    context.task = SimpleNamespace(attempt=2)
     diagnostic = _binding_diagnostic()
     remote_attempt = 1
     if case == "wrong_job":
         diagnostic = _binding_diagnostic(job_id="other-job")
     elif case == "remote_id_mismatch":
         remote_job = _failed_remote(diagnostic, job_id="other-remote-id")
-    elif case == "stale_local_attempt":
-        context.task = SimpleNamespace(attempt=2)
-        diagnostic = _binding_diagnostic(attempt=2)
-        remote_attempt = 2
-        # Remote receipt attempt=1 contradicts the current local attempt=2.
-        remote_attempt = 1
-        remote_job = _failed_remote(diagnostic, attempt=remote_attempt)
     elif case == "stale_diagnostic_attempt":
+        # Remote receipt attempt 2 vs diagnostic attempt 1: stale diagnostic.
         diagnostic = _binding_diagnostic(attempt=1)
         remote_attempt = 2
-        context.task = SimpleNamespace(attempt=2)
     elif case == "unsanitized_path":
         diagnostic = _binding_diagnostic(argv=["--model", "/data/platform-data/secret.bmodel"])
     elif case == "missing_compiler_mapping":
@@ -647,6 +644,8 @@ def test_remote_failed_binding_sync_rejects_untrusted_diagnostic_but_keeps_failu
         remote_job = _failed_remote(diagnostic, attempt=remote_attempt)
         if case == "old_remote_without_diagnostic":
             remote_job = _failed_remote(None, attempt=remote_attempt)
+        if case == "old_remote_without_authoritative_attempt":
+            remote_job.pop("attempt", None)
     # A stale diagnostic persisted from an earlier attempt must be removed too.
     saved_before = json.loads((jd / "job.json").read_text(encoding="utf-8"))
     saved_before["sophon_failure_diagnostic"] = _binding_diagnostic(attempt=1)

@@ -226,13 +226,14 @@ async def convert(source_model:UploadFile=File(...), target:str=Form(...), param
                 with zipfile.ZipFile(io.BytesIO(calibration_body),'r') as zf:safe_extract_zip(zf,cal_dir)
             except Exception as e:raise HTTPException(status_code=400,detail=f'校准数据解压失败：{e}')
         resource={**{k:v for k,v in cfg.items() if k!='api_key'},'id':'remote','name':cfg.get('name') or '远程部署服务器','mode':'local'}
-        job={'id':jid,'request_identity':identity,'source_trace':trace,'status':'queued','progress':0,'stage':'等待启动','message':'等待启动','target':target,'params':params,'resource':resource,'source_path':str(src),'calibration_dir':str(cal_dir) if cal_dir else '','created_at':now(),'updated_at':now()}
+        conversion_attempt = 1 if target == 'sophon' else None
+        job={'id':jid,'request_identity':identity,'source_trace':trace,'status':'queued','progress':0,'stage':'等待启动','message':'等待启动','target':target,'params':params,'resource':resource,'source_path':str(src),'calibration_dir':str(cal_dir) if cal_dir else '','created_at':now(),'updated_at':now(), **({'attempt': conversion_attempt} if conversion_attempt is not None else {})}
         write_json(jd/'job.json',job)
         try:
             with (jd/'convert.log').open('ab') as log:
                 command=[sys.executable,str(BASE_DIR/'deployment_worker.py'),'--job-dir',str(jd)]
                 if target == 'sophon':
-                    command.extend(['--conversion-attempt', '1'])
+                    command.extend(['--conversion-attempt', str(conversion_attempt)])
                 options=dict(cwd=str(BASE_DIR),stdout=log,stderr=subprocess.STDOUT,env={**os.environ.copy(),'PYTHONUTF8':'1','PYTHONIOENCODING':'utf-8'})
                 if target == 'sophon':
                     launched=launch_process(command,**options)

@@ -388,9 +388,7 @@ def synchronize_remote_conversion(context, request, *, recovering=False, http=re
                     validate_remote_failure_diagnostic,
                 )
                 validated = validate_remote_failure_diagnostic(
-                    remote, expected_job_id=rid,
-                    expected_attempt=getattr(getattr(context, "task", None), "attempt", None),
-                )
+                    remote, expected_job_id=rid)
                 if validated is not None:
                     job["sophon_failure_diagnostic"] = validated["diagnostic"]
                     if validated["quality_warning"] is not None:

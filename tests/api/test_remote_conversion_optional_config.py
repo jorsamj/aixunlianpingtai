@@ -208,7 +208,8 @@ def test_legacy_remote_candidate_sync_preserves_evidence_without_resubmitting(tm
 
 
 @pytest.mark.parametrize("case", ["matching", "wrong_job", "stale_attempt",
-                                  "unsanitized", "old_remote_without_diagnostic"])
+                                  "unsanitized", "old_remote_without_diagnostic",
+                                  "old_remote_without_authoritative_attempt"])
 def test_legacy_remote_failed_binding_diagnostic_validation(tmp_path, monkeypatch, case):
     from tests.unit.test_remote_conversion_transport import _binding_diagnostic
 
@@ -217,7 +218,9 @@ def test_legacy_remote_failed_binding_diagnostic_validation(tmp_path, monkeypatc
     source = job_dir / "source.onnx"
     source.write_bytes(b"failed-source")
     source_sha = hashlib.sha256(source.read_bytes()).hexdigest()
-    local_attempt = 2 if case == "stale_attempt" else 1
+    # Local scheduling attempt 2 recovers the same remote conversion attempt 1;
+    # matching must still be accepted through the legacy sync path.
+    local_attempt = 2
     initial = {
         "id": "same-id", "resource_id": "remote-fixture-resource",
         "source_path": str(source), "target": "sophon",
@@ -235,12 +238,15 @@ def test_legacy_remote_failed_binding_diagnostic_validation(tmp_path, monkeypatc
         "base_url": "https://remote-fixture.invalid", "api_key": "fixture-key",
     })
     diagnostic = _binding_diagnostic(attempt=1)
+    remote_attempt = 1
     if case == "wrong_job":
         diagnostic = _binding_diagnostic(job_id="other-job", attempt=1)
     elif case == "unsanitized":
         diagnostic = _binding_diagnostic(argv=["--model", "/data/platform/secret.bmodel"])
+    elif case == "stale_attempt":
+        remote_attempt = 2  # remote authoritative attempt 2 vs stale diagnostic attempt 1
     remote_job = {
-        "id": "same-id", "attempt": 1, "status": "failed", "stage": "转换失败",
+        "id": "same-id", "attempt": remote_attempt, "status": "failed", "stage": "转换失败",
         "progress": 45, "message": "TPU IR 输出归属未确认",
         "error": "TPU IR 输出归属未确认",
         "error_code": "SOPHON_OUTPUT_BINDING_FAILED",
@@ -248,6 +254,8 @@ def test_legacy_remote_failed_binding_diagnostic_validation(tmp_path, monkeypatc
     }
     if case != "old_remote_without_diagnostic":
         remote_job["sophon_failure_diagnostic"] = diagnostic
+    if case in {"old_remote_without_diagnostic", "old_remote_without_authoritative_attempt"}:
+        remote_job.pop("attempt", None)
     calls = {"post": [], "zip": 0, "log": []}
 
     def fake_post(*args, **kwargs):

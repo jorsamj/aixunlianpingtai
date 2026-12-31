@@ -249,7 +249,7 @@ def test_unconfirmed_mapping_with_independent_source_differences_stays_diagnosti
         {"id": "job-candidate", "attempt": 3, "status": "failed",
          "sophon_failure_diagnostic": diagnostic,
          "sophon_quality_warning": raised.value.evidence["sophon_quality_warning"]},
-        expected_job_id="job-candidate", expected_attempt=3)
+        expected_job_id="job-candidate")
     assert validated is not None and validated["diagnostic"] == diagnostic
     assert validated["quality_warning"] is not None
     assert fixture["actions"] == ["transform", "deploy", "simulate"]
