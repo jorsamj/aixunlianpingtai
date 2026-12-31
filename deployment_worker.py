@@ -1381,6 +1381,9 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
                 ),
                 "quality_warning": quality_warning,
                 "unfinished_verifications": list(unfinished_verifications),
+                **({"tpu_ir_official_status": "NOT_EXECUTED",
+                    "tpu_ir_mapping_unconfirmed": True}
+                   if tpu_mapping_unconfirmed is not None else {}),
             })
         write_json_atomic(candidate_evidence, record)
 

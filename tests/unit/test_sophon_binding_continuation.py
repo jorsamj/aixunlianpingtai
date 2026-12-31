@@ -172,3 +172,85 @@ def test_unconfirmed_mapping_reuses_existing_fp16_source_comparison_when_conditi
     assert candidate["tpu_ir_mapping"]["selection"] is None
     assert {item["check"] for item in candidate["not_executed"]} >= {
         "compare_sophon_outputs", "compare_sophon_simulation_vs_tpu_npz"}
+
+
+def _fp16_difference():
+    return {
+        "schema": "sophon-numeric-difference-v1", "category": "numeric_tolerance",
+        "status": "failed", "metric": "coordinate_max_abs_error",
+        "message": "FP16 源对照坐标绝对误差超出预算（fixture）",
+        "stage": "FP16_SOURCE_ONNX_COMPARISON", "sample_id": "rgb-gradient",
+        "output_name": "output_Concat", "actual": 0.5, "reference_threshold": 0.25,
+        "details": {"max_abs_error": 0.5, "normalized_mae": 0.01,
+                    "thresholds_checked": True, "nms_checked": True},
+        "checks": {"coordinates": "failed", "thresholds": "passed", "nms": "passed"},
+    }
+
+
+def test_unconfirmed_mapping_with_independent_source_differences_keeps_candidate_ready_boundary(tmp_path, monkeypatch):
+    from platform_core.deployment import sophon_candidate
+
+    fixture = _fixture(tmp_path, tpu_mode="equal", with_supplemental=True)
+    monkeypatch.setattr(worker, "run_cmd", fixture["run"])
+    supplemental = {"policy": "sophon-top-detect-v1-fixture", "numeric_differences": [],
+                    "identity": {}, "contract": {"input_shape": [1, 3, 32, 32]}}
+    monkeypatch.setattr(worker, "verify_sophon_top_failure", lambda *a, **k: supplemental)
+
+    def fake_fp16(onnx, model, evidence, *, run_sample):
+        reused = run_sample("rgb-gradient", fixture["out"] / "sophon_synthetic_input_v1.npz")
+        assert Path(reused).name == "sophon_bmodel_simulated.npz"
+        fixture["fp16_calls"].append(str(reused))
+        return {"policy": "sophon-fp16-detect-synthetic-v1", "scope": "SYNTHETIC_ONLY",
+                "samples": [{"id": "rgb-gradient", "metrics": {
+                    "differences": [_fp16_difference()]}}]}
+
+    monkeypatch.setattr(worker, "verify_sophon_fp16_candidate", fake_fp16)
+    source_identity = {"job_id": "job-candidate", "project_id": "p1",
+                       "algorithm_id": "a1", "version_id": "v1", "source_sha256": "a" * 64}
+    # Candidate_ready is returned by build_sophon only as numeric-warning candidate.
+    model = worker.build_sophon(
+        fixture["onnx"], fixture["out"], {}, fixture["params"], None, fixture["log"],
+        verified_toolchain=fixture["env"], verified_detect_labels=("car",),
+        source_identity=source_identity, checkpoint_identity={"fixture": "binding"}, attempt=3)
+    assert model.is_file()
+    candidate = json.loads((fixture["out"] / "sophon_candidate.json").read_text(encoding="utf-8"))
+    assert candidate["schema"] == sophon_candidate.CANDIDATE_RECEIPT_SCHEMA
+    assert candidate["status"] == "CANDIDATE"
+    assert candidate["terminal_status"] == "candidate_ready"
+    assert candidate["compiler_numeric_status"] == "NUMERIC_DIFFERENCES_RECORDED"
+    assert candidate["formal_activation_eligible"] is False
+    assert candidate["hardware_verified"] is False
+    assert candidate["tpu_ir_official_status"] == "NOT_EXECUTED"
+    assert candidate["fp16_source_comparison"] is not None
+    assert candidate["formal_activation_eligible"] is False
+    assert candidate.get("promotion") is None
+    # The existing strict candidate receipt validation accepts it; formal
+    # activation and publishing remain explicitly ineligible.
+    validated = sophon_candidate.validate_candidate_record(
+        candidate, artifact_path=fixture["out"] / "fixture_bm1688_fp16.bmodel",
+        onnx_path=fixture["onnx"], expected_attempt=3)
+    assert validated["formal_activation_eligible"] is False
+    unfinished = " ".join(candidate["unfinished_verifications"])
+    assert "compare_sophon_outputs" in unfinished
+    assert "compare_sophon_simulation_vs_tpu_npz" in unfinished
+    assert {item["check"] for item in candidate["not_executed"]} >= {
+        "compare_sophon_outputs", "compare_sophon_simulation_vs_tpu_npz"}
+    assert candidate["quality_warning"]["status"] == "failed"
+    assert all("FP16_SOURCE_ONNX_COMPARISON" in item.get("stage", "")
+               for item in candidate["quality_warning"]["differences"])
+
+    # A failing/invalid independent source comparison stays a hard failure and
+    # never creates a candidate_ready record.
+    second = _fixture(tmp_path / "failed-independent", tpu_mode="equal", with_supplemental=True)
+    monkeypatch.setattr(worker, "run_cmd", second["run"])
+    monkeypatch.setattr(worker, "verify_sophon_top_failure", lambda *a, **k: supplemental)
+    monkeypatch.setattr(worker, "verify_sophon_fp16_candidate",
+                        lambda *a, **k: (_ for _ in ()).throw(ValueError("非有限值或身份变化")))
+    with pytest.raises(worker.ConversionError) as failed:
+        worker.build_sophon(
+            second["onnx"], second["out"], {}, second["params"], None, second["log"],
+            verified_toolchain=second["env"], verified_detect_labels=("car",),
+            source_identity=source_identity, checkpoint_identity={"fixture": "binding"}, attempt=3)
+    assert failed.value.code == "SOPHON_FP16_SOURCE_COMPARISON_FAILED"
+    assert not (second["out"] / "sophon_candidate.json").exists()
+    assert not (second["out"] / "sophon_validation.json").exists()
