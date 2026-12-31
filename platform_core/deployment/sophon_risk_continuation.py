@@ -292,11 +292,19 @@ def _verify_full(job_dir: Path, job: Mapping[str, Any], *, expected_attempt: int
             raise ValueError("当前 attempt 检查点源模型绑定不一致")
         if candidate_source.get("source_sha256") and str(candidate_source.get("source_sha256")) != recorded_source_sha:
             raise ValueError("诊断候选事实源摘要与原任务不一致")
-        supplemental_record = _record(candidate.get("supplemental"), "TOP 补充证据")
-        supplemental_path = _work_file(work, supplemental_record, "TOP 补充证据")
-        supplemental = _read_json(supplemental_path)
-        if not isinstance(supplemental, Mapping):
-            raise ValueError("TOP 补充证据格式无效")
+        supplemental = None
+        supplemental_record = None
+        candidate_supplemental = candidate.get("supplemental")
+        if candidate_supplemental is not None or candidate.get("official_transform_status") == "FAILED":
+            # Historical TOP-failure supplemental reports keep the original
+            # same-attempt identity and contract checks.
+            supplemental_record = _record(candidate_supplemental, "TOP 补充证据")
+            supplemental_path = _work_file(work, supplemental_record, "TOP 补充证据")
+            supplemental = _read_json(supplemental_path)
+            if not isinstance(supplemental, Mapping):
+                raise ValueError("TOP 补充证据格式无效")
+        elif candidate.get("official_transform_status") not in (None, "PASSED"):
+            raise ValueError("诊断候选 TOP 官方验证状态无效")
         warning_file = work / "sophon_quality_warning.json"
         warning_json = _read_json(warning_file)
         if not isinstance(warning_json, Mapping):
@@ -307,7 +315,8 @@ def _verify_full(job_dir: Path, job: Mapping[str, Any], *, expected_attempt: int
         contract = fp16.get("contract")
         if not isinstance(contract, Mapping):
             raise ValueError("独立源对照缺少部署合同")
-        if isinstance(supplemental.get("contract"), Mapping) and _canonical(supplemental.get("contract")) != _canonical(contract):
+        if supplemental is not None and isinstance(supplemental.get("contract"), Mapping) \
+                and _canonical(supplemental.get("contract")) != _canonical(contract):
             raise ValueError("独立源对照部署合同与 TOP 补充证据不一致")
         output_name = str(contract.get("output_name") or "")
         labels = contract.get("labels")
@@ -322,10 +331,27 @@ def _verify_full(job_dir: Path, job: Mapping[str, Any], *, expected_attempt: int
         source_codes = source_trace.get("label_codes")
         if isinstance(source_codes, list) and source_codes and list(source_codes) != list(labels):
             raise ValueError("独立源对照标签顺序与原任务标签合同不一致")
-        try:
-            ordered_samples = numeric.require_synthetic_sample_set(fp16)
-        except ValueError as error:
-            raise ValueError(f"独立源对照样本集合无效：{error}") from error
+        if supplemental is not None:
+            try:
+                ordered_samples = numeric.require_synthetic_sample_set(fp16)
+            except ValueError as error:
+                raise ValueError(f"独立源对照样本集合无效：{error}") from error
+        else:
+            if fp16.get("protocol") not in (None, numeric.FROZEN_SOURCE_PROTOCOL):
+                raise ValueError("独立源对照冻结输入协议身份无效")
+            try:
+                ordered_samples = numeric.require_frozen_source_sample_set(fp16)
+            except ValueError as error:
+                raise ValueError(f"独立源对照冻结输入样本无效：{error}") from error
+            frozen_input = _record(fp16.get("input"), "独立对照冻结输入")
+            _work_file(work, frozen_input, "独立对照冻结输入")
+            candidate_input = candidate.get("input")
+            if not isinstance(candidate_input, Mapping) \
+                    or _record(candidate_input, "候选冻结输入") != frozen_input:
+                raise ValueError("独立源对照冻结输入与候选输入身份不一致")
+            if isinstance(artifact_identity, Mapping) and artifact_identity.get("input") is not None:
+                if _record(artifact_identity.get("input"), "冻结输入身份") != frozen_input:
+                    raise ValueError("独立源对照冻结输入与失败诊断不一致")
         numeric_differences = 0
         for index, sample in enumerate(ordered_samples):
             if not isinstance(sample, Mapping):
@@ -550,12 +576,14 @@ def _archive(job_dir: Path, job: Mapping[str, Any], facts: Mapping[str, Any],
     archived = [file_record(bmodel_copy, relative_to=artifacts_dir),
                 file_record(onnx_copy, relative_to=artifacts_dir)]
     evidence_files = []
-    for name, expected in (
-        ("sophon_top_supplemental.json", facts.get("supplemental")),
+    evidence_specs = [
         ("sophon_fp16_source_comparison.json", facts.get("fp16_evidence")),
         ("sophon_quality_warning.json", facts.get("quality_warning_file")),
         ("sophon_candidate.json", facts.get("candidate_file")),
-    ):
+    ]
+    if facts.get("supplemental") is not None:
+        evidence_specs.insert(0, ("sophon_top_supplemental.json", facts.get("supplemental")))
+    for name, expected in evidence_specs:
         if not isinstance(expected, Mapping):
             raise ValueError(f"缺少同 attempt 证据：{name}")
         source = work / name
