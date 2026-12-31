@@ -1,5 +1,14 @@
 # AI 开发接续入口
 
+## 2027-01-01 · 算能独立审查三问题修复（基线 `a0d83f8f3`）
+
+- **实现提交**：`dac1703b7`（唯一分支 `feature/external-algorithm-publishing`；`VERSION.txt` 保持 `42.24.615`，四份受保护未跟踪文档、AGENTS、CI workflow 与 PR 状态未改）。仅处理算能 BM1688 FP16 审查问题，不操作 A800/双 4070/生产环境，未执行真实转换、板端验证或新畅联发送。
+- **P0 损坏 TPU NPZ 不可进入风险确认/发送（`dac1703b7`）**：`platform_core/deployment/sophon_numeric.py` 新增完整数组读取校验 `_read_and_validate_member`/`validate_archive_member_integrity`，`validate_final_output_archive` 在竞争别名引发 `competing_sdk_alias_candidates` 前实际读取并校验全部相关候选数组（截断/不可读/空/非有限/结构不符按 `FinalOutputStructureError` 硬阻断），不按形状/数值/后缀/顺序选键、不改原 NPZ/摘要/真实键名。`sophon_risk_continuation._verify_full` 对新确认及未完成确认按原 attempt 归档身份只读补做 TPU 归档完整性核验；已完成确认继续幂等回查，确认阶段不导出/编译/模拟/新建任务。
+- **P1 缺少 TPU 参考回执与准入（`dac1703b7`）**：`deployment_worker.build_sophon` 在 `tpu_reference_missing` 时分别记录 `validation_execution.official`（TPU IR 官方对照、BMODEL 对 TPU 参考对照均 `NOT_EXECUTED` 及 `tpu_ir_reference_missing` 原因）、`independent_source_comparison` 实际结果（`PASSED`/`DIFFERENCES_RECORDED` 与证据）、`resource_sdk_probe` 原能力含义与 `top_reference`；顶层 `numeric_compare_verified=False`、`numeric_compare_status="NOT_EXECUTED"`、`compiler_numeric_status="official_comparison_not_executed"`，不把独立对照当作官方对照。Worker 写入真实回执/清单后终态失败，禁止普通成功、`candidate_ready` 下载资格、正式登记、风险确认和外发；`sophon_runtime.sophon_missing_tpu_reference_blocks_delivery` 与 `sophon_candidate`、`model_artifacts`、`app.py`/下载包、`external_publish_request`、`remote_conversion_runtime`、`conversion_tasks` 沿既有入口 fail-closed，并识别旧版 `passed_independent_source_comparison`/候选未完成说明。
+- **P2 直接导入 ONNX 标签证据来源（`dac1703b7`）**：`collect_sophon_direct_onnx_label_evidence` 通过后记录来源摘要、冻结标签顺序、label_binding、ONNX metadata names 与 output_contract 核验明细并封存于 `source_manifest.source.onnx_label_evidence`；`source_pt_label_check="not_applicable_direct_onnx"`，`inference_contract.class_mapping_status="verified_direct_onnx_and_version"`，不生成 PT 已验证事实；`conversion_manifest_audit.rebuild_inference_contract` 按证据重建并保留历史 PT 清单/旧摘要读取兼容；缺项/顺序冲突/合同冲突继续 incomplete/拒绝，不按输出 shape 推断类别。
+- **本地验证（LOCALLY_VERIFIED）**：`tests/unit/test_sophon_independent_source_continuation.py` 新增头完整但数组截断的双别名 NPZ Worker/旧诊断拒绝确认（无登记/下载/发布零调用）、TPU 缺失独立通过及纯数值差异的 Worker 回执/清单/准入、直接 ONNX 真实证据/缺项/顺序冲突与历史 PT 重建兼容用例。定向合集（新文件 + Sophon 绑定/风险/映射/数值/保留/候选/补充/转换/质量续转、manifest audit/source、conversion tasks、remote transport、deployment visibility）**407 passed, 2 skipped**；复跑关键集 **166 passed**；`py_compile` 与 `git diff --check` 通过（Windows 隔离替身）。真实 TPU-MLIR 1.30.2 SDK `SDK_REAL_NOT_VERIFIED`、真实 BM1688 板端 `HARDWARE_PENDING`、真实新畅联发送 `NOT_VERIFIED`。
+- **CI**：推送后按最终准确 SHA 单次查询 Push/PR CI；查询受阻时如实记录错误，不报通过。
+
 ## 2027-01-01 · 算能 BM1688 FP16 独立源 ONNX 对照与绑定风险继续贯通（基线 `40cc8991d`）
 
 - **实现提交**：`d621680aa`（唯一开发分支 `feature/external-algorithm-publishing`；`VERSION.txt` 保持 `42.24.615`，四份受保护未跟踪文档、AGENTS、CI workflow 与 PR 状态未改）。仅处理算能 BM1688 FP16，不改寒武纪或其他厂商。
