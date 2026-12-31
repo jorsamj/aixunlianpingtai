@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2027-01-01 · 共享转换 Worker 非算能标签证据初始化 P0 回归（基线 `658b96819`）
+
+- **实现提交**：`e61ddc4f7`（唯一分支 `feature/external-algorithm-publishing`；`VERSION.txt` 保持 `42.24.615`，四份受保护未跟踪文档、AGENTS、CI workflow 与 PR 状态未改；未改素材回收、Task 安全核心或上一轮算能门禁）。
+- **根因与修复**：`deployment_worker.py::main` 的 `direct_onnx_label_evidence` 原只在 `target == 'sophon'` 分支初始化，公共清单构造无条件读取导致寒武纪等非算能转换 `UnboundLocalError`。现进入转换目标分支前初始化 `direct_onnx_label_evidence = None`，算能直接 ONNX 路径继续按真实证据赋值，移除分支内重复初始化。
+- **本地验证（LOCALLY_VERIFIED）**：`python -m pytest tests/api/test_cambricon_conversion.py tests/unit/test_sophon_independent_source_continuation.py tests/unit/test_sophon_risk_continuation.py -q` **41 passed**；`python -m pytest tests/integration/test_conversion_delivery_chain.py tests/integration/test_os_supervisor_onnx_cpu_pilot_live.py -q` **5 passed**；`py_compile` 与 `git diff --check` 通过（Windows 隔离环境）。真实 SDK `SDK_REAL_NOT_VERIFIED`、板端 `HARDWARE_PENDING`、真实新畅联发送 `NOT_VERIFIED`；素材回收 `UNKNOWN_INPROCESS_CONSUMER` 另行记录未修改。
+- **CI**：推送后按最终准确 SHA 单次查询 Push 和 PR CI，重点 Remote Conversion Runtime 与 Node Agent Executor；查询受阻时如实记录错误。
+
 ## 2027-01-01 · 算能独立审查三问题修复（基线 `a0d83f8f3`）
 
 - **实现提交**：`dac1703b7`（唯一分支 `feature/external-algorithm-publishing`；`VERSION.txt` 保持 `42.24.615`，四份受保护未跟踪文档、AGENTS、CI workflow 与 PR 状态未改）。仅处理算能 BM1688 FP16 审查问题，不操作 A800/双 4070/生产环境，未执行真实转换、板端验证或新畅联发送。
