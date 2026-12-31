@@ -1,5 +1,10 @@
 # 既有功能保护与 Vue 试点边界
 
+## 2026-12-31 · 算能输出归属风险确认继续与寒武纪 v1 枚举 ACL（`90a5da9c5` / `ec9a5983f` / `c53f8e8b4`）
+- **保持一致**：菜单名称/分组/顺序、算法库卡片、Vue 与 Legacy 转换记录弹窗/行内详情/旧深链、筛选、分页、任务日志、更多操作菜单、项目隔离与 Esc/焦点返回；既有算能普通续转、诊断入口与人工质量续转独立保留；原失败 job 状态/错误码/错误/真实误差/参考阈值/未执行项/历史证据不改；正式 GT/候选/模型发布整版本入口、通用 Task 安全核心、数据库 Schema、VERSION、保护文档与 CI workflow 未改。
+- **发现差异（已修复）**：此前 `SOPHON_OUTPUT_BINDING_FAILED` 诊断失败产物仅有失败诊断与告警，没有“确认风险并继续”的同 attempt 归档、正式登记、下载与单权重发送链路；现经服务端独立核验当前项目/任务/attempt、BM1688 FP16 合同、TPU IR 别名竞争未确认、独立源 ONNX 真实数值差异、最终 BModel 输出绑定、部署合同、标签顺序、产物/ONNX/检查点/补充证据身份与版本未退役后，复用原 BModel 证据同 attempt 归档并复制到正式归档目录，写入带不可变摘要的 manifest；列表/详情返回 `sophon_risk_continuation` 资格/阶段状态，Vue 与 Legacy 行操作列新增「确认风险并继续」按钮与风险确认弹窗（列明真实差异、未执行检查、未完成验证与“不会重跑转换/不代表验证通过”），确认后仅通过既有 `ModelArtifactService` 仓储与版本交付 fence/reservation 登记本次单个 BModel 产物，提供 `download.url` 下载并在登记成功后仅用本次 `artifact_id` 走既有新畅联单权重协议发送一次；不调用整版本发布/自动发布回调、不启用权重、不发送 ONNX/其他精度/芯片/版本；结果未知保留登记与下载且不重发，失败不写原 job 终态。欠资格/证据变化/项目或 attempt 不符返回明确拒绝。寒武纪 `platform_core/cambricon_permissions.py` 同一 ACL ledger 为当前任务自己的 `execution-inputs/v1` 授予 `r-x`，其他祖先仍最小 `--x`，预留 mask 冲突拒绝、回滚与旧新 attempt 保留。
+- **尚未核实**：真实新畅联发送与真实 SDK/板端验证未执行（`NOT_VERIFIED`/`SDK_REAL_NOT_VERIFIED`/`HARDWARE_PENDING`）；本机 Windows 无法真实执行 Linux 寒武纪 ACL 交接脚本（`tools/verify_cambricon_linux_handoff.py`），保持 `NOT_VERIFIED`；本轮前端仅做 `vue-tsc --noEmit`、`node --check static/app.js` 与静态契约/后端定向验证，未重新执行完整真实 Chrome 浏览器验收（`NOT_VERIFIED`）；未操作 A800/双 4070/生产服务/正式数据/正式模型。
+
 ## 2026-12-31 · 9c8671eca CI 收口（`1b7448a91`）
 - **保持一致**：菜单/页面/入口、算法库卡片、转换记录/详情/旧深链、算能候选与数值告警展示、候选下载项目隔离与摘要校验、运行中/正式成功/正式归档引用不可删除的服务端合同、寒武纪权限链与未验语义；未改 VERSION、保护文件、Workflow、PR 或生产配置。
 - **发现差异（已修复）**：旧版 v39 `jobRow`/`openDeployLog` 调用了定义在后续 IIFE 的 `sophonWarningSummary428`，真实 Chrome 抛 ReferenceError；现抽到共享顶层唯一实现并加回归，真实 Chrome 旧版日志用例通过。`candidate_ready` 经服务端合同确认可删除，前端保留原 guard 表达式并显式允许 `candidate_ready`，补 API 删除回归。`UNKNOWN_INPROCESS_CONSUMER` 与旧 SHA 对照无代码差异，保留原 fail-closed 检查未弱化。
