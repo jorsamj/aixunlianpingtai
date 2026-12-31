@@ -4255,8 +4255,14 @@ class ConversionManagementService:
 
     def v39_download_deploy_package(self, project_id: str, job_id: str):
         from .cambricon_runtime import offline_archive_ready
+        from platform_core.sophon_runtime import sophon_missing_tpu_reference_blocks_delivery
         self.dependencies._authorize_business_file_project(project_id)
         job=self._read_deploy_job(project_id,job_id);jd=self._deploy_job_dir(project_id,job_id);ad=jd/"artifacts"
+        manifest = self.dependencies.read_json(ad / "manifest.json", {})
+        if (str(job.get("target") or "").lower() == "sophon"
+                and (sophon_missing_tpu_reference_blocks_delivery(job)
+                     or sophon_missing_tpu_reference_blocks_delivery(manifest))):
+            raise HTTPException(status_code=400, detail="当前任务还没有可下载部署产物")
         if (job.get("status") != "done" and not offline_archive_ready(job)) or not ad.exists():
             raise HTTPException(status_code=400, detail="当前任务还没有可下载部署产物")
         members = []
@@ -4353,6 +4359,9 @@ class ConversionManagementService:
                     'download_url': f"/api/v39/projects/{project_id}/deploy/jobs/{job.get('id')}/artifact?rel={requests.utils.quote(str(out.get('rel') or ''))}" if out.get('rel') and pp.suffix.lower() not in {'.py','.md'} else ''
                 })
             target = str(job.get('target') or '')
+            from platform_core.sophon_runtime import sophon_missing_tpu_reference_blocks_delivery
+            package_blocked = (str(target).lower() == 'sophon'
+                               and sophon_missing_tpu_reference_blocks_delivery(job))
             rows.append({
                 'id': job.get('id'), 'target': target, 'target_name': self.dependencies.V423_DEPLOY_TARGET_NAMES().get(target, target or '-'),
                 'status': job.get('status'), 'stage': job.get('stage'), 'progress': job.get('progress'),
@@ -4373,7 +4382,7 @@ class ConversionManagementService:
                 'runtime_verified': bool(job.get('runtime_verified')),
                 'hardware_verified': bool(job.get('hardware_verified')),
                 'hardware_verification': job.get('hardware_verification') or None,
-                'package_url': f"/api/v39/projects/{project_id}/deploy/jobs/{job.get('id')}/package" if job.get('status') == 'done' or offline_archive_ready(job) else '',
+                'package_url': f"/api/v39/projects/{project_id}/deploy/jobs/{job.get('id')}/package" if (job.get('status') == 'done' or offline_archive_ready(job)) and not package_blocked else '',
                 'created_at': job.get('created_at'), 'finished_at': job.get('finished_at'),
                 'message': job.get('message') or '', 'error': job.get('error') or ''
             })

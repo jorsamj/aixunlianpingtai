@@ -207,7 +207,7 @@ def _structural(job: Mapping[str, Any], expected_attempt: int | None = None) -> 
 
 
 def _verify_full(job_dir: Path, job: Mapping[str, Any], *, expected_attempt: int,
-                 data_dir: Path) -> tuple[list[str], dict[str, Any]]:
+                 data_dir: Path, verify_tpu_archive_integrity: bool = True) -> tuple[list[str], dict[str, Any]]:
     reasons, facts = _structural(job, expected_attempt)
     if not isinstance(expected_attempt, int) or expected_attempt < 1:
         return reasons + ["缺少当前任务 attempt 身份"], facts
@@ -257,12 +257,31 @@ def _verify_full(job_dir: Path, job: Mapping[str, Any], *, expected_attempt: int
         if _record(fp16.get("artifact"), "独立对照 BModel 身份") != artifact_record:
             raise ValueError("独立源对照 BModel 身份与确认产物不一致")
         artifact_identity = diagnostic_mapping.get("evidence_identity") or {}
+        tpu_archive_path = None
         if isinstance(artifact_identity, Mapping):
             for key, label in (("onnx", "源 ONNX"), ("input", "冻结输入"),
                                ("top_reference", "TOP 参考"), ("tpu_ir_output", "TPU IR 归档")):
                 record = artifact_identity.get(key)
                 if record is not None:
-                    _work_file(work, _record(record, label), label)
+                    checked_path = _work_file(work, _record(record, label), label)
+                    if key == "tpu_ir_output":
+                        tpu_archive_path = checked_path
+        if verify_tpu_archive_integrity:
+            if tpu_archive_path is None:
+                raise ValueError("缺少 TPU IR 归档身份，无法核验归档完整性")
+            candidate_names = diagnostic_mapping.get("candidate_names")
+            if not isinstance(candidate_names, list) or not candidate_names:
+                candidate_names = [
+                    row.get("name") for row in (diagnostic_mapping.get("candidates") or [])
+                    if isinstance(row, Mapping) and isinstance(row.get("name"), str)
+                ]
+            expected_shape = diagnostic_mapping.get("expected_shape")
+            expected_dtype = diagnostic_mapping.get("expected_dtype")
+            numeric.validate_archive_member_integrity(
+                tpu_archive_path, candidate_names,
+                expected_shape=expected_shape if isinstance(expected_shape, list) else None,
+                expected_dtype=str(expected_dtype) if isinstance(expected_dtype, str) and expected_dtype else None,
+                stage="风险确认 TPU IR 归档完整性")
         onnx_record = _record(fp16.get("source_onnx"), "源 ONNX 身份")
         onnx_path = _work_file(work, onnx_record, "源 ONNX")
         if _record(candidate.get("onnx"), "诊断候选源 ONNX") != onnx_record:
@@ -731,14 +750,24 @@ def confirm(
     lock_path = job_dir / ".sophon-risk-confirmation.lock"
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with FileLock(str(lock_path), timeout=60):
-        reasons, facts = _verify_full(job_dir, job, expected_attempt=int(expected_attempt),
-                                      data_dir=Path(data_dir))
+        existing = _load_confirmation(job_dir)
+        completed_existing = (
+            existing is not None
+            and (existing.get("archive") or {}).get("status") == "archived"
+            and (existing.get("registration") or {}).get("status") == "registered"
+            and str((existing.get("send") or {}).get("status") or "") in {
+                "sent", "sending", "unknown", "failed",
+            }
+        )
+        reasons, facts = _verify_full(
+            job_dir, job, expected_attempt=int(expected_attempt),
+            data_dir=Path(data_dir),
+            verify_tpu_archive_integrity=not completed_existing)
         if str(job.get("project_id") or "") != project_id:
             reasons.append("转换任务不属于当前项目")
         expected_artifact = str(expected_artifact_sha256 or "").strip().lower()
         if expected_artifact and facts.get("artifact", {}).get("sha256") != expected_artifact:
             reasons.append("确认请求绑定的 BModel 产物身份与当前任务不一致")
-        existing = _load_confirmation(job_dir)
         evidence_digest = _evidence_digest(facts) if facts.get("artifact") else ""
         if existing is not None:
             if (str(existing.get("project_id")) != project_id

@@ -181,6 +181,10 @@ def build_source_manifest(
         source_block["output_contract"] = _bounded_json(
             source.get("output_contract"), limit=4096
         )
+    if source.get("onnx_label_evidence") is not None:
+        source_block["onnx_label_evidence"] = _bounded_json(
+            source.get("onnx_label_evidence"), limit=16384
+        )
     if source.get("training_lineage") is not None:
         source_block["training_lineage"] = _bounded_json(source.get("training_lineage"))
     recheck = source.get("sha256_recheck")

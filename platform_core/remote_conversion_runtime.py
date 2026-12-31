@@ -174,6 +174,9 @@ def validate_remote_artifacts(directory, job):
             or onnx.get("checker") != "passed" or onnx.get("runtime") != "onnxruntime"):
         raise ValueError("远程 ONNX 实际输入形状或验证证据不匹配")
     structure = manifest.get("sophon_validation") or {}
+    from .sophon_runtime import sophon_missing_tpu_reference_blocks_delivery
+    if sophon_missing_tpu_reference_blocks_delivery(manifest):
+        raise ValueError("远程 manifest 缺少本次 attempt 官方 TPU IR 参考对照执行证据，禁止导入为成功产物")
     observed_chips = set(re.findall(r"\b(?:bm|cv)\d+[a-z]*\b", str(structure.get("inspection") or "").lower()))
     structure_preprocess = structure.get("preprocessing")
     try:

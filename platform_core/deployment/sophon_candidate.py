@@ -180,6 +180,22 @@ def validate_candidate_job(job_dir: Path, job: dict, *, expected_identity: dict 
             (job_dir / "artifacts").resolve(), (job_dir / "work").resolve()}:
         raise ValueError("候选回执路径非法")
     record = read_candidate_receipt(receipt_path)
+    from platform_core.sophon_runtime import sophon_missing_tpu_reference_blocks_delivery
+    for validation_path in (job_dir / "artifacts" / "sophon_validation.json",
+                            job_dir / "work" / "sophon_validation.json",
+                            job_dir / "artifacts" / "manifest.json"):
+        if not validation_path.is_file() or validation_path.is_symlink():
+            continue
+        try:
+            validation = json.loads(validation_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            raise ValueError("候选官方对照执行证据不可读，拒绝候选下载")
+        if sophon_missing_tpu_reference_blocks_delivery(validation):
+            raise ValueError("候选缺少本次 attempt 官方 TPU 参考对照执行证据，禁止候选下载")
+    warning = record.get("quality_warning") if isinstance(record.get("quality_warning"), dict) else {}
+    for item in warning.get("unfinished_verifications") or []:
+        if "tpu_ir_reference_missing" in str(item):
+            raise ValueError("候选缺少本次 attempt 官方 TPU 参考对照执行证据，禁止候选下载")
     artifact_name = str((record.get("artifact") or {}).get("name") or "")
     onnx_name = str((record.get("onnx") or {}).get("name") or "")
     if any(not name or "/" in name or "\\" in name or ".." in name for name in (artifact_name, onnx_name)):

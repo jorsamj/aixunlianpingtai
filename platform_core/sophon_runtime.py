@@ -17,6 +17,92 @@ from .conversion import ConversionError
 
 
 SOPHON_ENVIRONMENT_CODES = frozenset({"TPU_MLIR_NOT_FOUND", "TPU_MLIR_UNAVAILABLE"})
+SOPHON_VALIDATION_EXECUTION_SCHEMA = "sophon-validation-execution-v1"
+SOPHON_MISSING_TPU_REASONS = frozenset({
+    "tpu_ir_reference_missing", "tpu_ir_reference_missing_or_cleaned",
+})
+DIRECT_ONNX_LABEL_EVIDENCE_SCHEMA = "sophon-direct-onnx-label-evidence-v1"
+DIRECT_ONNX_CLASS_MAPPING_STATUS = "verified_direct_onnx_and_version"
+
+
+def sophon_missing_tpu_reference_blocks_delivery(value: Any) -> bool:
+    """Fail-closed admission check for receipts/manifests/jobs missing official TPU reference comparison."""
+    if not isinstance(value, Mapping):
+        return False
+    if isinstance(value.get("sophon_validation"), Mapping):
+        return sophon_missing_tpu_reference_blocks_delivery(value.get("sophon_validation"))
+    if value.get("tpu_reference_missing") is True:
+        return True
+    if str(value.get("compiler_numeric_status") or "") == "passed_independent_source_comparison":
+        # Legacy receiving status emitted only for missing-TPU independent-only runs.
+        return True
+    split_simulation = value.get("split_simulation")
+    if isinstance(split_simulation, Mapping) and split_simulation.get("tpu_reference") is None:
+        for item in split_simulation.get("not_executed") or []:
+            if (isinstance(item, Mapping)
+                    and str(item.get("reason") or "") in SOPHON_MISSING_TPU_REASONS):
+                return True
+    execution = value.get("validation_execution")
+    if isinstance(execution, Mapping):
+        official = execution.get("official")
+        if isinstance(official, Mapping):
+            for key in ("tpu_ir_comparison", "bmodel_vs_tpu_reference"):
+                item = official.get(key)
+                if (isinstance(item, Mapping)
+                        and str(item.get("status") or "").upper() == "NOT_EXECUTED"
+                        and str(item.get("reason") or "") in SOPHON_MISSING_TPU_REASONS):
+                    return True
+    job_evidence = value.get("execution_evidence")
+    if isinstance(job_evidence, Mapping):
+        if job_evidence.get("tpu_reference_missing") is True:
+            return True
+        if str(job_evidence.get("compiler_numeric_status") or "") == "passed_independent_source_comparison":
+            return True
+    if (str(value.get("numeric_compare_status") or "").upper() == "NOT_EXECUTED"
+            and str(value.get("numeric_compare_reason") or "") in SOPHON_MISSING_TPU_REASONS
+            and value.get("numeric_compare_verified") is not True):
+        return True
+    return False
+
+
+def direct_onnx_label_evidence_verified(evidence: Any, *, labels, source_sha256: str,
+                                        algorithm_id: str = "", version_id: str = "",
+                                        layout: str = "") -> bool:
+    """Validate direct-ONNX label evidence semantics without claiming PT verification."""
+    if not isinstance(evidence, Mapping):
+        return False
+    checks = evidence.get("checks") if isinstance(evidence.get("checks"), Mapping) else {}
+    ordered = evidence.get("label_codes")
+    if (evidence.get("schema") != DIRECT_ONNX_LABEL_EVIDENCE_SCHEMA
+            or evidence.get("source_kind") != "direct_onnx"
+            or evidence.get("status") != "verified"
+            or not isinstance(ordered, list) or list(ordered) != list(labels or [])):
+        return False
+    if str(evidence.get("source_sha256") or "").lower() != str(source_sha256 or "").lower():
+        return False
+    if algorithm_id and str(evidence.get("algorithm_id") or "") != str(algorithm_id):
+        return False
+    if version_id and str(evidence.get("version_id") or "") != str(version_id):
+        return False
+    source_check = checks.get("source_sha256") if isinstance(checks.get("source_sha256"), Mapping) else {}
+    authority = checks.get("authority") if isinstance(checks.get("authority"), Mapping) else {}
+    label_order = checks.get("label_order") if isinstance(checks.get("label_order"), Mapping) else {}
+    binding = checks.get("label_binding") if isinstance(checks.get("label_binding"), Mapping) else {}
+    metadata = checks.get("onnx_metadata_names") if isinstance(checks.get("onnx_metadata_names"), Mapping) else {}
+    output_contract = checks.get("output_contract") if isinstance(checks.get("output_contract"), Mapping) else {}
+    if source_check.get("matched") is not True or authority.get("verified") is not True:
+        return False
+    if label_order.get("verified") is not True or label_order.get("codes") != list(labels or []):
+        return False
+    if binding.get("verified") is not True:
+        return False
+    if metadata.get("status") != "matched" or metadata.get("names") != list(labels or []):
+        return False
+    if output_contract.get("status") != "verified":
+        return False
+    if layout and str(output_contract.get("layout") or "") != str(layout):
+        return False
+    return True
 SOPHON_SOLUTION = "请在官方TPU-MLIR容器或独立Linux环境配置python_path/tool_root并重新检测；不要混装到训练Python。"
 
 

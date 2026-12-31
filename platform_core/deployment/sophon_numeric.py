@@ -822,6 +822,133 @@ def _archive_metadata(path):
             stage="归档结构", cause="invalid_npz_archive", file_state="unreadable") from error
 
 
+def _read_and_validate_member(archive, name, metadata, *, stage, expected_shape=None,
+                              expected_dtype=None):
+    """Read one member completely; header-only success is never array integrity."""
+    import numpy as np
+
+    if name not in list(archive.files):
+        raise FinalOutputStructureError(
+            f"最终输出归档结构失败：成员缺失：{name}", stage=stage, expected=name,
+            candidates=[metadata[name]] if name in metadata else [],
+            cause="member_missing", file_state="missing_member")
+    try:
+        value = archive[name]
+    except Exception as error:  # noqa: BLE001 - any read/decompress/parse failure is corrupt
+        raise FinalOutputStructureError(
+            f"最终输出归档结构失败：成员损坏、截断或不可读：{name}：{error}",
+            stage=stage, expected=name,
+            candidates=[metadata[name]] if name in metadata else [],
+            cause="archive_member_unreadable_or_truncated", file_state="member_unreadable") from error
+    if not isinstance(value, np.ndarray) or not value.size:
+        raise FinalOutputStructureError(
+            f"最终输出归档结构失败：成员为空数组：{name}", stage=stage, expected=name,
+            candidates=[metadata[name]] if name in metadata else [],
+            cause="archive_member_empty", file_state="empty")
+    try:
+        finite = bool(np.isfinite(value).all())
+    except (TypeError, ValueError) as error:
+        raise FinalOutputStructureError(
+            f"最终输出归档结构失败：成员值类型无法核验有限性：{name}",
+            stage=stage, expected=name,
+            candidates=[metadata[name]] if name in metadata else [],
+            cause="archive_member_non_numeric", file_state="member_invalid") from error
+    if not finite:
+        raise FinalOutputStructureError(
+            f"最终输出归档结构失败：成员包含非有限值：{name}", stage=stage, expected=name,
+            candidates=[metadata[name]] if name in metadata else [],
+            cause="archive_member_non_finite", file_state="member_invalid")
+    if expected_shape is not None or expected_dtype is not None:
+        shape_ok = expected_shape is None or tuple(value.shape) == tuple(expected_shape)
+        dtype_ok = expected_dtype is None or value.dtype == np.dtype(expected_dtype)
+        if not shape_ok or not dtype_ok:
+            raise FinalOutputStructureError(
+                f"最终输出结构校验失败[{stage}]：{name} 期望 shape={expected_shape}, "
+                f"dtype={expected_dtype}；实际 shape={tuple(value.shape)}, dtype={value.dtype}",
+                stage=stage, expected=name,
+                expected_shape=list(expected_shape) if expected_shape is not None else None,
+                expected_dtype=str(expected_dtype) if expected_dtype is not None else None,
+                candidates=[metadata[name]] if name in metadata else [],
+                cause="contract_shape_dtype_or_finite_mismatch", file_state="member_invalid")
+    return value
+
+
+def validate_archive_member_integrity(path, names, *, expected_shape=None, expected_dtype=None,
+                                      stage="归档完整性", require_all=False):
+    """Read-only full array integrity check for explicit members of one NPZ archive."""
+    import numpy as np
+
+    path = Path(path)
+    if path.is_symlink() or not path.is_file():
+        raise FinalOutputStructureError(
+            f"最终输出归档结构失败：文件缺失、不是普通文件或为符号链接：{path.name}",
+            stage=stage, cause="archive_missing_or_symlink", file_state="missing_or_symlink")
+    target_names = [str(name) for name in (names or ()) if isinstance(name, str) and name]
+    if not target_names:
+        raise FinalOutputStructureError(
+            "最终输出归档完整性核验缺少候选成员身份", stage=stage,
+            cause="missing_integrity_target", file_state="invalid")
+    metadata = _archive_metadata(path)
+    try:
+        with np.load(path, allow_pickle=False) as archive:
+            files = list(archive.files)
+            if files != list(metadata):
+                raise FinalOutputStructureError(
+                    f"最终输出归档结构失败：成员列表在读取期间变化：{path.name}",
+                    stage=stage, cause="archive_members_changed", file_state="changed")
+            validate_names = files if require_all else target_names
+            for name in validate_names:
+                _read_and_validate_member(
+                    archive, name, metadata, stage=stage,
+                    expected_shape=expected_shape if not require_all else None,
+                    expected_dtype=expected_dtype if not require_all else None)
+    except FinalOutputStructureError:
+        raise
+    except Exception as error:  # noqa: BLE001 - unreadable archive or member is corrupt
+        raise FinalOutputStructureError(
+            f"最终输出归档结构失败：读取实际数组失败：{error}",
+            stage=stage, cause="archive_read_failed", file_state="unreadable") from error
+    return metadata
+
+
+def _validate_competing_candidates(path, metadata, contract, binding_error, stage):
+    import numpy as np
+
+    candidate_names = []
+    for item in binding_error.candidates or []:
+        if isinstance(item, dict) and isinstance(item.get("name"), str) and item["name"]:
+            if item["name"] not in candidate_names:
+                candidate_names.append(item["name"])
+    if not candidate_names:
+        raise FinalOutputStructureError(
+            "最终输出归档结构失败：竞争别名候选缺少可核验成员身份", stage=stage,
+            cause="missing_integrity_target", file_state="invalid")
+    expected = None
+    expected_name = str(binding_error.expected or "")
+    if expected_name and expected_name in contract:
+        expected = contract[expected_name]
+    elif len(contract) == 1:
+        expected = next(iter(contract.values()))
+    expected_shape = list(expected["shape"]) if isinstance(expected, dict) else None
+    expected_dtype = str(expected["dtype"]) if isinstance(expected, dict) else None
+    try:
+        with np.load(path, allow_pickle=False) as archive:
+            if list(archive.files) != list(metadata):
+                raise FinalOutputStructureError(
+                    f"最终输出归档结构失败：成员列表在读取期间变化：{path.name}",
+                    stage=stage, cause="archive_members_changed", file_state="changed")
+            for name in candidate_names:
+                _read_and_validate_member(
+                    archive, name, metadata, stage=stage,
+                    expected_shape=expected_shape, expected_dtype=expected_dtype)
+    except FinalOutputStructureError:
+        raise
+    except Exception as error:  # noqa: BLE001 - unreadable archive is corrupt
+        raise FinalOutputStructureError(
+            f"最终输出归档结构失败：读取竞争别名候选数组失败：{error}",
+            stage=stage, cause="archive_read_failed", file_state="unreadable") from error
+
+
 def validate_final_output_archive(path, contract, *, allow_additional=False,
                                   compiler_mapping=None, semantic_confirmed=False,
                                   return_evidence=False, stage=""):
@@ -831,10 +958,18 @@ def validate_final_output_archive(path, contract, *, allow_additional=False,
     path = Path(path)
     stage_label = stage or "归档校验"
     metadata = _archive_metadata(path)
-    mapping = resolve_final_output_mapping(
-        list(contract), list(metadata), contracts=contract, metadata=metadata,
-        allow_additional=allow_additional, compiler_mapping=compiler_mapping,
-        semantic_confirmed=semantic_confirmed, stage=stage_label)
+    try:
+        mapping = resolve_final_output_mapping(
+            list(contract), list(metadata), contracts=contract, metadata=metadata,
+            allow_additional=allow_additional, compiler_mapping=compiler_mapping,
+            semantic_confirmed=semantic_confirmed, stage=stage_label)
+    except FinalOutputBindingError as binding_error:
+        if binding_error.cause == "competing_sdk_alias_candidates":
+            # Complete-but-unconfirmed is only allowed after every competing
+            # candidate array is actually readable and structurally valid.
+            # This check never chooses among aliases.
+            _validate_competing_candidates(path, metadata, contract, binding_error, stage_label)
+        raise
     bound = mapping["outputs"]
     try:
         with np.load(path, allow_pickle=False) as archive:
@@ -844,23 +979,13 @@ def validate_final_output_archive(path, contract, *, allow_additional=False,
                     stage=stage_label, cause="archive_members_changed",
                     file_state="changed")
             for source_name, actual_name in bound.items():
-                value = archive[actual_name]
                 expected = contract[source_name]
-                if (value.shape != tuple(expected["shape"])
-                        or value.dtype != np.dtype(expected["dtype"])
-                        or not value.size or not np.isfinite(value).all()):
-                    raise FinalOutputStructureError(
-                        f"最终输出结构校验失败[{stage_label}]：{source_name} -> {actual_name} "
-                        f"期望 shape={tuple(expected['shape'])}, dtype={expected['dtype']}；"
-                        f"实际 shape={tuple(value.shape)}, dtype={value.dtype}, "
-                        f"非空={bool(value.size)}, 全有限={bool(np.isfinite(value).all())}",
-                        stage=stage_label, expected=source_name,
-                        expected_shape=list(expected["shape"]), expected_dtype=str(expected["dtype"]),
-                        candidates=[metadata[actual_name]], cause="contract_shape_dtype_or_finite_mismatch",
-                        file_state="member_invalid")
+                _read_and_validate_member(
+                    archive, actual_name, metadata, stage=stage_label,
+                    expected_shape=expected["shape"], expected_dtype=expected["dtype"])
     except FinalOutputStructureError:
         raise
-    except (OSError, zipfile.BadZipFile, ValueError) as error:
+    except Exception as error:  # noqa: BLE001 - any unreadable archive/member is corrupt
         raise FinalOutputStructureError(
             f"最终输出归档结构失败：读取实际数组失败：{error}",
             stage=stage_label, cause="archive_read_failed") from error

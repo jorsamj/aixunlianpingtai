@@ -1736,6 +1736,12 @@ def _business_file_records(project_id, kind, identifier):
         if job.get('id') != job_id or job.get('project_id', project_id) != project_id:
             return
         if job.get('status') in {'done', 'blocked_by_hardware'}:
+            if str(job.get('target') or '').lower() == 'sophon':
+                from platform_core.sophon_runtime import sophon_missing_tpu_reference_blocks_delivery
+                manifest = _read(_deploy_job_dir(project_id, job_id) / 'artifacts' / 'manifest.json', DATA_DIR)
+                if (sophon_missing_tpu_reference_blocks_delivery(job)
+                        or sophon_missing_tpu_reference_blocks_delivery(manifest)):
+                    return
             for item in job.get('outputs') or []:
                 if isinstance(item, dict) and item.get('path'):
                     if Path(str(item['path'])).suffix.lower() in MAGICMIND_SUFFIXES and not _magicmind_business_path_allowed(

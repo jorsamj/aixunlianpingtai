@@ -65,8 +65,28 @@ def _write(path: Path, value: dict) -> None:
             temporary.unlink(missing_ok=True)
 
 
+def _sophon_missing_tpu_reference_blocks(job: dict) -> bool:
+    if str(job.get("target") or "").lower() != "sophon":
+        return False
+    from platform_core.sophon_runtime import sophon_missing_tpu_reference_blocks_delivery
+    if sophon_missing_tpu_reference_blocks_delivery(job):
+        return True
+    manifest_path = str(job.get("manifest_path") or "").strip()
+    if manifest_path:
+        try:
+            manifest = _read(Path(manifest_path))
+        except Exception:
+            manifest = {}
+        if manifest and sophon_missing_tpu_reference_blocks_delivery(manifest):
+            return True
+    return False
+
+
 def conversion_outcome(job: dict) -> TaskStatus:
     job_status = str(job.get("status") or "").strip().lower()
+    if job_status in {"done", "blocked_by_hardware", "candidate_ready"} \
+            and _sophon_missing_tpu_reference_blocks(job):
+        return TaskStatus.FAILED
     if job_status == "blocked_by_hardware":
         return TaskStatus.BLOCKED_BY_HARDWARE
     if job_status == "blocked_by_environment":
@@ -93,6 +113,16 @@ def _finalize_conversion_job(
     data_dir: Path | None = None,
 ) -> tuple[TaskStatus, str]:
     status = conversion_outcome(job)
+    if (status is TaskStatus.FAILED
+            and str(job.get("status") or "").lower() in {"done", "blocked_by_hardware", "candidate_ready"}
+            and _sophon_missing_tpu_reference_blocks(job)):
+        job.update({
+            "status": "failed",
+            "error_code": "SOPHON_TPU_REFERENCE_MISSING",
+            "error": "TPU 参考缺失时缺少本次 attempt 官方 TPU IR 参考对照执行证据，禁止普通成功、正式登记或外发",
+            "message": "转换产物缺少官方 TPU IR 参考对照执行证据",
+            "solution": "保留诊断与未执行证据，使用已审计的 TPU-MLIR 1.30.2 重新转换。",
+        })
     if status is TaskStatus.BLOCKED_BY_HARDWARE and str(job.get("status") or "").lower() != "blocked_by_hardware":
         job.update({
             "status": "blocked_by_hardware",
