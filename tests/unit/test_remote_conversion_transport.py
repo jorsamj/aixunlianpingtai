@@ -540,27 +540,63 @@ def test_remote_candidate_sync_preserves_terminal_evidence_and_reconnect_does_no
     assert calls["post"] == []
 
 
-def test_remote_failed_binding_sync_copies_sanitized_failure_diagnostic(task):
-    context, request, jd = task
-    diagnostic = {
-        "schema": "sophon-failure-diagnostic-v1", "job_id": "same-id", "attempt": 1,
-        "sdk": {"version": "v1.30.2-20260831", "chip": "bm1688", "precision": "fp16"},
-        "compile": {"status": "completed", "model_deploy": {"exit_code": 0}},
+def _binding_diagnostic(*, job_id="same-id", attempt=1, argv=None, version="v1.30.2-20260831"):
+    not_executed = [{
+        "stage": "Sophon TPU IR 官方数值比较", "check": "compare_sophon_outputs",
+        "reason": "tpu_ir_output_binding_unconfirmed", "executed": False,
+    }]
+    return {
+        "schema": "sophon-failure-diagnostic-v1", "job_id": job_id, "attempt": attempt,
+        "sdk": {"version": version, "chip": "bm1688", "precision": "fp16"},
+        "compile": {"status": "completed", "model_deploy": {
+            "argv": argv or ["--quantize", "F16", "--mlir", "<path>", "--model", "<path>"],
+            "split_simulation": True, "skip_validation": True, "gen_test_input": True,
+            "compare_all": False, "exit_code": 0, "stdout_recorded": False}},
         "bmodel_structure": {"status": "passed"},
-        "tpu_ir_mapping": {"status": "UNCONFIRMED", "selection": None,
-                           "candidate_names": ["output_Concat", "output_Concat_f32"]},
-        "independent_source_comparison": {"status": "NOT_EXECUTED"},
-        "not_executed": [{"check": "compare_sophon_outputs", "executed": False}],
+        "compiler_output_mapping": {"status": "MISSING", "source": "",
+                                    "evidence": "no_trusted_compiler_mapping_artifact"},
+        "tpu_ir_mapping": {
+            "schema": "sophon-output-binding-status-v1", "status": "UNCONFIRMED",
+            "category": "output_binding", "stage": "TPU IR 输出归档",
+            "cause": "competing_sdk_alias_candidates", "expected": "output0",
+            "expected_shape": [1, 8, 8400], "expected_dtype": "<f4",
+            "candidates": [
+                {"name": "output_Concat", "shape": [1, 3, 32, 32], "dtype": "<f4"},
+                {"name": "output_Concat_f32", "shape": [1, 3, 32, 32], "dtype": "<f4"}],
+            "candidate_names": ["output_Concat", "output_Concat_f32"],
+            "file_state": "present", "mapping_source": "none",
+            "mapping_evidence": "no_trusted_compiler_mapping_artifact",
+            "selection": None, "selection_basis": "",
+            "evidence_identity": {"onnx": {"name": "model.onnx", "sha256": "a" * 64,
+                                           "size_bytes": 123}},
+            "not_executed": not_executed,
+        },
+        "independent_source_comparison": {"status": "NOT_EXECUTED", "evidence": None,
+                                          "differences_recorded": False},
+        "not_executed": not_executed,
     }
-    warning = {"schema": "sophon-numeric-quality-warning-v1", "status": "failed",
-               "differences": [{"stage": "FP16_SOURCE_ONNX_COMPARISON"}]}
+
+
+def _failed_remote(diagnostic=None, *, job_id="same-id", attempt=1, extra=None):
     remote_job = {
+        "id": job_id, "attempt": attempt,
         "status": "failed", "stage": "转换失败", "progress": 45,
         "message": "TPU IR 输出归属未确认", "error": "TPU IR 输出归属未确认",
         "error_code": "SOPHON_OUTPUT_BINDING_FAILED",
         "solution": "保留本次 BMODEL、质量告警与未执行检查报告",
-        "sophon_failure_diagnostic": diagnostic, "sophon_quality_warning": warning,
     }
+    if diagnostic is not None:
+        remote_job["sophon_failure_diagnostic"] = diagnostic
+    if extra:
+        remote_job.update(extra)
+    return remote_job
+
+
+def test_remote_failed_binding_sync_accepts_matching_sanitized_diagnostic(task):
+    context, request, jd = task
+    context.task = SimpleNamespace(attempt=1)
+    diagnostic = _binding_diagnostic()
+    remote_job = _failed_remote(diagnostic)
 
     def get(url, **kwargs):
         if url.endswith(".zip"):
@@ -573,12 +609,74 @@ def test_remote_failed_binding_sync_copies_sanitized_failure_diagnostic(task):
     assert result["status"] == "failed"
     assert result["error_code"] == "SOPHON_OUTPUT_BINDING_FAILED"
     assert result["sophon_failure_diagnostic"] == diagnostic
-    assert result["sophon_quality_warning"] == warning
     saved = json.loads((jd / "job.json").read_text(encoding="utf-8"))
     assert saved["status"] == "failed"
     assert saved["sophon_failure_diagnostic"] == diagnostic
-    assert saved["sophon_quality_warning"] == warning
-    assert not (jd / "artifacts").exists() or not list((jd / "artifacts").glob("*.bmodel"))
+    assert not list((jd / "artifacts").glob("*.bmodel")) if (jd / "artifacts").exists() else True
+
+
+@pytest.mark.parametrize("case", ["wrong_job", "remote_id_mismatch", "stale_local_attempt",
+                                  "stale_diagnostic_attempt", "unsanitized_path",
+                                  "missing_compiler_mapping", "old_remote_without_diagnostic"])
+def test_remote_failed_binding_sync_rejects_untrusted_diagnostic_but_keeps_failure(task, case):
+    context, request, jd = task
+    context.task = SimpleNamespace(attempt=1)
+    diagnostic = _binding_diagnostic()
+    remote_attempt = 1
+    if case == "wrong_job":
+        diagnostic = _binding_diagnostic(job_id="other-job")
+    elif case == "remote_id_mismatch":
+        remote_job = _failed_remote(diagnostic, job_id="other-remote-id")
+    elif case == "stale_local_attempt":
+        context.task = SimpleNamespace(attempt=2)
+        diagnostic = _binding_diagnostic(attempt=2)
+        remote_attempt = 2
+        # Remote receipt attempt=1 contradicts the current local attempt=2.
+        remote_attempt = 1
+        remote_job = _failed_remote(diagnostic, attempt=remote_attempt)
+    elif case == "stale_diagnostic_attempt":
+        diagnostic = _binding_diagnostic(attempt=1)
+        remote_attempt = 2
+        context.task = SimpleNamespace(attempt=2)
+    elif case == "unsanitized_path":
+        diagnostic = _binding_diagnostic(argv=["--model", "/data/platform-data/secret.bmodel"])
+    elif case == "missing_compiler_mapping":
+        diagnostic = dict(diagnostic)
+        diagnostic.pop("compiler_output_mapping")
+    if case != "remote_id_mismatch":
+        remote_job = _failed_remote(diagnostic, attempt=remote_attempt)
+        if case == "old_remote_without_diagnostic":
+            remote_job = _failed_remote(None, attempt=remote_attempt)
+    # A stale diagnostic persisted from an earlier attempt must be removed too.
+    saved_before = json.loads((jd / "job.json").read_text(encoding="utf-8"))
+    saved_before["sophon_failure_diagnostic"] = _binding_diagnostic(attempt=1)
+    saved_before["sophon_quality_warning"] = {"stale": True}
+    (jd / "job.json").write_text(json.dumps(saved_before), encoding="utf-8")
+    log_text = "remote convert log preserved"
+    calls = {"zip": 0}
+
+    def get(url, **kwargs):
+        if url.endswith(".zip"):
+            calls["zip"] += 1
+            raise AssertionError("failed diagnostic job must not download artifacts")
+        if url.endswith("/log"):
+            return Response(content=log_text.encode("utf-8"))
+        return Response(remote_job)
+
+    http = SimpleNamespace(get=get, post=lambda *a, **k: (_ for _ in ()).throw(
+        AssertionError("reconnect must not resubmit")))
+    result = runtime.synchronize_remote_conversion(context, request, recovering=True, http=http)
+    assert result["status"] == "failed"
+    assert result["error_code"] == "SOPHON_OUTPUT_BINDING_FAILED"
+    assert result["error"] == "TPU IR 输出归属未确认"
+    assert result.get("sophon_failure_diagnostic") is None
+    assert result.get("sophon_quality_warning") is None
+    assert calls["zip"] == 0
+    saved = json.loads((jd / "job.json").read_text(encoding="utf-8"))
+    assert saved["status"] == "failed"
+    assert "sophon_failure_diagnostic" not in saved
+    assert "sophon_quality_warning" not in saved
+    assert not list((jd / "artifacts").glob("*.bmodel")) if (jd / "artifacts").exists() else True
 
 
 def test_new_contract_remote_manifest_tampered_digest_fails_closed(task):

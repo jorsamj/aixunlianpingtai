@@ -244,6 +244,14 @@ def test_unconfirmed_mapping_with_independent_source_differences_stays_diagnosti
     assert diagnostic["independent_source_comparison"]["evidence"]["sha256"]
     assert raised.value.evidence["sophon_quality_warning"]["status"] == "failed"
     assert "算能输出归属诊断：" in fixture["log"].read_text(encoding="utf-8")
+    from platform_core.deployment.sophon_remote_diagnostic import validate_remote_failure_diagnostic
+    validated = validate_remote_failure_diagnostic(
+        {"id": "job-candidate", "attempt": 3, "status": "failed",
+         "sophon_failure_diagnostic": diagnostic,
+         "sophon_quality_warning": raised.value.evidence["sophon_quality_warning"]},
+        expected_job_id="job-candidate", expected_attempt=3)
+    assert validated is not None and validated["diagnostic"] == diagnostic
+    assert validated["quality_warning"] is not None
     assert fixture["actions"] == ["transform", "deploy", "simulate"]
     assert len(fixture["fp16_calls"]) == 1
     assert fixture["compares"] == []

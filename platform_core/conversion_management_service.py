@@ -1220,13 +1220,30 @@ class ConversionManagementService:
                 if remote.get("status") == "candidate_ready":
                     cur.update(stage=remote.get("stage",cur.get("stage")),progress=remote.get("progress",cur.get("progress",0)),message=remote.get("message",cur.get("message")),error="",updated_at=self.dependencies.now_iso(),remote_status=remote)
                 else:
-                    diagnostic_fields = {
-                        key: remote[key] for key in ("error_code", "solution",
-                                                     "sophon_failure_diagnostic",
-                                                     "sophon_quality_warning")
-                        if key in remote
-                    }
-                    cur.update(status=remote.get("status",cur.get("status")),stage=remote.get("stage",cur.get("stage")),progress=remote.get("progress",cur.get("progress",0)),message=remote.get("message",cur.get("message")),error=remote.get("error",""),updated_at=self.dependencies.now_iso(),remote_status=remote, **diagnostic_fields)
+                    diagnostic_fields = {key: remote[key] for key in ("error_code", "solution")
+                                         if key in remote}
+                    remote_public = {key: value for key, value in remote.items()
+                                     if key not in {"sophon_failure_diagnostic",
+                                                    "sophon_quality_warning"}}
+                    cur.update(status=remote.get("status",cur.get("status")),stage=remote.get("stage",cur.get("stage")),progress=remote.get("progress",cur.get("progress",0)),message=remote.get("message",cur.get("message")),error=remote.get("error",""),updated_at=self.dependencies.now_iso(),remote_status=remote_public, **diagnostic_fields)
+                    if (str(remote.get("status") or "").lower() == "failed"
+                            or "sophon_failure_diagnostic" in remote):
+                        from platform_core.deployment.sophon_remote_diagnostic import (
+                            validate_remote_failure_diagnostic,
+                        )
+                        validated = validate_remote_failure_diagnostic(
+                            remote, expected_job_id=rid,
+                            expected_attempt=cur.get("attempt") or cur.get("conversion_attempt"),
+                        )
+                        if validated is not None and str(remote.get("status") or "").lower() == "failed":
+                            cur["sophon_failure_diagnostic"] = validated["diagnostic"]
+                            if validated["quality_warning"] is not None:
+                                cur["sophon_quality_warning"] = validated["quality_warning"]
+                            else:
+                                cur.pop("sophon_quality_warning", None)
+                        else:
+                            cur.pop("sophon_failure_diagnostic", None)
+                            cur.pop("sophon_quality_warning", None)
                 self.dependencies._write_job_json(jf,cur)
                 if remote.get("status") in {"done","failed","stopped","candidate_ready"}: break
                 time.sleep(2)

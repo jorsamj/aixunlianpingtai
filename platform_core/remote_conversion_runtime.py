@@ -380,10 +380,26 @@ def synchronize_remote_conversion(context, request, *, recovering=False, http=re
             remote = response.json()
             context.assert_current_execution()
             # Never import remote output paths or hardware success claims.
-            for field in ("status", "stage", "progress", "message", "error", "error_code", "solution",
-                          "sophon_failure_diagnostic", "sophon_quality_warning"):
+            for field in ("status", "stage", "progress", "message", "error", "error_code", "solution"):
                 if field in remote:
                     job[field] = remote[field]
+            if str(remote.get("status") or "").lower() == "failed":
+                from platform_core.deployment.sophon_remote_diagnostic import (
+                    validate_remote_failure_diagnostic,
+                )
+                validated = validate_remote_failure_diagnostic(
+                    remote, expected_job_id=rid,
+                    expected_attempt=getattr(getattr(context, "task", None), "attempt", None),
+                )
+                if validated is not None:
+                    job["sophon_failure_diagnostic"] = validated["diagnostic"]
+                    if validated["quality_warning"] is not None:
+                        job["sophon_quality_warning"] = validated["quality_warning"]
+                    else:
+                        job.pop("sophon_quality_warning", None)
+                else:
+                    job.pop("sophon_failure_diagnostic", None)
+                    job.pop("sophon_quality_warning", None)
             if str(remote.get("status") or "").lower() in {"done", "blocked_by_hardware", "candidate_ready"}:
                 candidate_ready = str(remote.get("status") or "").lower() == "candidate_ready"
                 response = http.get(base + f"/api/deploy/jobs/{rid}/artifacts.zip", headers=headers, timeout=30, stream=True)
