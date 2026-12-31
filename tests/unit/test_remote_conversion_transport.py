@@ -291,14 +291,26 @@ def test_cancel_before_upload_never_starts_remote_work(unsubmitted_task):
     assert not job.get('remote_upload_attempted')
 
 
-def test_timeout_stops_exact_remote_job(task):
+def test_expired_remote_deadline_keeps_syncing_original_job_without_stop(task):
     context,request,jd=task
     job=json.loads((jd/'job.json').read_text());job['remote_deadline']=1;(jd/'job.json').write_text(json.dumps(job))
-    urls=[]
-    http=SimpleNamespace(post=lambda url,**k:urls.append(url) or Response())
-    job=runtime.synchronize_remote_conversion(context,request,recovering=True,http=http)
-    assert job['error_code']=='REMOTE_CONVERSION_TIMEOUT'
-    assert urls==['http://isolated.invalid/api/deploy/jobs/same-id/stop']
+    gets=[]
+    posts=[]
+    remote={'id':'same-id','attempt':1,'status':'failed','stage':'转换失败',
+            'error':'TPU IR 输出归属未确认','error_code':'SOPHON_OUTPUT_BINDING_FAILED',
+            'solution':'保留诊断'}
+    http=SimpleNamespace(
+        get=lambda url,**k: gets.append(url) or Response(remote),
+        post=lambda url,**k: posts.append(url) or Response(),
+    )
+    result=runtime.synchronize_remote_conversion(context,request,recovering=True,http=http)
+    assert gets==['http://isolated.invalid/api/deploy/jobs/same-id']
+    assert posts==[]  # never auto-stop or resubmit due to the old deadline
+    assert result['status']=='failed'
+    assert result['error_code']=='SOPHON_OUTPUT_BINDING_FAILED'
+    saved=json.loads((jd/'job.json').read_text(encoding='utf-8'))
+    assert saved['remote_job_id']=='same-id'
+    assert saved.get('error_code')!='REMOTE_CONVERSION_TIMEOUT'
 
 
 def test_fenced_owner_cannot_write_or_create_remote_job(task):
@@ -341,6 +353,8 @@ def test_existing_conversion_handler_with_real_queue_and_lease(task,monkeypatch,
     monkeypatch.setattr(runtime.requests,'post',lambda url,**kwargs:stops.append(url) or Response())
     if mode=='cancel':repository.request_cancel('same-id')
     if mode=='timeout':
+        # Historical remote_deadline in the past must not fail or stop the
+        # recovered remote conversion; it keeps syncing the same job.
         job=json.loads((jd/'job.json').read_text());job['remote_deadline']=1;(jd/'job.json').write_text(json.dumps(job))
     if mode=='fenced':
         context.mark_lease_lost()
@@ -349,11 +363,13 @@ def test_existing_conversion_handler_with_real_queue_and_lease(task,monkeypatch,
         assert not artifacts.artifact_path('same-id','conversion/result.json').exists()
     else:
         status,result_ref=ConversionHandler().recover(context)
-        expected={'recover':TaskStatus.BLOCKED_BY_HARDWARE,'cancel':TaskStatus.CANCELLED,'timeout':TaskStatus.FAILED}[mode]
+        expected={'recover':TaskStatus.BLOCKED_BY_HARDWARE,'cancel':TaskStatus.CANCELLED,
+                  'timeout':TaskStatus.BLOCKED_BY_HARDWARE}[mode]
         assert status is expected
         result=artifacts.read_json('same-id',result_ref)
         assert result['hardware_verified'] is False
-        if mode!='recover':assert stops==['http://isolated.invalid/api/deploy/jobs/same-id/stop']
+        if mode=='cancel':assert stops==['http://isolated.invalid/api/deploy/jobs/same-id/stop']
+        else:assert stops==[]
 
 
 def test_csc_remote_reference_matches_frozen_contract_and_rejects_tampering(tmp_path):

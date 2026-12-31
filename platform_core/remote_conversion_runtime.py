@@ -311,8 +311,10 @@ def synchronize_remote_conversion(context, request, *, recovering=False, http=re
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", rid):
         raise ValueError("远程任务 ID 非法")
     headers = {"X-API-Key": key}
-    started = time.time()
-    deadline = float(job.get("remote_deadline") or (started + min(max(float(request.get("timeout_seconds") or 3600), 1), 86400)))
+    # Conversion execution has no wall-clock deadline. Historical
+    # ``remote_deadline`` / ``timeout_seconds`` values are ignored on purpose;
+    # only explicit cancellation, real remote terminal states and fencing end
+    # this sync loop.
 
     def persist():
         context.assert_current_execution()
@@ -341,7 +343,7 @@ def synchronize_remote_conversion(context, request, *, recovering=False, http=re
             # Persist request identity BEFORE upload: an ambiguous POST response
             # may only be resolved by reading this ID, never by creating a new job.
             # Recovery before this receipt exists still owns the first upload.
-            job.update(remote_job_id=rid, remote_upload_attempted=True, remote_deadline=deadline,
+            job.update(remote_job_id=rid, remote_upload_attempted=True,
                        status="running", stage="上传到转换服务器", progress=5)
             persist()
             context.heartbeat(progress=5, stage=job["stage"])
@@ -372,9 +374,6 @@ def synchronize_remote_conversion(context, request, *, recovering=False, http=re
                 job.update(status="stopped", stage="已停止", message="用户取消", cancel_requested=True)
                 persist()
                 return job
-            if time.time() >= deadline:
-                stop()
-                raise ConversionError("REMOTE_CONVERSION_TIMEOUT", "远程转换超时，已请求终止", solution="检查远程日志后新建任务")
             response = http.get(base + f"/api/deploy/jobs/{rid}", headers=headers, timeout=15)
             _check_response(response)
             remote = response.json()
