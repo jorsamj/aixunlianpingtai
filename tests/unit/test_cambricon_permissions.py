@@ -64,6 +64,11 @@ class FakeAcl:
                 elif flag == "-x":
                     entries.pop(command[index + 1], None)
                     index += 2
+                elif flag == "-b":
+                    base = {key: entries[key] for key in ("user::", "group::", "other::")}
+                    entries.clear()
+                    entries.update(base)
+                    index += 1
                 else:
                     raise AssertionError(f"unsupported fake setfacl command: {command}")
             return SimpleNamespace(returncode=0, stdout="", stderr="")
@@ -237,6 +242,141 @@ def test_prepare_input_access_exposes_only_regular_onnx_in_work_dir(tmp_path, mo
     with pytest.raises(cc.CambriconContainerError) as rejected:
         cp.prepare_input_access(profile, work_dir=work, input_path=outside)
     assert rejected.value.reason_code == "MAGICMIND_PATH_REJECTED"
+
+
+def test_partial_authorization_failure_rolls_back_exclusive_grants_and_keeps_existing_acl(tmp_path, monkeypatch):
+    fake = FakeAcl()
+    fake.install(monkeypatch, tmp_path)
+    work_root, job_dir, work, job_file, anchor = _prepare_tree(tmp_path)
+    _seed_public_root(fake, work_root)
+    profile = _profile(tmp_path, work_root=work_root)
+    # Pre-existing unrelated named ACLs must survive a failed preparation.
+    fake.store[str(job_file.resolve())] = {
+        "user::": 6, "group::": 4, "group:2999": 1, "user:3000": 4,
+        "mask::": 5, "other::": 0,
+    }
+    fake.store[str(work.resolve())] = {
+        "user::": 7, "group::": 5, "group:2002": 1, "mask::": 5, "other::": 0,
+    }
+    real_run = fake.run
+
+    def failing_run(command, **kwargs):
+        if command[0] == "setfacl" and command[-1] == str(anchor.resolve()):
+            return SimpleNamespace(returncode=1, stdout="",
+                                   stderr="Operation not supported on anchor")
+        return real_run(command, **kwargs)
+
+    monkeypatch.setattr(cp.subprocess, "run", failing_run)
+    with pytest.raises(cc.CambriconContainerError) as failed:
+        cp.prepare_attempt_access(profile, work_root=work_root, project_id="p1",
+                                  job_id="job12345", task_id="job12345", attempt=1,
+                                  anchor_path=anchor)
+    assert failed.value.reason_code in {"MAGICMIND_ACL_UNSUPPORTED",
+                                        "MAGICMIND_PERMISSION_PREPARATION_FAILED"}
+    # Exclusive entries created earlier in this failed call are back to before.
+    assert fake.store[str(job_file.resolve())] == {
+        "user::": 6, "group::": 4, "group:2999": 1, "user:3000": 4,
+        "mask::": 5, "other::": 0,
+    }
+    assert fake.store[str(work.resolve())] == {
+        "user::": 7, "group::": 5, "group:2002": 1, "mask::": 5, "other::": 0,
+    }
+    assert "group:2002" not in fake.entries(anchor)
+    assert "group:2002" not in fake.entries(job_dir.resolve())
+    # Shared ancestors stay minimal traverse for sibling tasks.
+    assert fake.store[str((work_root / "projects").resolve())]["group:2002"] == 1
+
+
+def test_revoke_restores_preexisting_named_group_entry_instead_of_deleting_it(tmp_path, monkeypatch):
+    fake = FakeAcl()
+    fake.install(monkeypatch, tmp_path)
+    work_root, job_dir, work, job_file, anchor = _prepare_tree(tmp_path)
+    _seed_public_root(fake, work_root)
+    profile = _profile(tmp_path, work_root=work_root)
+    # A pre-existing caller-group ACL with only traverse on job.json is extended
+    # to read for this attempt; cleanup must restore --x, not delete it.
+    fake.store[str(job_file.resolve())] = {
+        "user::": 6, "group::": 4, "group:2002": 1, "mask::": 5,
+        "user:3000": 4, "other::": 0,
+    }
+    receipt = cp.prepare_attempt_access(profile, work_root=work_root, project_id="p1",
+                                        job_id="job12345", task_id="job12345", attempt=1,
+                                        anchor_path=anchor)
+    assert fake.store[str(job_file.resolve())]["group:2002"] == 5  # r-x
+    cp.revoke_attempt_access(profile, exclusive=receipt["exclusive"],
+                             attempt=1, anchor_dir=receipt["anchor_dir"], work_dir=work)
+    restored = fake.store[str(job_file.resolve())]
+    assert restored["group:2002"] == 1 and restored["user:3000"] == 4
+
+
+def test_same_job_old_attempt_cleanup_preserves_job_grants_for_new_attempt(tmp_path, monkeypatch):
+    fake = FakeAcl()
+    fake.install(monkeypatch, tmp_path)
+    work_root, job_dir, work, job_file, anchor1 = _prepare_tree(tmp_path)
+    _seed_public_root(fake, work_root)
+    profile = _profile(tmp_path, work_root=work_root)
+    receipt1 = cp.prepare_attempt_access(profile, work_root=work_root, project_id="p1",
+                                         job_id="job12345", task_id="job12345", attempt=1,
+                                         anchor_path=anchor1)
+    anchor2 = anchor1.with_name("attempt-2.json")
+    anchor2_data = json.loads(anchor1.read_text(encoding="utf-8"))
+    anchor2_data["attempt"] = 2
+    anchor2.write_text(json.dumps(anchor2_data), encoding="utf-8")
+    receipt2 = cp.prepare_attempt_access(profile, work_root=work_root, project_id="p1",
+                                         job_id="job12345", task_id="job12345", attempt=2,
+                                         anchor_path=anchor2)
+    cp.revoke_attempt_access(profile, exclusive=receipt1["exclusive"],
+                             attempt=1, anchor_dir=receipt1["anchor_dir"], work_dir=work)
+    # Job-wide entries stay for the new attempt; only attempt-1's own anchor
+    # file is revoked; attempt-2's anchor remains readable.
+    assert fake.store[str(job_file.resolve())]["group:2002"] == 4
+    assert fake.store[str(work.resolve())]["group:2002"] == 1
+    assert "group:2002" not in fake.entries(anchor1)
+    assert fake.store[str(anchor2.resolve())]["group:2002"] == 4
+    cp.revoke_attempt_access(profile, exclusive=receipt2["exclusive"],
+                             attempt=2, anchor_dir=receipt2["anchor_dir"], work_dir=work)
+    assert "group:2002" not in fake.entries(job_file.resolve())
+    assert "group:2002" not in fake.entries(anchor2.resolve())
+
+
+def test_request_directory_cleanup_uses_recorded_request_identity_only(tmp_path, monkeypatch):
+    fake = FakeAcl()
+    fake.install(monkeypatch, tmp_path)
+    work_root, job_dir, work, job_file, anchor = _prepare_tree(tmp_path)
+    owner_uid = work.stat().st_uid
+    profile = _profile(tmp_path, work_root=work_root)
+    profile["container_user"] = f"{owner_uid}:2002"
+    runner_root = work / ".magicmind-runner"
+    runner_root.mkdir()
+    id_one = "mm_" + "1" * 32
+    id_two = "mm_" + "2" * 32
+    id_foreign = "mm_" + "3" * 32
+    for request_id, name in ((id_one, "mlu370-s4-fp16.mm_model"),
+                             (id_two, "mlu370-s4-fp16.mm_model"),
+                             (id_foreign, "mlu370-s4-fp16.mm_model")):
+        child = runner_root / request_id
+        child.mkdir()
+        (child / name).write_bytes(b"x")
+    # A directory with unexpected content must never be removed recursively.
+    id_odd = "mm_" + "4" * 32
+    (runner_root / id_odd).mkdir()
+    (runner_root / id_odd / "other.bin").write_bytes(b"y")
+    cp.record_attempt_request(work, 1, id_one)
+    cp.record_attempt_request(work, 1, id_odd)
+    cp.record_attempt_request(work, 2, id_two)
+    result = cp.cleanup_attempt_request_dirs(work, profile, 1)
+    assert result["removed"] == [id_one]
+    assert not (runner_root / id_one).exists()
+    assert (runner_root / id_two).is_dir()
+    assert (runner_root / id_foreign).is_dir()
+    assert (runner_root / id_odd).is_dir()
+    assert any(row["request_id"] == id_odd and row["reason"] == "unexpected_content"
+               for row in result["retained"])
+    assert not (work / ".magicmind-attempt-1-requests.json").exists()
+    assert (work / ".magicmind-attempt-2-requests.json").is_file()
+    # No state file for this attempt: nothing is globbed or removed.
+    assert cp.cleanup_attempt_request_dirs(work, profile, 9)["status"] == "NO_STATE"
+    assert (runner_root / id_two).is_dir()
 
 
 def test_job_record_permission_hook_skips_terminal_other_targets_and_outside_paths(tmp_path, monkeypatch):

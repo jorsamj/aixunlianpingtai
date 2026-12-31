@@ -226,13 +226,45 @@ ps -o pid,user,group,args -C python3 | grep -E 'cambricon_runner|deployment_work
 stat -c '%U:%G %a %n' /data/platform-data /opt/magicmind-runner/app
 cat /etc/magicmind-runner/profile.json
 
-# 2) Sync the independent runner install from the reviewed candidate (root-owned)
-#    Use the repository's normal copy/sync step; never point ExecStart at a
-#    vipuser-writable checkout. After sync, rewrite the provenance marker.
+# 2) Generate the expected files digest from the verified release candidate
+#    (run on the platform checkout whose exact SHA is being deployed; the
+#    entry script path is the actual root-owned entry file used by the profile).
+git rev-parse HEAD; sha256sum /opt/magicmind-runner/entry/magicmind-entry.py
+python3 -s tools/cambricon_runner_preflight.py --print-expected-digest \
+  --candidate-root . --entry-script /opt/magicmind-runner/entry/magicmind-entry.py \
+  | tee /tmp/magicmind-expected-files.json
+EXPECTED_FILES_DIGEST="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["files_digest"])' \
+  /tmp/magicmind-expected-files.json)"
+
+# 3) Back up the current runner install, marker, unit/drop-ins, profile and
+#    original service state before syncing anything.
+BACKUP_DIR="/var/backups/magicmind-runner/$(date +%Y%m%d%H%M%S)"
+sudo install -d -o root -g root -m 0700 "$BACKUP_DIR"
+sudo systemctl is-enabled magicmind-runner.service >"$BACKUP_DIR/service.enabled" 2>&1 || true
+sudo systemctl is-active magicmind-runner.service >"$BACKUP_DIR/service.active" 2>&1 || true
+sudo cp -a /opt/magicmind-runner/app "$BACKUP_DIR/app"
+sudo cp -a /etc/magicmind-runner/profile.json "$BACKUP_DIR/profile.json"
+sudo cp -a /etc/systemd/system/magicmind-runner.service "$BACKUP_DIR/magicmind-runner.service"
+sudo cp -a /etc/systemd/system/magicmind-runner.service.d "$BACKUP_DIR/unit-dropins" 2>/dev/null || true
+[ -f /opt/magicmind-runner/app/DEPLOYMENT_CANDIDATE_SHA ] && \
+  sudo cp -a /opt/magicmind-runner/app/DEPLOYMENT_CANDIDATE_SHA "$BACKUP_DIR/DEPLOYMENT_CANDIDATE_SHA"
+
+# 4) Sync the independent runner install from the reviewed candidate
+#    (root-owned; never point ExecStart at a vipuser-writable checkout) and
+#    write the provenance marker only after every file is installed.
+for f in cambricon_runner.py cambricon_container.py cambricon_runtime.py \
+         cambricon_permissions.py; do
+  sudo install -o root -g root -m 0644 "$PWD/platform_core/$f" \
+    "/opt/magicmind-runner/app/platform_core/$f"
+done
+sudo install -o root -g root -m 0644 "$PWD/tools/cambricon_runner_preflight.py" \
+  /opt/magicmind-runner/app/tools/cambricon_runner_preflight.py
+sudo install -o root -g root -m 0644 "$PWD/tools/cambricon_prepare_public_root.py" \
+  /opt/magicmind-runner/app/tools/cambricon_prepare_public_root.py
 sudo install -o root -g root -m 0644 /dev/stdin \
   /opt/magicmind-runner/app/DEPLOYMENT_CANDIDATE_SHA <<<"$(git rev-parse HEAD)"
 
-# 3) One-time permission initialization (only if not already present)
+# 5) One-time permission initialization (only if not already present)
 #    a. shared group membership for the actual Worker account (chain A only;
 #       never add the Worker to the Docker group):
 #       id vipuser ; verify the runner_socket_gid group is listed.
@@ -244,7 +276,9 @@ sudo install -o root -g root -m 0644 /dev/stdin \
   /opt/magicmind-runner/app/tools/cambricon_prepare_public_root.py \
   --profile /etc/magicmind-runner/profile.json --apply
 
-# 4) Read-only preflight (must be ok before restarting anything)
+# 6) Read-only preflight (must be ok before restarting anything). Both the
+#    candidate SHA and the candidate files digest are required; old runner
+#    files with a new SHA marker fail INSTALLED_FILES_DIGEST_MISMATCH.
 /opt/magicmind-runner/venv/bin/python -s \
   /opt/magicmind-runner/app/tools/cambricon_runner_preflight.py \
   --profile /etc/magicmind-runner/profile.json \
@@ -252,24 +286,62 @@ sudo install -o root -g root -m 0644 /dev/stdin \
   --runner-python /opt/magicmind-runner/venv/bin/python \
   --unit-file /etc/systemd/system/magicmind-runner.service \
   --runner-user magicmind-runner --worker-user vipuser \
-  --expected-deployment-sha "$(git rev-parse HEAD)"
+  --expected-deployment-sha "$(git rev-parse HEAD)" \
+  --expected-files-digest "$EXPECTED_FILES_DIGEST"
 
-# 5) Service change (only after preflight ok; back up unit/profile first)
+# 7) Service change (only after preflight ok)
 sudo systemctl daemon-reload
 sudo systemctl restart magicmind-runner.service
 systemctl status magicmind-runner.service --no-pager
 
-# 6) Rollback of this change / service
-#    a. stop and disable only magicmind-runner.service (never the shared Docker daemon)
+# 8) Rollback of this change / service
+#    Before rollback, record the current service state:
+sudo systemctl is-active magicmind-runner.service >/tmp/magicmind-current.active 2>&1 || true
+sudo systemctl is-enabled magicmind-runner.service >/tmp/magicmind-current.enabled 2>&1 || true
+#    a. stop magicmind-runner.service only (never the shared Docker daemon)
 sudo systemctl stop magicmind-runner.service
-sudo systemctl disable magicmind-runner.service
-#    b. restore the previous unit/profile backup if one existed; otherwise leave disabled
-#    c. revoke the one-time public-root ACL entry added by the tool (optional,
+#    b. restore the old runner files and the old marker (or remove the marker if
+#       none existed) from BACKUP_DIR; restore old unit/drop-ins/profile backups
+if [ -f "$BACKUP_DIR/DEPLOYMENT_CANDIDATE_SHA" ]; then
+  sudo cp -a "$BACKUP_DIR/DEPLOYMENT_CANDIDATE_SHA" /opt/magicmind-runner/app/DEPLOYMENT_CANDIDATE_SHA
+else
+  sudo rm -f /opt/magicmind-runner/app/DEPLOYMENT_CANDIDATE_SHA
+fi
+for f in cambricon_runner.py cambricon_container.py cambricon_runtime.py \
+         cambricon_permissions.py; do
+  if [ -f "$BACKUP_DIR/app/platform_core/$f" ]; then
+    sudo cp -a "$BACKUP_DIR/app/platform_core/$f" "/opt/magicmind-runner/app/platform_core/$f"
+  else
+    sudo rm -f "/opt/magicmind-runner/app/platform_core/$f"
+  fi
+done
+sudo cp -a "$BACKUP_DIR/magicmind-runner.service" /etc/systemd/system/magicmind-runner.service
+if [ -d "$BACKUP_DIR/unit-dropins" ]; then
+  sudo rm -rf /etc/systemd/system/magicmind-runner.service.d
+  sudo cp -a "$BACKUP_DIR/unit-dropins" /etc/systemd/system/magicmind-runner.service.d
+fi
+if [ -f "$BACKUP_DIR/profile.json" ]; then
+  sudo cp -a "$BACKUP_DIR/profile.json" /etc/magicmind-runner/profile.json
+fi
+sudo systemctl daemon-reload
+#    c. restore the original service enabled/active state recorded in BACKUP_DIR
+if [ "$(cat "$BACKUP_DIR/service.enabled")" = "enabled" ]; then
+  sudo systemctl enable magicmind-runner.service
+else
+  sudo systemctl disable magicmind-runner.service
+fi
+if [ "$(cat "$BACKUP_DIR/service.active")" = "active" ]; then
+  sudo systemctl start magicmind-runner.service
+fi
+systemctl status magicmind-runner.service --no-pager
+#    d. verify restored files against the old candidate digest, then confirm
+#       the restored service state matches BACKUP_DIR; re-run read-only preflight.
+#    e. revoke the one-time public-root ACL entry added by the tool (optional,
 #       only if no runner will use the root again):
-#       setfacl -x group:<runner_socket_gid> /data/platform-data
-#    d. per-task ACLs granted by the Worker runtime are revoked by the attempt
-#       itself; any stale entry on a terminal job does not authorize execution
-#       (terminal status and anchor/attempt checks still reject).
+#       setfacl -x group:<runner_socket_gid> <work_root>
+#    f. per-task ACLs granted by the Worker runtime are revoked/restored by the
+#       attempt itself; any stale entry on a terminal job does not authorize
+#       execution (terminal status and anchor/attempt checks still reject).
 ```
 
 One-time initialization scope and migration: only the public root traverse ACL

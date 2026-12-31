@@ -666,28 +666,34 @@ def compile_model(onnx_path, work, resource, source_trace, run, *, verify_onnx_o
             raise _container_error("MagicMind 受控容器编译缺少任务或尝试身份",
                                    reason_code="MAGICMIND_ACTION_REJECTED")
         identity["contract_sha256"] = contract["contract_sha256"]
-        from .cambricon_permissions import prepare_input_access
+        from .cambricon_permissions import prepare_input_access, record_attempt_request
 
         prepare_input_access(profile, work_dir=Path(work), input_path=derivative)
         _prepare_worker_handoff_root(Path(work), profile)
         client = ContainerRunnerClient(profile)
-        built = client.call(action="build", input_path=derivative, output_path=output,
-                            job_identity=identity, timeout_seconds=600)
-        if built.get("action") != "build" or built.get("fingerprint") != fingerprint:
-            raise _container_error("MagicMind 编译回执与检测环境不一致",
-                                   reason_code="MAGICMIND_IDENTITY_CHANGED")
-        if output.is_symlink() or not output.is_file() or output.stat().st_size <= 0:
-            raise _container_error("MagicMind 未生成有效的 MM 模型文件",
-                                   reason_code="MAGICMIND_OUTPUT_REJECTED")
-        output_sha256 = sha256_file(output)
-        if built.get("artifact_sha256") != output_sha256:
-            raise _container_error("MagicMind 受控容器产物摘要与编译回执不一致",
-                                   reason_code="MAGICMIND_IDENTITY_CHANGED")
-        inspected = client.call(action="inspect", input_path=output, job_identity=identity,
-                                timeout_seconds=30)
-        validate_inspect(inspected, output_sha256=output_sha256,
-                         error_factory=lambda message, reason_code: _container_error(
-                             message, reason_code=reason_code))
+        requests: list[str] = []
+        try:
+            built = client.call(action="build", input_path=derivative, output_path=output,
+                                job_identity=identity, timeout_seconds=600,
+                                request_log=requests)
+            if built.get("action") != "build" or built.get("fingerprint") != fingerprint:
+                raise _container_error("MagicMind 编译回执与检测环境不一致",
+                                       reason_code="MAGICMIND_IDENTITY_CHANGED")
+            if output.is_symlink() or not output.is_file() or output.stat().st_size <= 0:
+                raise _container_error("MagicMind 未生成有效的 MM 模型文件",
+                                       reason_code="MAGICMIND_OUTPUT_REJECTED")
+            output_sha256 = sha256_file(output)
+            if built.get("artifact_sha256") != output_sha256:
+                raise _container_error("MagicMind 受控容器产物摘要与编译回执不一致",
+                                       reason_code="MAGICMIND_IDENTITY_CHANGED")
+            inspected = client.call(action="inspect", input_path=output, job_identity=identity,
+                                    timeout_seconds=30, request_log=requests)
+            validate_inspect(inspected, output_sha256=output_sha256,
+                             error_factory=lambda message, reason_code: _container_error(
+                                 message, reason_code=reason_code))
+        finally:
+            for request_id in requests:
+                record_attempt_request(Path(work), int(identity["attempt"]), request_id)
         return output, derivative, {
             **inspected, "artifact_sha256": output_sha256,
             "artifact_size_bytes": output.stat().st_size,

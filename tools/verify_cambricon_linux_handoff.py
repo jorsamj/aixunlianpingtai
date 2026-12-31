@@ -87,7 +87,8 @@ def _run_as(uid: int, gid: int, groups: list[int], code: str, *, env: dict | Non
 
 
 def _worker_prepare(runtime_parent: Path, profile_path: Path, project_id: str, job_id: str,
-                    attempt: int, *, prepare_handoff: bool = True, prepare_acl: bool = True) -> dict:
+                    attempt: int, *, prepare_handoff: bool = True, prepare_acl: bool = True,
+                    write_job: bool = True) -> dict:
     code = f"""
 import json, os, sys
 from pathlib import Path
@@ -106,10 +107,11 @@ for path in (work, job_dir):
     path.mkdir(parents=True, exist_ok=True)
     os.chmod(path, 0o750)
 job_file = job_dir / 'job.json'
-job_file.write_text(json.dumps({{
-    'id': job_id, 'project_id': project_id, 'task_id': job_id,
-    'target': 'cambricon', 'status': 'running'}}), encoding='utf-8')
-os.chmod(job_file, 0o640)
+if {bool(write_job)}:
+    job_file.write_text(json.dumps({{
+        'id': job_id, 'project_id': project_id, 'task_id': job_id,
+        'target': 'cambricon', 'status': 'running'}}), encoding='utf-8')
+    os.chmod(job_file, 0o640)
 (work / 'magicmind-input.onnx').write_bytes(b'isolated-fake-onnx')
 os.chmod(work / 'magicmind-input.onnx', 0o640)
 anchor_dir = root / 'task_runtime' / 'artifacts' / job_id / 'execution-inputs' / 'v1'
@@ -161,15 +163,32 @@ sys.path.insert(0, {str(runtime_parent)!r})
 from platform_core import cambricon_permissions as cp
 from platform_core import cambricon_container as cc
 profile = cc.load_profile({str(profile_path)!r})
-result = cp.revoke_attempt_access(profile, exclusive={json.dumps(receipt.get('exclusive') or [])},
+receipt = {json.dumps(receipt, ensure_ascii=False)}
+attempt = receipt.get('attempt')
+result = cp.revoke_attempt_access(profile, exclusive=receipt.get('exclusive') or [],
+                                  attempt=attempt, anchor_dir=receipt.get('anchor_dir'),
                                   work_dir=Path({str(work)!r}))
-cleanup = cp.remove_stale_request_dirs(Path({str(work)!r}), profile)
+cleanup = cp.cleanup_attempt_request_dirs(
+    Path({str(work)!r}), profile, int(attempt or 1))
 print(json.dumps({{'revoke': result, 'cleanup': cleanup}}))
 """
     result = _run_as(2000, 2000, [2000, 2002], code)
     if result.returncode != 0:
         raise RuntimeError(f"Worker revoke failed: {result.stderr.strip()}")
     return json.loads(result.stdout.strip().splitlines()[-1])
+
+
+def _worker_record_request(runtime_parent: Path, work: Path, attempt: int, request_id: str) -> None:
+    code = f"""
+import sys
+from pathlib import Path
+sys.path.insert(0, {str(runtime_parent)!r})
+from platform_core import cambricon_permissions as cp
+cp.record_attempt_request(Path({str(work)!r}), {int(attempt)}, {request_id!r})
+"""
+    result = _run_as(2000, 2000, [2000, 2002], code)
+    if result.returncode != 0:
+        raise RuntimeError(f"Worker record request failed: {result.stderr.strip()}")
 
 
 def _runner_validate(runtime_parent: Path, profile_path: Path, project_id: str, job_id: str,
@@ -429,6 +448,15 @@ def _run_preflight(worker_uid: int, worker_gid: int, runner_uid: int, caller_gid
         os.chmod(unit, 0o644)
         deployment_sha = "c" * 40
         (app / "DEPLOYMENT_CANDIDATE_SHA").write_text(deployment_sha + "\n", encoding="utf-8")
+        digest_completed = subprocess.run([
+            sys.executable, "-s", str(REPO / "tools" / "cambricon_runner_preflight.py"),
+            "--print-expected-digest", "--candidate-root", str(app),
+            "--entry-script", str(entry),
+        ], capture_output=True, text=True)
+        try:
+            files_digest = json.loads(digest_completed.stdout)["files_digest"]
+        except (json.JSONDecodeError, KeyError):
+            files_digest = "0" * 64
         command = [
             sys.executable, "-s", str(REPO / "tools" / "cambricon_runner_preflight.py"),
             "--profile", str(profile_file),
@@ -437,6 +465,7 @@ def _run_preflight(worker_uid: int, worker_gid: int, runner_uid: int, caller_gid
             "--unit-file", str(unit),
             "--runner-user", "magicmind-runner", "--worker-user", "vipuser",
             "--expected-deployment-sha", deployment_sha,
+            "--expected-files-digest", files_digest,
         ]
         completed = subprocess.run(command, capture_output=True, text=True)
         try:
@@ -584,6 +613,7 @@ def main(argv=None) -> int:
         # 4) Runner validates job A and creates request dir; mapped container writes.
         request_id_a = "mm_" + "c" * 32
         runner = _runner_validate(runtime_parent, profile_file, "p1", "joba1111", 1, request_id_a)
+        _worker_record_request(runtime_parent, work_a, 1, request_id_a)
         output_dir = Path(runner["output_dir"])
         artifact = output_dir / "mlu370-s4-fp16.mm_model"
         report["runner_job_a"] = {"process": runner, "request_dir": _snapshot(output_dir),
@@ -623,6 +653,7 @@ def main(argv=None) -> int:
         # 6) Interleaved job B still completes after job A exited.
         request_id_b = "mm_" + "d" * 32
         runner_b = _runner_validate(runtime_parent, profile_file, "p1", "jobb2222", 1, request_id_b)
+        _worker_record_request(runtime_parent, work_b, 1, request_id_b)
         output_dir_b = Path(runner_b["output_dir"])
         writer_b = _container_write_artifact(output_dir_b)
         secured_b = _runner_secure_and_hash(runtime_parent, profile_file,
@@ -634,9 +665,27 @@ def main(argv=None) -> int:
                                              "shared_ancestor_acl_after": _acl_entries(
                                                  work_root / "projects" / "p1" / "deployment")}
 
-        # 7) Expired attempt and terminal job are rejected even with valid ACLs.
+        # 7) Same job: old attempt cleanup while new attempt is active must keep
+        #    the job-wide ACLs and only remove the old attempt's own anchor file.
         job_c_1 = _worker_prepare(runtime_parent, profile_file, "p1", "jobc3333", 1)
         job_c_2 = _worker_prepare(runtime_parent, profile_file, "p1", "jobc3333", 2)
+        work_c = Path(job_c_2["work"])
+        revoked_c1 = _worker_revoke(runtime_parent, profile_file, job_c_1["receipt"], work_c)
+        c_job_file = work_c.parent / "job.json"
+        c_anchor1 = work_root / "task_runtime" / "artifacts" / "jobc3333" / "execution-inputs" / "v1" / "attempt-1.json"
+        c_anchor2 = c_anchor1.with_name("attempt-2.json")
+        report["same_job_attempt_interleave"] = {
+            "revoked_attempt1": revoked_c1,
+            "job_json_acl_after": _acl_entries(c_job_file),
+            "attempt1_anchor_acl_after": _acl_entries(c_anchor1),
+            "attempt2_anchor_acl_after": _acl_entries(c_anchor2),
+        }
+        if f"group:{caller_gid}" not in _acl_entries(c_job_file):
+            raise AssertionError("old attempt cleanup removed job-wide ACL needed by new attempt")
+        if f"group:{caller_gid}" in _acl_entries(c_anchor1):
+            raise AssertionError("old attempt anchor file ACL was not revoked")
+        if _acl_entries(c_anchor2).get(f"group:{caller_gid}") != "r--":
+            raise AssertionError("new attempt anchor lost group read after old attempt cleanup")
         expired = _runner_denied_error(runtime_parent, profile_file, "p1", "jobc3333", 1,
                                        "mm_" + "e" * 32)
         report["expired_attempt"] = expired
@@ -648,7 +697,8 @@ def main(argv=None) -> int:
         job_c_file.write_text(json.dumps(job_c), encoding="utf-8")
         os.chown(job_c_file, worker_uid, worker_gid)
         os.chmod(job_c_file, 0o640)
-        terminal = _worker_prepare(runtime_parent, profile_file, "p1", "jobc3333", 2)
+        terminal = _worker_prepare(runtime_parent, profile_file, "p1", "jobc3333", 2,
+                                   write_job=False)
         report["terminal_rejected"] = terminal
         if terminal.get("ok") is not False or terminal.get("reason_code") != "MAGICMIND_TASK_AUTHORIZATION_REJECTED":
             raise AssertionError(f"terminal job was not refused: {terminal}")

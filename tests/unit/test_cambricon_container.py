@@ -743,7 +743,8 @@ def test_cambricon_runtime_keeps_native_and_binds_container_probe_build_inspect_
         def __init__(self, profile_value):
             self.profile = profile_value
 
-        def call(self, *, action, input_path=None, output_path=None, job_identity=None, timeout_seconds=None):
+        def call(self, *, action, input_path=None, output_path=None, job_identity=None,
+                 timeout_seconds=None, request_log=None):
             compiled_calls.append((action, dict(job_identity or {})))
             assert self.profile["id"] == profile["id"]
             if action == "build":
@@ -1340,6 +1341,43 @@ def test_preflight_validates_two_authorization_chains_and_reports_specific_failu
     assert "WORK_ROOT_GROUP_GID_MISMATCH:1003" in reasons
     assert "MAGICMIND_IMAGE_IDENTITY_MISMATCH" in reasons
     assert broken["ok"] is False
+
+
+def test_preflight_rejects_old_runner_files_with_new_deployment_sha_marker(tmp_path):
+    pf = _preflight_module()
+    fixture = _preflight_fixture(tmp_path)
+    profile = fixture["profile"]
+    installed_root = fixture["script"].parent.parent
+    entry = Path(profile["entry_script"])
+    # Expected digest is generated from the verified release candidate.
+    for name in ("cambricon_runner.py", "cambricon_container.py", "cambricon_runtime.py",
+                 "cambricon_permissions.py"):
+        (fixture["script"].parent / name).write_text(f"# new candidate {name}\n", encoding="utf-8")
+    candidate = pf.expected_candidate_files_digest(str(installed_root), str(entry))
+    assert candidate["ok"] is True and len(candidate["files_digest"]) == 64
+    # Installed tree still has old runner files, but the SHA marker claims the new one.
+    (fixture["script"].parent / "cambricon_runner.py").write_text(
+        "# old runner file\n", encoding="utf-8")
+    (installed_root / "DEPLOYMENT_CANDIDATE_SHA").write_text("newsha\n", encoding="utf-8")
+    rejected = pf._installation_identity(
+        profile, runner_script=str(fixture["script"]),
+        expected_deployment_sha="newsha", expected_files_digest=candidate["files_digest"])
+    reasons = " ".join(rejected["reasons"])
+    assert rejected["ok"] is False
+    assert "INSTALLED_FILES_DIGEST_MISMATCH" in reasons
+    assert "INSTALLED_DEPLOYMENT_SHA_MISMATCH" not in reasons  # marker itself matches new SHA
+    # A matching marker without the expected files digest is also rejected.
+    restored = pf._installation_identity(
+        profile, runner_script=str(fixture["script"]),
+        expected_deployment_sha="newsha", expected_files_digest=None)
+    assert "INSTALLED_FILES_DIGEST_MISSING_FOR_DEPLOYMENT_SHA" in " ".join(restored["reasons"])
+    # Restoring the old files with the old marker/digest verifies as the old state.
+    (installed_root / "DEPLOYMENT_CANDIDATE_SHA").write_text("oldsha\n", encoding="utf-8")
+    old_digest = pf.expected_candidate_files_digest(str(installed_root), str(entry))["files_digest"]
+    accepted = pf._installation_identity(
+        profile, runner_script=str(fixture["script"]),
+        expected_deployment_sha="oldsha", expected_files_digest=old_digest)
+    assert accepted["ok"] is True, accepted
 
 
 def test_preflight_reports_insufficient_work_root_disk_space(tmp_path, monkeypatch):

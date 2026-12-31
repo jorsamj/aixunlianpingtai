@@ -392,18 +392,48 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+_RUNNER_MODULE_FILES = ("cambricon_runner.py", "cambricon_container.py",
+                        "cambricon_runtime.py", "cambricon_permissions.py")
+
+
+def _manifest_digest(files: dict) -> str:
+    import hashlib
+
+    return hashlib.sha256(
+        json.dumps(files, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
+def expected_candidate_files_digest(candidate_root: str, entry_script: str) -> dict:
+    """Generate the expected files digest from a verified release candidate checkout."""
+    root = Path(candidate_root).resolve()
+    result = {"candidate_root": str(root), "files": {}, "reasons": []}
+    package = root / "platform_core"
+    for name in _RUNNER_MODULE_FILES:
+        path = package / name
+        if not path.is_file() or path.is_symlink():
+            result["reasons"].append(f"CANDIDATE_MODULE_MISSING:{name}")
+            continue
+        result["files"][f"platform_core/{name}"] = _sha256_file(path)
+    entry = Path(entry_script)
+    if not entry.is_file() or entry.is_symlink():
+        result["reasons"].append(f"CANDIDATE_ENTRY_SCRIPT_MISSING:{entry}")
+    else:
+        result["files"]["entry_script"] = _sha256_file(entry)
+    result["files_digest"] = _manifest_digest(result["files"])
+    result["ok"] = not result["reasons"]
+    return result
+
+
 def _installation_identity(profile: dict, *, runner_script: str,
                            expected_deployment_sha: str | None,
                            expected_files_digest: str | None) -> dict:
     """Bind installed runner modules, entry script, protocol and candidate SHA."""
-    import hashlib
-
     result = {"kind": "installation_identity", "ok": False, "reasons": []}
     script = Path(runner_script).resolve()
     installed_root = script.parent.parent
     files = {}
-    for name in ("cambricon_runner.py", "cambricon_container.py", "cambricon_runtime.py",
-                 "cambricon_permissions.py"):
+    for name in _RUNNER_MODULE_FILES:
         candidate = script.parent / name
         if not candidate.is_file() or candidate.is_symlink():
             result["reasons"].append(f"INSTALLED_MODULE_MISSING:{name}")
@@ -420,15 +450,16 @@ def _installation_identity(profile: dict, *, runner_script: str,
         result["runner_protocol"] = RUNNER_PROTOCOL
     except Exception as error:  # noqa: BLE001
         result["reasons"].append(f"INSTALLED_PROTOCOL_UNREADABLE:{type(error).__name__}")
-    manifest = hashlib.sha256(
-        json.dumps(files, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    ).hexdigest()
+    manifest = _manifest_digest(files)
     result.update(files=files, files_digest=manifest,
                   expected_files_digest=expected_files_digest or "",
                   installed_root=str(installed_root))
     if expected_files_digest and manifest != expected_files_digest:
         result["reasons"].append(f"INSTALLED_FILES_DIGEST_MISMATCH:{manifest}")
     if expected_deployment_sha:
+        if not expected_files_digest:
+            # A SHA marker alone never proves which files are installed.
+            result["reasons"].append("INSTALLED_FILES_DIGEST_MISSING_FOR_DEPLOYMENT_SHA")
         marker = installed_root / "DEPLOYMENT_CANDIDATE_SHA"
         try:
             installed_sha = marker.read_text(encoding="utf-8").strip()
@@ -588,7 +619,11 @@ def preflight(profile_path: str, *, runner_script: str, runner_python: str,
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Read-only MagicMind runner preflight")
-    parser.add_argument("--profile", required=True)
+    parser.add_argument("--profile", default="")
+    parser.add_argument("--print-expected-digest", action="store_true",
+                        help="Print the expected files digest generated from a verified release candidate.")
+    parser.add_argument("--candidate-root", default="")
+    parser.add_argument("--entry-script", default="")
     parser.add_argument("--runner-script",
                         default=str(Path(__file__).resolve().parent.parent / "platform_core" / "cambricon_runner.py"))
     parser.add_argument("--runner-python", default=sys.executable)
@@ -600,6 +635,14 @@ def main(argv=None) -> int:
     parser.add_argument("--expected-deployment-sha", default=None)
     parser.add_argument("--expected-files-digest", default=None)
     args = parser.parse_args(argv)
+    if args.print_expected_digest:
+        if not args.candidate_root or not args.entry_script:
+            parser.error("--print-expected-digest requires --candidate-root and --entry-script")
+        digest = expected_candidate_files_digest(args.candidate_root, args.entry_script)
+        print(json.dumps(digest, ensure_ascii=False, indent=2, sort_keys=True))
+        return 0 if digest["ok"] else 1
+    if not args.profile:
+        parser.error("--profile is required")
     report = preflight(args.profile, runner_script=args.runner_script,
                        runner_python=args.runner_python, expected_uid=args.expected_owner_uid,
                        runner_user=args.runner_user, worker_user=args.worker_user,

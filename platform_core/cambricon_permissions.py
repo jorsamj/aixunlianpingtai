@@ -212,23 +212,40 @@ def grant_named_group(path: Path, gid: int, bits: int, *, role: str) -> dict:
             "mask_after": _perm(new_mask)}
 
 
-def _rollback_grant(path: Path, gid: int, before: dict[str, int], *, setfacl: str) -> None:
+def _restore_acl_state(path: Path, gid: int, before: dict[str, int], *, setfacl: str) -> None:
+    """Restore the exact group/entry state captured before a failed grant."""
     try:
-        if f"group:{gid}" in before:
-            command = [setfacl, "-m", f"group:{gid}:{_perm(before[f'group:{gid}'])}"]
-        else:
-            command = [setfacl, "-x", f"group:{gid}"]
-        if "mask::" in before:
+        if _named_entries(before) or "mask::" in before:
+            command = [setfacl]
+            if f"group:{gid}" in before:
+                command.extend(["-m", f"group:{gid}:{_perm(before[f'group:{gid}'])}"])
+            else:
+                command.extend(["-x", f"group:{gid}"])
             command.extend(["-m", f"mask::{_perm(before['mask::'])}"])
-        command.append(str(path))
-        subprocess.run(command, capture_output=True, text=True,
-                       encoding="utf-8", errors="replace")
+            command.append(str(path))
+            subprocess.run(command, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace")
+        else:
+            # No extended ACL existed before: removing all extended entries
+            # restores the original base mode bits (including group::).
+            subprocess.run([setfacl, "-b", str(path)], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace")
     except OSError:
         pass
 
 
-def revoke_named_group(path: Path, gid: int, *, granted_bits: int, role: str) -> dict:
-    """Remove only an entry that is provably equal to the bits granted by this attempt."""
+def _rollback_grant(path: Path, gid: int, before: dict[str, int], *, setfacl: str) -> None:
+    _restore_acl_state(path, gid, before, setfacl=setfacl)
+
+
+def revoke_named_group(path: Path, gid: int, *, granted_bits: int, role: str,
+                       restore_bits: int | None = None) -> dict:
+    """Revoke or restore only an entry provably equal to the bits granted by this attempt.
+
+    When the named group entry existed (with fewer bits) before this attempt,
+    ``restore_bits`` restores exactly those previous bits instead of deleting a
+    pre-existing ACL entry.  Entries extended by someone else are retained.
+    """
     path = Path(path)
     result = {"path": str(path), "gid": gid, "role": role, "revoked": False}
     if not _is_posix():
@@ -244,6 +261,26 @@ def revoke_named_group(path: Path, gid: int, *, granted_bits: int, role: str) ->
     if current & ~granted_bits:
         # Someone else granted additional rights to the same group; leave it.
         return {**result, "status": "RETAINED_EXTRA_BITS", "observed": _perm(current)}
+    if restore_bits is not None:
+        if current != granted_bits:
+            return {**result, "status": "RETAINED_MODIFIED", "observed": _perm(current)}
+        completed = subprocess.run(
+            [setfacl, "-m", f"group:{gid}:{_perm(restore_bits)}", str(path)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if completed.returncode != 0:
+            raise _permission_error(
+                f"无法恢复既有 ACL 授权：{path}：{completed.stderr.strip()[:300]}",
+                reason_code="MAGICMIND_PERMISSION_PREPARATION_FAILED",
+            )
+        after = _read_acl(path, getfacl=getfacl)
+        expected = dict(before)
+        expected[key] = restore_bits
+        if after != expected:
+            raise _permission_error(
+                f"ACL 恢复回读校验失败：{path}",
+                reason_code="MAGICMIND_PERMISSION_READBACK_FAILED",
+            )
+        return {**result, "status": "RESTORED", "restored_bits": _perm(restore_bits)}
     completed = subprocess.run([setfacl, "-x", key, str(path)], capture_output=True,
                                text=True, encoding="utf-8", errors="replace")
     if completed.returncode != 0:
@@ -369,6 +406,46 @@ def _inside_without_symlinks(root: Path, path: Path) -> Path:
     return resolved
 
 
+def _acl_ledger_path(work_dir: Path) -> Path:
+    return Path(work_dir) / ".magicmind-acl-ledger.json"
+
+
+def _load_acl_ledger(work_dir: Path) -> dict:
+    import json
+
+    path = _acl_ledger_path(work_dir)
+    if not path.exists():
+        return {}
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > 65_536:
+        raise _permission_error(
+            f"ACL 归属记录不可用：{path}", reason_code="MAGICMIND_PERMISSION_PREPARATION_FAILED")
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise _permission_error(
+            f"ACL 归属记录无法解析：{path}", reason_code="MAGICMIND_PERMISSION_PREPARATION_FAILED") from error
+    if not isinstance(value, dict) or not isinstance(value.get("paths"), dict):
+        raise _permission_error(
+            f"ACL 归属记录格式无效：{path}", reason_code="MAGICMIND_PERMISSION_PREPARATION_FAILED")
+    return value
+
+
+def _save_acl_ledger(work_dir: Path, value: dict) -> None:
+    import json
+
+    path = _acl_ledger_path(work_dir)
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        temporary.write_text(json.dumps(value, ensure_ascii=False, sort_keys=True), encoding="utf-8")
+        os.chmod(temporary, 0o600)
+        os.replace(temporary, path)
+    except OSError as error:
+        temporary.unlink(missing_ok=True)
+        raise _permission_error(
+            f"无法写入 ACL 归属记录：{path}：{error}",
+            reason_code="MAGICMIND_PERMISSION_PREPARATION_FAILED") from error
+
+
 def _read_json(path: Path) -> dict:
     import json
 
@@ -469,24 +546,68 @@ def prepare_attempt_access(profile: dict, *, work_root: Path, project_id: str, j
             raise _permission_error(
                 f"受控共享祖先目录不可用：{path}", reason_code="MAGICMIND_PATH_REJECTED")
         grants.append(grant_named_group(resolved, gid, 1, role="shared_ancestor_traverse"))
-    for path in exclusive_ancestors:
-        resolved = _inside_without_symlinks(work_root, path)
-        if not resolved.is_dir():
-            raise _permission_error(
-                f"受控任务目录不可用：{path}", reason_code="MAGICMIND_PATH_REJECTED")
-        grant = grant_named_group(resolved, gid, 1, role="attempt_ancestor_traverse")
+    setfacl, getfacl = _acl_tools()
+    ledger_path = _acl_ledger_path(work_dir)
+    ledger_existed = ledger_path.is_file()
+    ledger_before = ledger_path.read_bytes() if ledger_existed else None
+    ledger = _load_acl_ledger(work_dir)
+    ledger_paths = ledger.setdefault("paths", {})
+    rollback_entries: list[tuple[Path, dict[str, int]]] = []
+
+    def apply_exclusive(path: Path, bits: int, role: str) -> None:
+        key_path = str(path)
+        before = _read_acl(path, getfacl=getfacl)
+        prior = ledger_paths.get(key_path)
+        if isinstance(prior, dict) and "base_bits" in prior:
+            base_bits = prior.get("base_bits")
+        else:
+            base_bits = before.get(f"group:{gid}")
+            ledger_paths[key_path] = {"base_bits": base_bits}
+        grant = grant_named_group(path, gid, bits, role=role)
         grants.append(grant)
-        exclusive.append({"path": str(resolved), "bits": 1, "role": grant["role"],
-                          "granted": grant.get("status") in {"GRANTED", "ALREADY_PRESENT"}})
-    for path, role in ((job_file, "job_record_read"), (anchor, "attempt_anchor_read")):
-        if path.is_symlink() or not path.is_file():
-            raise _permission_error(
-                f"受控授权文件不可用：{path}", reason_code="MAGICMIND_PATH_REJECTED")
-        grant = grant_named_group(path, gid, 4, role=role)
-        grants.append(grant)
-        exclusive.append({"path": str(path), "bits": 4, "role": role,
-                          "granted": grant.get("status") in {"GRANTED", "ALREADY_PRESENT"}})
-    return {"status": "PREPARED", "public_root": public, "grants": grants, "exclusive": exclusive}
+        if grant.get("status") == "GRANTED":
+            # Only entries this call actually created/extended are rolled back
+            # on a later failure; other pre-existing ACL entries stay intact.
+            rollback_entries.append((path, before))
+        exclusive.append({
+            "path": key_path, "bits": bits, "role": role,
+            "granted": grant.get("status") in {"GRANTED", "ALREADY_PRESENT"},
+            "changed": grant.get("status") == "GRANTED",
+            "owned_by_job": True,
+            "created": base_bits is None,
+            "base_bits": base_bits,
+            "previous_bits": base_bits,
+        })
+
+    try:
+        for path in exclusive_ancestors:
+            resolved = _inside_without_symlinks(work_root, path)
+            if not resolved.is_dir():
+                raise _permission_error(
+                    f"受控任务目录不可用：{path}", reason_code="MAGICMIND_PATH_REJECTED")
+            apply_exclusive(resolved, 1, "attempt_ancestor_traverse")
+        for path, role in ((job_file, "job_record_read"), (anchor, "attempt_anchor_read")):
+            if path.is_symlink() or not path.is_file():
+                raise _permission_error(
+                    f"受控授权文件不可用：{path}", reason_code="MAGICMIND_PATH_REJECTED")
+            apply_exclusive(path, 4, role)
+        _save_acl_ledger(work_dir, ledger)
+    except Exception:
+        # Partial authorization failure: restore every exclusive entry this
+        # call changed to its prior state and restore the job ledger.  Shared
+        # ancestor traverse (project scoped, minimal --x) stays for siblings.
+        for path, before in reversed(rollback_entries):
+            _restore_acl_state(path, gid, before, setfacl=setfacl)
+        try:
+            if ledger_existed and ledger_before is not None:
+                ledger_path.write_bytes(ledger_before)
+            else:
+                ledger_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    return {"status": "PREPARED", "attempt": attempt, "anchor_dir": str(anchor.parent),
+            "public_root": public, "grants": grants, "exclusive": exclusive}
 
 
 def prepare_input_access(profile: dict, *, work_dir: Path, input_path: Path) -> dict:
@@ -508,57 +629,190 @@ def prepare_input_access(profile: dict, *, work_dir: Path, input_path: Path) -> 
     return {"status": "PREPARED", "grants": [traverse, read]}
 
 
-def revoke_attempt_access(profile: dict, *, exclusive: list[dict], work_dir: Path | None = None) -> dict:
-    """Revoke only the job/attempt-exclusive ACL entries recorded by this attempt."""
+def _higher_attempt_exists(anchor_dir: Path, attempt: int) -> bool:
+    import re
+
+    directory = Path(anchor_dir)
+    if not directory.is_dir() or directory.is_symlink():
+        return False
+    highest = 0
+    try:
+        for child in directory.iterdir():
+            match = re.fullmatch(r"attempt-([1-9][0-9]*)\.json", child.name)
+            if match and child.is_file() and not child.is_symlink():
+                highest = max(highest, int(match.group(1)))
+    except OSError:
+        return False
+    return highest > int(attempt)
+
+
+def revoke_attempt_access(profile: dict, *, exclusive: list[dict], attempt: int | None = None,
+                          anchor_dir: Path | None = None, work_dir: Path | None = None,
+                          job_dir: Path | None = None) -> dict:
+    """Revoke only ACL entries this attempt changed, preserving pre-existing ACLs.
+
+    If a newer attempt for the same job exists, job-wide entries (job dir,
+    work dir, job.json and the shared anchor directory) are retained for the
+    new attempt; only this attempt's own anchor file is revoked.
+    """
     gid = int(profile["runner_socket_gid"])
     if not _is_posix():
         return {"status": "NOT_APPLICABLE_NON_POSIX", "revoked": []}
+    if attempt is None:
+        for record in exclusive or []:
+            if record.get("role") == "attempt_anchor_read":
+                try:
+                    attempt = int(Path(record["path"]).stem.split("-", 1)[1])
+                except (ValueError, IndexError):
+                    attempt = None
+                break
+    if anchor_dir is None and attempt is not None:
+        for record in exclusive or []:
+            if record.get("role") == "attempt_anchor_read":
+                anchor_dir = Path(record["path"]).parent
+                break
+    higher = (attempt is not None and anchor_dir is not None
+              and _higher_attempt_exists(Path(anchor_dir), int(attempt)))
     revoked = []
     for record in reversed(exclusive or []):
         if not record.get("granted"):
             continue
-        # Directories granted traverse (x=1); files granted read (r=4).  The
-        # group entry recorded for an ancestor is only removed when its current
-        # bits are fully covered by the bits this attempt granted.
-        outcome = revoke_named_group(Path(record["path"]), gid,
-                                     granted_bits=int(record["bits"]), role=record["role"])
+        if not record.get("changed") and not record.get("owned_by_job"):
+            continue
+        role = str(record.get("role") or "")
+        path = Path(record["path"])
+        if higher and role != "attempt_anchor_read":
+            revoked.append({"path": str(path), "role": role,
+                            "status": "RETAINED_ACTIVE_ATTEMPT"})
+            continue
+        base_bits = record.get("base_bits", record.get("previous_bits"))
+        granted_bits = int(record["bits"]) | (int(base_bits) if isinstance(base_bits, int) else 0)
+        outcome = revoke_named_group(
+            path, gid, granted_bits=granted_bits, role=role,
+            restore_bits=(int(base_bits) if isinstance(base_bits, int) else None))
         revoked.append(outcome)
-    return {"status": "REVOKED", "revoked": revoked}
+    if not higher and work_dir is not None:
+        try:
+            _acl_ledger_path(Path(work_dir)).unlink(missing_ok=True)
+        except OSError:
+            pass
+    return {"status": "REVOKED", "revoked": revoked,
+            "newer_attempt_present": bool(higher)}
 
 
-def remove_stale_request_dirs(work_dir: Path, profile: dict) -> dict:
-    """Best-effort removal of only runner-created per-request temp directories."""
+_REQUEST_ID = r"mm_[0-9a-f]{32}"
+
+
+def _attempt_request_state(work_dir: Path, attempt: int) -> Path:
+    if type(attempt) is not int or attempt < 1:
+        raise _permission_error("请求目录记录缺少有效尝试序号", reason_code="MAGICMIND_ACTION_REJECTED")
+    return Path(work_dir) / f".magicmind-attempt-{attempt}-requests.json"
+
+
+def record_attempt_request(work_dir: Path, attempt: int, request_id: str) -> None:
+    """Record a real runner request id for this attempt's request-dir cleanup.
+
+    The state file lives in the Worker-owned task work directory and contains
+    only request ids actually generated for this attempt; cleanup never globs
+    request directories created by another attempt.
+    """
+    import json
+    import re
+
+    if not _is_posix():
+        return
+    if not isinstance(request_id, str) or not re.fullmatch(_REQUEST_ID, request_id):
+        raise _permission_error("受控 Runner 请求 ID 无效，无法记录清理身份",
+                                reason_code="MAGICMIND_ACTION_REJECTED")
+    state = _attempt_request_state(Path(work_dir), attempt)
+    if state.is_symlink():
+        raise _permission_error("请求清理记录不能是符号链接", reason_code="MAGICMIND_SYMLINK_REJECTED")
+    ids: list[str] = []
+    if state.is_file():
+        try:
+            value = json.loads(state.read_text(encoding="utf-8"))
+            ids = [item for item in (value.get("request_ids") if isinstance(value, dict) else [])
+                   if isinstance(item, str) and re.fullmatch(_REQUEST_ID, item)]
+        except (OSError, ValueError) as error:
+            raise _permission_error(
+                f"请求清理记录无法读取：{state}", reason_code="MAGICMIND_PERMISSION_PREPARATION_FAILED") from error
+    if request_id not in ids:
+        ids.append(request_id)
+    temporary = state.with_name(f".{state.name}.{os.getpid()}.tmp")
+    try:
+        temporary.write_text(json.dumps({"attempt": attempt, "request_ids": ids}, ensure_ascii=False),
+                             encoding="utf-8")
+        os.chmod(temporary, 0o600)
+        os.replace(temporary, state)
+    except OSError as error:
+        temporary.unlink(missing_ok=True)
+        raise _permission_error(
+            f"无法记录本次 Runner 请求身份：{state}：{error}",
+            reason_code="MAGICMIND_PERMISSION_PREPARATION_FAILED") from error
+
+
+def cleanup_attempt_request_dirs(work_dir: Path, profile: dict, attempt: int) -> dict:
+    """Remove only request directories recorded for this exact attempt identity."""
+    import json
     import re
 
     work_dir = Path(work_dir)
-    root = work_dir / ".magicmind-runner"
-    result = {"status": "SKIPPED", "removed": []}
-    if not _is_posix() or not root.is_dir() or root.is_symlink():
+    result = {"status": "SKIPPED", "removed": [], "retained": [], "state_removed": False}
+    if not _is_posix():
         return result
+    state = _attempt_request_state(work_dir, attempt)
+    if not state.exists():
+        result["status"] = "NO_STATE"
+        return result
+    if not state.is_file() or state.is_symlink() or state.stat().st_size > 65_536:
+        raise _permission_error(
+            f"请求清理记录不可用：{state}", reason_code="MAGICMIND_PATH_REJECTED")
+    try:
+        value = json.loads(state.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise _permission_error(
+            f"请求清理记录无法解析：{state}", reason_code="MAGICMIND_PERMISSION_PREPARATION_FAILED") from error
+    if not isinstance(value, dict) or value.get("attempt") != attempt or not isinstance(value.get("request_ids"), list):
+        raise _permission_error(
+            f"请求清理记录身份与当前尝试不一致：{state}",
+            reason_code="MAGICMIND_TASK_AUTHORIZATION_REJECTED")
+    root = work_dir / ".magicmind-runner"
     uid = int(str(profile["container_user"]).split(":", 1)[0])
-    for child in sorted(root.iterdir()):
-        if child.is_symlink() or not child.is_dir():
+    for request_id in value["request_ids"]:
+        if not isinstance(request_id, str) or not re.fullmatch(_REQUEST_ID, request_id):
+            result["retained"].append({"request_id": str(request_id), "reason": "invalid_id"})
             continue
-        if not re.fullmatch(r"mm_[0-9a-f]{32}", child.name):
+        child = root / request_id
+        if child.is_symlink():
+            result["retained"].append({"request_id": request_id, "reason": "symlink"})
+            continue
+        if not child.is_dir():
             continue
         try:
             info = child.stat()
+            leftovers = sorted(child.iterdir())
         except OSError:
+            result["retained"].append({"request_id": request_id, "reason": "unreadable"})
             continue
         if info.st_uid != uid:
+            result["retained"].append({"request_id": request_id, "reason": "owner_mismatch"})
             continue
-        # Only the request-scoped output or an empty directory is touched.
-        leftovers = sorted(child.iterdir())
         if any(item.is_symlink() or not item.is_file()
                or item.name != "mlu370-s4-fp16.mm_model" for item in leftovers):
+            result["retained"].append({"request_id": request_id, "reason": "unexpected_content"})
             continue
         try:
             for item in leftovers:
                 item.unlink()
             child.rmdir()
-            result["removed"].append(child.name)
+            result["removed"].append(request_id)
         except OSError:
-            continue
+            result["retained"].append({"request_id": request_id, "reason": "remove_failed"})
+    try:
+        state.unlink()
+        result["state_removed"] = True
+    except OSError:
+        result["retained"].append({"request_id": "", "reason": "state_remove_failed"})
     result["status"] = "CLEANED" if result["removed"] else "NONE"
     return result
 

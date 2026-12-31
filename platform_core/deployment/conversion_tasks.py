@@ -318,19 +318,23 @@ def _release_magicmind_access(target: str, access_receipt: dict | None, job_dir:
     if target != "cambricon" or not access_receipt:
         return
     from platform_core.cambricon_permissions import (
+        cleanup_attempt_request_dirs,
         container_profile_configured,
-        remove_stale_request_dirs,
         revoke_attempt_access,
     )
 
     profile = container_profile_configured()
     if profile is None:
         return
+    work_dir = Path(job_dir) / "work"
+    attempt = access_receipt.get("attempt")
     revoke_attempt_access(
         profile, exclusive=access_receipt.get("exclusive") or [],
-        work_dir=Path(job_dir) / "work",
+        attempt=attempt, anchor_dir=access_receipt.get("anchor_dir"),
+        work_dir=work_dir, job_dir=Path(job_dir),
     )
-    remove_stale_request_dirs(Path(job_dir) / "work", profile)
+    if isinstance(attempt, int) and attempt >= 1:
+        cleanup_attempt_request_dirs(work_dir, profile, attempt)
 
 
 def run_conversion(context, *, data_dir: Path | None = None) -> tuple[TaskStatus, str]:

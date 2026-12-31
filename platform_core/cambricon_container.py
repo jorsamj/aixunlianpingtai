@@ -363,9 +363,12 @@ class ContainerRunnerClient:
         self.transport = transport or UnixSocketRunnerTransport(profile["runner_socket"])
 
     def call(self, *, action: str, input_path: Path | None = None, output_path: Path | None = None,
-             job_identity: dict | None = None, timeout_seconds: int | None = None) -> dict:
+             job_identity: dict | None = None, timeout_seconds: int | None = None,
+             request_log: list | None = None) -> dict:
         job_identity = job_identity if isinstance(job_identity, dict) else {}
         request_id = "mm_" + uuid.uuid4().hex
+        if isinstance(request_log, list):
+            request_log.append(request_id)
         input_rel = relative_work_path(self.profile, input_path) if input_path is not None else ""
         runner_output = None
         if action == "build" and output_path is not None:
