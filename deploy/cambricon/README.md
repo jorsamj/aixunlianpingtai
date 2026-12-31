@@ -268,16 +268,17 @@ stat -c '%U:%G %a %n' /data/platform-data /opt/magicmind-runner/app
 cat /etc/magicmind-runner/profile.json
 
 # 2) Generate the expected files digest from the VERIFIED RELEASE CANDIDATE COPY
-#    (never from the currently installed /opt files). CANDIDATE_DIR is the
-#    reviewed candidate bundle containing platform_core/ and the candidate copy
-#    of the fixed entry script. If the entry comes from an independent trusted
-#    manifest instead, pass --trusted-entry-sha256 <sha256> and do not point at
-#    any installed file.
+#    (never from the currently installed /opt files). Use the verified candidate's
+#    cambricon_runtime.py verbatim as the fixed entry: Docker mounts only this
+#    file at /opt/magicmind/entry.py and runs it directly with Python -I.
+#    Platform package modules are not mounted into the container.
+#    Replace any locally patched entry with this exact candidate file.
 CANDIDATE_DIR="/path/to/verified-release-candidate"
-git rev-parse HEAD; sha256sum "$CANDIDATE_DIR/magicmind-entry.py"
+CANDIDATE_ENTRY="$CANDIDATE_DIR/platform_core/cambricon_runtime.py"
+git rev-parse HEAD; sha256sum "$CANDIDATE_ENTRY"
 python3 -s tools/cambricon_runner_preflight.py --print-expected-digest \
   --candidate-root "$CANDIDATE_DIR" \
-  --candidate-entry "$CANDIDATE_DIR/magicmind-entry.py" \
+  --candidate-entry "$CANDIDATE_ENTRY" \
   | tee /tmp/magicmind-expected-files.json
 # Alternative (independent trusted manifest):
 #   --candidate-root "$CANDIDATE_DIR" --trusted-entry-sha256 <entry_sha256_from_manifest>
@@ -314,7 +315,7 @@ sudo install -o root -g root -m 0644 "$CANDIDATE_DIR/tools/cambricon_runner_pref
   /opt/magicmind-runner/app/tools/cambricon_runner_preflight.py
 sudo install -o root -g root -m 0644 "$CANDIDATE_DIR/tools/cambricon_prepare_public_root.py" \
   /opt/magicmind-runner/app/tools/cambricon_prepare_public_root.py
-sudo install -o root -g root -m 0644 "$CANDIDATE_DIR/magicmind-entry.py" \
+sudo install -o root -g root -m 0644 "$CANDIDATE_ENTRY" \
   /opt/magicmind-runner/entry/magicmind-entry.py
 sudo install -o root -g root -m 0644 /dev/stdin \
   /opt/magicmind-runner/app/DEPLOYMENT_CANDIDATE_SHA <<<"$(git rev-parse HEAD)"

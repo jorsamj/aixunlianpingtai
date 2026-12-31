@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-31 · 修复 MagicMind 独立入口导入失败（基线 `f82b539b8`）
+
+- A800 容器 SDK probe 报 `MAGICMIND_CONTAINER_FAILED`，`python -I` 直接执行入口时顶层相对导入失败。已本地复现。将 `.cambricon_artifact` 导入移至仅平台调用的 `compile_model()`。独立脚本的 `probe/build/inspect` 路径只依赖标准库及 MagicMind SDK，产物仍为 `mlu370-s4-fp16.magicmind`。
+- 将已核验候选的 `platform_core/cambricon_runtime.py` 原样用作部署候选入口，并用相同文件计算预期摘要、安装及核对；用户现场应替换临时热修复的独立入口并重做预检和资源检测。现有 Runner 协议、ACL、无固定转换时限和外发门禁保持。
+- 定向验证：寒武纪相关既有用例 122 passed、2 skipped；修正新用例对回执规范化后的形状断言后，原生和容器两种模式的独立 `python -I entry.py` 回归均通过（SDK stub，覆盖三种动作）。真实 SDK、A800 和板端尚未验证。最终 SHA 的 CI 在推送后单查。
+
 ## 2026-12-31 · 修复 ConversionHistory 懒加载入口构建阻断（基线 `c867a4880`）
 
 - **根因与修复**：`npm run build` 复现 `Page is not dynamically loaded: ConversionHistory.vue`；新增风险 API 使 `views/ConversionHistory.vue` 与动态子块 `ConversionDetailPanel.vue` 共享静态模块 `api/conversion-jobs.ts`，Rollup 将共享代码并入 `_ConversionHistory-*.js`，manifests 不再以源路径登记该动态页（与历史 `5b34f36` 共享 `conversion-quality-open.ts` 同名故障同类）。现将风险确认 API 拆至独立 `api/sophon-risk-continuation.ts` 并移除 `conversion-jobs.ts` 对该模块的反向关联；`src/views/ConversionHistory.vue` 在 Catalog/独立 SPA manifest 中均恢复为 `isDynamicEntry`，详情子块不再静态导入转换记录页。

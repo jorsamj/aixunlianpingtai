@@ -12,9 +12,6 @@ import subprocess
 import sys
 import uuid
 
-from .cambricon_artifact import MAGICMIND_OUTPUT_NAME
-
-
 BOARD = "mlu370-s4"
 ARCH = "mtp_372"
 VERSION = "1.14.2"
@@ -606,6 +603,9 @@ def _prepare_worker_handoff_root(work: Path, profile=None) -> Path:
 
 def compile_model(onnx_path, work, resource, source_trace, run, *, verify_onnx_origin=False,
                   job_identity=None, params=None):
+    # This file is also copied into the SDK image and run directly with -I.
+    # Keep platform-package dependencies inside the platform-side functions.
+    from .cambricon_artifact import MAGICMIND_OUTPUT_NAME
     from .conversion import sha256_file
     from .detect_contract import contract_digest
 
