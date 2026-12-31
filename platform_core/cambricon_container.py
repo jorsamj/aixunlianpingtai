@@ -22,6 +22,9 @@ RUNNER_REQUEST_SCHEMA = "magicmind-runner-request-v1"
 RUNNER_RESPONSE_SCHEMA = "magicmind-runner-response-v1"
 RUNNER_PROTOCOL = "magicmind-runner-v2"
 LEGACY_RUNNER_PROTOCOLS = frozenset({"magicmind-runner-v1"})
+# Bounded capability probe only. Conversion build/inspect stages have no
+# wall-clock deadline; old profile timeout_seconds never applies to them.
+PROBE_TIMEOUT_SECONDS = 60
 EXECUTION_AUTHORIZATION_SCHEMA = "magicmind-execution-authorization-v1"
 TASK_ARTIFACTS_RELATIVE = ("task_runtime", "artifacts")
 SDK_VERSION = "1.14.2"
@@ -283,9 +286,8 @@ def build_request(*, action: str, profile: dict, request_id: str, project_id: st
                                       reason_code="MAGICMIND_ACTION_REJECTED")
     if not _SAFE_TOKEN.fullmatch(str(request_id or "")):
         raise CambriconContainerError("受控容器请求 ID 无效", reason_code="MAGICMIND_ACTION_REJECTED")
-    # Conversion stages have no execution deadline. ``timeout_seconds`` is
-    # accepted only as a legacy call argument and is never sent as a budget.
-    del timeout_seconds
+    # Build/inspect conversion stages have no execution deadline and never send
+    # timeout_seconds. ``probe`` keeps a bounded capability-probe budget only.
     request = {
         "schema": RUNNER_REQUEST_SCHEMA, "protocol": RUNNER_PROTOCOL,
         "request_id": request_id, "action": action,
@@ -293,6 +295,16 @@ def build_request(*, action: str, profile: dict, request_id: str, project_id: st
         "job_id": str(job_id or ""), "task_id": str(task_id or ""),
         "attempt": int(attempt or 0),
     }
+    if action == "probe":
+        try:
+            budget = PROBE_TIMEOUT_SECONDS if timeout_seconds is None else int(timeout_seconds)
+        except (TypeError, ValueError):
+            budget = PROBE_TIMEOUT_SECONDS
+        if budget < 1:
+            budget = PROBE_TIMEOUT_SECONDS
+        request["timeout_seconds"] = min(budget, PROBE_TIMEOUT_SECONDS)
+    else:
+        del timeout_seconds
     if action in {"build", "inspect"}:
         request["input_rel"] = input_rel
     if action == "build":
@@ -320,15 +332,31 @@ class UnixSocketRunnerTransport:
         if len(payload) > 65_536:
             raise CambriconContainerError("受控容器请求过大", reason_code="MAGICMIND_ACTION_REJECTED")
         client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        probe = isinstance(request, dict) and request.get("action") == "probe"
+        probe_waiting = False
         try:
             client.settimeout(float(self.timeout))
             client.connect(self.socket_path)
             client.sendall(payload)
-            # No total response deadline: only peer completion/close ends this.
-            client.settimeout(None)
+            if probe:
+                raw_budget = request.get("timeout_seconds")
+                budget = (min(int(raw_budget), PROBE_TIMEOUT_SECONDS)
+                          if type(raw_budget) is int and raw_budget > 0
+                          else PROBE_TIMEOUT_SECONDS)
+                deadline = time.monotonic() + float(budget) + float(self.response_grace)
+                probe_waiting = True
+            else:
+                # Build/inspect have no total response deadline: only peer
+                # completion/close ends this wait.
+                client.settimeout(None)
             chunks = []
             total = 0
             while True:
+                if probe:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise socket.timeout("probe response budget exhausted")
+                    client.settimeout(remaining)
                 chunk = client.recv(65_536)
                 if not chunk:
                     break
@@ -345,10 +373,11 @@ class UnixSocketRunnerTransport:
         except CambriconContainerError:
             raise
         except (OSError, socket.timeout, json.JSONDecodeError) as error:
+            timed_out = probe_waiting and isinstance(error, (socket.timeout, TimeoutError))
             raise CambriconContainerError(
-                "受控容器执行入口不可用或握手超时",
-                reason_code="MAGICMIND_RUNNER_UNAVAILABLE",
-                solution="请管理员核对受控 runner 服务、Unix Socket 权限与网络隔离状态。",
+                "受控容器 probe 等待超过探测预算" if timed_out else "受控容器执行入口不可用或握手超时",
+                reason_code="MAGICMIND_RUNNER_TIMEOUT" if timed_out else "MAGICMIND_RUNNER_UNAVAILABLE",
+                solution="请管理员核对受控 runner 服务、Unix Socket 权限、探测预算与网络隔离状态。",
             ) from error
         finally:
             client.close()

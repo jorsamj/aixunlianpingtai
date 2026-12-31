@@ -169,9 +169,15 @@ modify a production service or Docker daemon.
    metadata for profile identity; that value is never used as a build/inspect
    deadline. New requests omit `timeout_seconds`. The Worker/Runner connection
    handshake, request-line read, status queries, locks and cancellation/cleanup
-   remain bounded; once a build/inspect request is delivered the response wait
-   has no total deadline and ends only on completion, real failure, nonzero
-   process exit, explicit cancellation/client disconnect, or service stop.
+   remain bounded; the capability `probe` keeps its bounded probe budget
+   (60s) and response wait, while once a build/inspect request is delivered the
+   response wait has no total deadline and ends only on completion, real
+   failure, nonzero process exit, explicit cancellation/client disconnect, or
+   service stop. After Worker and Runner v2 are synced, re-run existing
+   MagicMind resource detection: protocol version participates in the
+   environment identity digest, so old probe receipts may trigger
+   `MAGICMIND_IDENTITY_CHANGED`; refresh via the existing re-detection entry
+   instead of bypassing identity validation.
    Production sync must update all of
    `platform_core/cambricon_runner.py`, `platform_core/cambricon_container.py`,
    `platform_core/cambricon_runtime.py`,
@@ -329,6 +335,14 @@ sudo install -o root -g root -m 0644 /dev/stdin \
 sudo systemctl daemon-reload
 sudo systemctl restart magicmind-runner.service
 systemctl status magicmind-runner.service --no-pager
+
+# 7b) After Worker and Runner v2 are both synced/restarted, re-run the existing
+#     MagicMind resource detection/probe entry in the platform (resource card /
+#     existing detection endpoint, same administrator flow as before).
+#     RUNNER_PROTOCOL (magicmind-runner-v2) is part of the environment identity
+#     digest, so old probe receipts may now report MAGICMIND_IDENTITY_CHANGED.
+#     Use the existing re-detection entry to refresh that receipt; do not bypass
+#     identity checks or hand-edit the receipt.
 
 # 8) Rollback of this change / service
 #    Before rollback, record the current service state (captured by command

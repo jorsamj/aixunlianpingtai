@@ -970,12 +970,62 @@ def test_runner_ignores_legacy_timeout_accepts_legacy_request_and_executes_past_
     validated = cr.validate_request(legacy, profile, caller_uid=1000, allowed_uids={1000})
     assert validated["timeout"] is None  # legacy value never becomes a budget
 
-    # A process that outlives the old tiny timeout still completes normally.
+    # Build/inspect pass timeout=None; a process outliving the old tiny
+    # threshold still completes normally (no hidden deadline).
     returncode, stdout, stderr = cr._default_executor(
-        [sys.executable, "-c", "import time; time.sleep(0.4); print('finished', flush=True)"],
-        0.05, None,
+        [sys.executable, "-c", "import time; time.sleep(0.3); print('finished', flush=True)"],
+        None, None,
     )
     assert returncode == 0 and "finished" in stdout and stderr == ""
+
+    # Probe keeps its bounded budget: a stuck probe process is terminated and
+    # the runner executor is freed for the next request.
+    default_probe = cc.build_request(
+        action="probe", profile=profile, request_id="mm_probe_default_0001",
+        project_id="resource-probe", job_id="resource-probe",
+        task_id="resource-probe", attempt=0,
+    )
+    # Legacy profile limits.timeout_seconds (30) does not set the probe budget.
+    assert default_probe["timeout_seconds"] == cc.PROBE_TIMEOUT_SECONDS
+    probe = cc.build_request(
+        action="probe", profile=profile, request_id="mm_probe_timeout_0001",
+        project_id="resource-probe", job_id="resource-probe",
+        task_id="resource-probe", attempt=0, timeout_seconds=1,
+    )
+    validated_probe = cr.validate_request(probe, profile, caller_uid=1000, allowed_uids={1000})
+    assert validated_probe["timeout"] == 1
+    assert cc.PROBE_TIMEOUT_SECONDS >= validated_probe["timeout"]
+    pid_file = tmp_path / "probe-child.pid"
+    cleanup_calls = []
+    monkeypatch.setattr(cr, "cleanup_container",
+                        lambda prof, rid, *, run_command=None: cleanup_calls.append(rid) or {
+                            "status": "VERIFIED_STOPPED", "verified": True})
+    stuck_code = (
+        "import os, time\n"
+        f"open({str(pid_file)!r}, 'w').write(str(os.getpid()))\n"
+        "time.sleep(10)\n"
+    )
+    with pytest.raises(cr._ExecutionTimeout) as stopped:
+        cr._default_executor(
+            [sys.executable, "-c", stuck_code], validated_probe["timeout"], None,
+            profile=profile, request_id=probe["request_id"],
+        )
+    assert stopped.value.args[0] == "timeout"
+    assert stopped.value.cleanup["status"] == "VERIFIED_STOPPED"
+    assert cleanup_calls == [probe["request_id"]]
+    import psutil
+    dead_pid = int(pid_file.read_text(encoding="utf-8"))
+    for _ in range(40):
+        if not psutil.pid_exists(dead_pid):
+            break
+        time.sleep(0.05)
+    assert not psutil.pid_exists(dead_pid)
+    # Runner is released for the next bounded probe/command.
+    code, output, _ = cr._default_executor(
+        [sys.executable, "-c", "print('runner-free', flush=True)"],
+        validated_probe["timeout"], None,
+    )
+    assert code == 0 and "runner-free" in output
 
 
 def test_runner_client_rejects_old_protocol_runner_with_upgrade_required(tmp_path):
@@ -1245,15 +1295,25 @@ def test_runner_transport_separates_connect_timeout_from_task_budget(monkeypatch
     fake_socket = SimpleNamespace(AF_UNIX=1, SOCK_STREAM=1, socket=FakeSocket, timeout=FakeTimeout)
     monkeypatch.setattr(cc, "socket", fake_socket)
     transport = cc.UnixSocketRunnerTransport("fake.sock", timeout=0.05, response_grace=30.0)
-    response = transport({"timeout_seconds": 600})
+    # Conversion build request has no response deadline even with legacy timeout.
+    response = transport({"action": "build", "timeout_seconds": 600})
     assert response["status"] == "OK"
     socket_instance = FakeSocket.instances[-1]
     assert socket_instance.timeouts[0] == 0.05
-    # After handshake the socket blocks with no response deadline at all.
     assert socket_instance.timeouts[1] is None
+    build_instance = socket_instance
+
+    # Bounded capability probe keeps a probe budget + grace response deadline.
+    probe_response = transport({"action": "probe", "timeout_seconds": 2})
+    assert probe_response["status"] == "OK"
+    probe_instance = FakeSocket.instances[-1]
+    assert probe_instance is not build_instance
+    assert probe_instance.timeouts[0] == 0.05
+    assert probe_instance.timeouts[1] is not None and 30.0 < probe_instance.timeouts[1] <= 32.1
 
     # Even if a long compile response arrives after the legacy 600s budget,
-    # the client keeps waiting (controlled clock jumps far past old limits).
+    # build keeps waiting (controlled clock jumps far past old limits).
+    original_monotonic = cc.time.monotonic
     clock = {"now": 0.0}
     monkeypatch.setattr(cc.time, "monotonic", lambda: clock["now"])
     original_recv = FakeSocket.recv
@@ -1263,9 +1323,21 @@ def test_runner_transport_separates_connect_timeout_from_task_budget(monkeypatch
         return original_recv(self, size)
 
     FakeSocket.recv = slow_recv
-    delayed = cc.UnixSocketRunnerTransport("fake.sock", timeout=0.05)({"timeout_seconds": 1})
+    delayed = cc.UnixSocketRunnerTransport("fake.sock", timeout=0.05)(
+        {"action": "build", "timeout_seconds": 1})
     assert delayed["status"] == "OK"
     FakeSocket.recv = original_recv
+    monkeypatch.setattr(cc.time, "monotonic", original_monotonic)
+
+    class TimedOutProbeSocket(FakeSocket):
+        def recv(self, size):
+            raise FakeTimeout("probe budget exhausted")
+
+    fake_socket.socket = TimedOutProbeSocket
+    with pytest.raises(cc.CambriconContainerError) as probe_timeout:
+        cc.UnixSocketRunnerTransport("fake.sock", timeout=0.05)(
+            {"action": "probe", "timeout_seconds": 2})
+    assert probe_timeout.value.reason_code == "MAGICMIND_RUNNER_TIMEOUT"
 
     class BrokenSocket(FakeSocket):
         def recv(self, size):
@@ -1273,7 +1345,7 @@ def test_runner_transport_separates_connect_timeout_from_task_budget(monkeypatch
 
     fake_socket.socket = BrokenSocket
     with pytest.raises(cc.CambriconContainerError) as broken_error:
-        cc.UnixSocketRunnerTransport("fake.sock", timeout=0.05)({"timeout_seconds": 1})
+        cc.UnixSocketRunnerTransport("fake.sock", timeout=0.05)({"action": "build"})
     assert broken_error.value.reason_code == "MAGICMIND_RUNNER_UNAVAILABLE"
 
 
