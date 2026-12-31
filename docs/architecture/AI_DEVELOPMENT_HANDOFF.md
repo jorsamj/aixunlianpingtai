@@ -4209,3 +4209,10 @@ C/最终见本节所在提交及交付消息：推理/模型 6、数据集导出
 - Runner 权限诊断区分路径穿越、job.json、attempt 锚点与 ONNX 不可读（reason code 与既有 HTTP/错误语义不变）。
 - 新增 `tools/cambricon_prepare_public_root.py`（只读审计默认，显式 `--apply` 仅给公共根加组穿越 ACL）；预检新增 ACL 工具/文件系统能力、`ReadWritePaths` 覆盖 work_root、安装模块/入口脚本摘要与 `DEPLOYMENT_CANDIDATE_SHA` 绑定；登记工具绑定部署候选 SHA、协议与文件摘要。
 - 本地验证：`tests/unit/test_cambricon_permissions.py` 新用例与寒武纪定向套件（container/register/detect/api）**120 passed, 2 skipped**（Windows 环境；ACL 采用内存替身证明决策合同）。真实 Linux UID/GID 权限用例已扩充 `tools/verify_cambricon_linux_handoff.py`，本机 Windows 未执行，标记 `NOT_VERIFIED`；真实 MagicMind 镜像编译保持 `SDK_REAL_NOT_VERIFIED`，MLU370-S4 板端保持 `HARDWARE_PENDING`。生产 unit/profile/UID 证据未取得，现场配置失配只做只读诊断，记为待现场核对。
+
+## 2026-12-31 · 算能 TPU IR 输出归属未确认与独立 BMODEL 检查续行（任务 B）
+
+- `deployment_worker.py` split simulation 路径：先复核源 ONNX、冻结输入、TOP 参考身份，再尝试 TPU IR 输出归属；仅 `competing_sdk_alias_candidates` 且无可用可信编译器映射证据时记录结构化 `tpu_ir_mapping`（UNCONFIRMED，候选名/形状/dtype/读取状态/证据身份/未执行项/无选择），不按形状、类型、数值接近或命名顺序选键；`missing_expected_output`、`unexpected_outputs`、结构/证据/SDK 退出码等仍走原有硬错误。
+- 归属未确认时仍执行不依赖 TPU NPZ 的 `model_runner` 独立模拟；依赖 TPU 映射的 `compare_sophon_outputs` 与 `compare_sophon_simulation` 明确记录未执行。满足既有条件（存在 TOP 合成补充证据、FP16）时复用 `verify_sophon_fp16_candidate()` 做独立源 ONNX 对照并记录实际执行；条件不满足时记录 `NOT_VERIFIED_AGAINST_SOURCE_ONNX` 诊断候选并返回原 `SOPHON_OUTPUT_BINDING_FAILED` 语义，不进入 `candidate_ready`、下载或正式登记。
+- 准确记录本次实际 `model_deploy` 参数、是否 `--skip_validation/--gen_test_input` 与退出码；`sophon_numeric.py` 新增 `unconfirmed_output_binding`（`sophon-output-binding-status-v1`）。`compiler_mapping` 既有可信映射 schema/消费逻辑未改，已由合同用例证明等值与不等值别名在可信映射下按物理身份消歧。
+- 本地验证：`test_sophon_output_mapping.py`、`test_sophon_numeric_integrity.py`、`test_sophon_conversion.py`、`test_sophon_candidate_ready.py`、`test_sophon_binding_continuation.py` 及 supplemental/quality continuation/remote transport/api visibility 合计 **111+ passed**（新增 4 项绑定续行用例含补充路径）；未在真实 BM1688/TPU-MLIR 1.30.2 上执行，真实 SDK 编译、独立反序列化与 BM1688 板端保持 `SDK_REAL_NOT_VERIFIED` / `HARDWARE_PENDING`；现场 job/attempt 与完整产物清单仍缺。既有 `test_sophon_artifact_retention.py` 中 3 个“数值差异应失败”的旧断言在当前基线代码下已返回 `NUMERIC_DIFFERENCES_RECORDED` 候选终态（与本次改动无关，未改其断言）。

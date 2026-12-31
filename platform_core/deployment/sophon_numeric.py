@@ -689,6 +689,41 @@ def resolve_final_output_mapping(required, actual, *, contracts=None, metadata=N
             "bindings": bindings, "extra_outputs": [meta[item] for item in extras]}
 
 
+OUTPUT_BINDING_STATUS_SCHEMA = "sophon-output-binding-status-v1"
+
+
+def unconfirmed_output_binding(error, *, stage, evidence_identity=None,
+                               mapping_evidence="no_trusted_compiler_mapping_artifact",
+                               not_executed=None, selection_basis=""):
+    """Structured fact for an alias competition that trusted evidence cannot resolve.
+
+    No candidate is selected: shape/dtype/value closeness and naming order are
+    never a mapping.  Dependent comparisons must stay explicitly not executed.
+    """
+    if not isinstance(error, FinalOutputBindingError):
+        raise ValueError("仅 FinalOutputBindingError 可以生成输出归属未确认记录")
+    candidates = list(error.candidates or [])
+    return {
+        "schema": OUTPUT_BINDING_STATUS_SCHEMA,
+        "status": "UNCONFIRMED",
+        "category": "output_binding",
+        "stage": error.stage or stage,
+        "cause": error.cause,
+        "expected": error.expected,
+        "expected_shape": error.expected_shape,
+        "expected_dtype": error.expected_dtype,
+        "candidates": candidates,
+        "candidate_names": [item.get("name") for item in candidates if isinstance(item, dict)],
+        "file_state": error.file_state or "present",
+        "mapping_source": "none",
+        "mapping_evidence": mapping_evidence,
+        "selection": None,
+        "selection_basis": selection_basis,
+        "evidence_identity": dict(evidence_identity or {}),
+        "not_executed": list(not_executed or []),
+    }
+
+
 def bind_final_outputs(required, actual, *, allow_additional=False, metadata=None,
                        contracts=None, compiler_mapping=None, semantic_confirmed=False, stage=""):
     """Resolve only exact ONNX output names, audited SDK aliases or an explicit

@@ -1317,6 +1317,12 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
 
     inspection_args = dict(python=py, tool=tools["model_tool"], chip=params["chip"],
                            cwd=out_dir, log_file=log_file, env=sdk_env, timeout=timeout)
+    split_evidence = None
+    tpu_mapping = None
+    bmodel_mapping = None
+    tpu_mapping_unconfirmed = None
+    split_not_executed = []
+    model_deploy_record = {}
 
     def record_candidate(status, artifact, info, *, tpu_reference=None, official_deploy_status=None):
         if file_record(model) != artifact:
@@ -1328,7 +1334,10 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
                 "attempt": attempt, "checkpoint_identity": checkpoint_identity,
                 "mlir_weights": mlir_records(mlir)["weights"], "top_reference": file_record(reference_output),
                 "official_transform_status": "FAILED" if supplemental else "PASSED",
-                "tpu_ir_official_status": "PASSED",
+                "tpu_ir_official_status": (
+                    "PASSED" if tpu_mapping_unconfirmed is None else "NOT_EXECUTED"),
+                "tpu_ir_mapping_unconfirmed": (
+                    True if tpu_mapping_unconfirmed is not None else False),
             }
         record = {
             **checkpoint,
@@ -1353,6 +1362,10 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
                 "top_reference": top_mapping, "tpu_ir": tpu_mapping,
                 "bmodel_comparison": bmodel_mapping,
             }.items() if value},
+            **({"tpu_ir_mapping": tpu_mapping_unconfirmed}
+               if tpu_mapping_unconfirmed is not None else {}),
+            **({"not_executed": list(split_not_executed)}
+               if tpu_mapping_unconfirmed is not None else {}),
         }
         if status == "NUMERIC_DIFFERENCES_RECORDED" and isinstance(quality_warning, dict):
             from platform_core.deployment import sophon_candidate
@@ -1372,8 +1385,19 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
         write_json_atomic(candidate_evidence, record)
 
     try:
-        stage_command("model_deploy", *deploy_args, deadline=timeout,
-                      stage="Sophon BMODEL 编译及 TPU IR 验证" if split_simulation else "Sophon model_deploy")
+        deploy_stdout = stage_command(
+            "model_deploy", *deploy_args, deadline=timeout,
+            stage="Sophon BMODEL 编译及 TPU IR 验证" if split_simulation else "Sophon model_deploy")
+        model_deploy_record = {
+            "argv": [str(item) for item in deploy_args],
+            "split_simulation": bool(split_simulation),
+            "skip_validation": "--skip_validation" in deploy_args,
+            "gen_test_input": "--gen_test_input" in deploy_args,
+            "compare_all": bool(compare_all_requested),
+            "exit_code": 0,
+            "stdout_recorded": bool(deploy_stdout),
+        }
+        append_log(log_file, "model_deploy 实际参数与退出码：" + json.dumps(model_deploy_record, ensure_ascii=False))
     except Exception as error:
         failure = classify_sophon_deploy_failure(error, reference_available=reference_available)
         if split_simulation and failure.code == "SOPHON_OFFLINE_REFERENCE_FAILED":
@@ -1399,7 +1423,6 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
                               f"BMODEL 结构检查失败：{conversion_failure_excerpt(str(error), limit=1200)}",
                               solution="请查看 model_tool 日志与编译产物。") from error
 
-    split_evidence = None
     if split_simulation:
         try:
             if tpu_output.is_symlink() or not tpu_output.is_file() or tpu_output.stat().st_size <= 0:
@@ -1416,33 +1439,78 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
                 "BMODEL 编译及结构检查完成，但本次 TPU IR 参考输出缺失、为空或已被 SDK 清理；验证未完成，禁止发布。",
                 solution="使用已审计且通过产物保留源码校验的 TPU-MLIR 1.30.2 重试；保留原 BMODEL 与日志，不得用旧文件或其他任务输出替代。",
             ) from error
+        # Source ONNX / frozen input / TOP reference identities are re-checked
+        # before any TPU-IR mapping decision, so a mapping failure can never
+        # skip the identity checks of a continued verification path.
         try:
-            from platform_core.deployment.sophon_numeric import (
-                NumericEvidenceError, compare_sophon_outputs, validate_final_output_archive,
-            )
+            from platform_core.deployment.sophon_numeric import NumericEvidenceError
 
-            tpu_mapping = validate_final_output_archive(
-                tpu_output, source_contract, allow_additional=compare_all_requested,
-                semantic_confirmed=bool(verified_detect_labels), return_evidence=True,
-                stage="TPU IR 输出归档")
             if (file_record(onnx) != onnx_identity
                     or file_record(reference_input) != reference_input_identity
                     or file_record(reference_output) != reference_output_identity):
                 raise NumericEvidenceError("TPU IR 编译期间的源 ONNX、输入或 TOP 参考身份发生变化",
                                            stage="TPU IR 输出归档", cause="tpu_stage_identity_changed")
-            tpu_ir_report, tpu_compare_mapping = compare_sophon_outputs(
-                onnx, tpu_output, reference_output,
-                command=lambda *args, **kwargs: stage_command(
-                    *args, **kwargs, deadline=min(timeout, 300)),
-                required_outputs=list(source_contract),
-                tolerance="0.99,0.90" if sdk_precision == "F16" else "0.99,0.99",
-                stage="Sophon TPU IR 官方数值比较",
-                report_path=reference_output.with_suffix(".csv"),
-                allow_additional_left=compare_all_requested,
-                allow_additional_right=True,
-                semantic_confirmed=bool(verified_detect_labels), return_mapping=True,
-                differences=post_compile_differences,
+        except (OSError, ValueError, RuntimeError) as error:
+            raise sophon_numeric_failure(
+                error, stage="TPU IR", numeric_code="SOPHON_TPU_IR_NUMERIC_FAILED",
+                numeric_message="算能 TPU IR 阶段源 ONNX、输入或 TOP 参考身份校验失败",
+                solution="检查 TPU IR 官方比较报告、源输出合同和本次输入身份",
+            ) from error
+        try:
+            from platform_core.deployment.sophon_numeric import (
+                FinalOutputBindingError, compare_sophon_outputs,
+                unconfirmed_output_binding, validate_final_output_archive,
             )
+
+            try:
+                tpu_mapping = validate_final_output_archive(
+                    tpu_output, source_contract, allow_additional=compare_all_requested,
+                    semantic_confirmed=bool(verified_detect_labels), return_evidence=True,
+                    stage="TPU IR 输出归档")
+                tpu_mapping_ready = True
+            except FinalOutputBindingError as binding_error:
+                if binding_error.cause != "competing_sdk_alias_candidates":
+                    raise
+                tpu_mapping_ready = False
+                split_not_executed = [
+                    {"stage": "TPU IR 输出归档", "check": "final_output_mapping",
+                     "reason": "competing_sdk_alias_candidates", "executed": False},
+                    {"stage": "Sophon TPU IR 官方数值比较", "check": "compare_sophon_outputs",
+                     "reason": "tpu_ir_output_binding_unconfirmed", "executed": False},
+                    {"stage": "Sophon BMODEL 官方数值比较",
+                     "check": "compare_sophon_simulation_vs_tpu_npz",
+                     "reason": "depends_on_unconfirmed_tpu_ir_output_binding", "executed": False},
+                ]
+                evidence_identity = {
+                    "onnx": onnx_identity, "input": reference_input_identity,
+                    "top_reference": reference_output_identity, "tpu_ir_output": tpu_identity,
+                    "chip": params["chip"], "precision": params["precision"],
+                    "sdk_version": str(environment.get("version") or ""),
+                    "model_deploy": model_deploy_record,
+                }
+                tpu_mapping_unconfirmed = unconfirmed_output_binding(
+                    binding_error, stage="TPU IR 输出归档", evidence_identity=evidence_identity,
+                    mapping_evidence="no_trusted_compiler_mapping_artifact",
+                    not_executed=split_not_executed,
+                )
+                append_log(
+                    log_file,
+                    f"TPU IR 输出归属未确认：{binding_error}；禁止按形状/类型/数值接近或命名顺序选键，"
+                    "记录依赖该映射的检查未执行，并继续可独立执行的 BMODEL 检查")
+            if tpu_mapping_ready:
+                tpu_ir_report, tpu_compare_mapping = compare_sophon_outputs(
+                    onnx, tpu_output, reference_output,
+                    command=lambda *args, **kwargs: stage_command(
+                        *args, **kwargs, deadline=min(timeout, 300)),
+                    required_outputs=list(source_contract),
+                    tolerance="0.99,0.90" if sdk_precision == "F16" else "0.99,0.99",
+                    stage="Sophon TPU IR 官方数值比较",
+                    report_path=reference_output.with_suffix(".csv"),
+                    allow_additional_left=compare_all_requested,
+                    allow_additional_right=True,
+                    semantic_confirmed=bool(verified_detect_labels), return_mapping=True,
+                    differences=post_compile_differences,
+                )
         except (OSError, ValueError, RuntimeError) as error:
             raise sophon_numeric_failure(
                 error, stage="TPU IR", numeric_code="SOPHON_TPU_IR_NUMERIC_FAILED",
@@ -1469,38 +1537,84 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
             raise ConversionError("SOPHON_BMODEL_SIMULATION_FAILED", "BMODEL 模拟推理阶段失败",
                                   solution="请检查 SDK 模拟器日志。") from error
         try:
-            import onnx as onnx_model
             from platform_core.deployment.sophon_numeric import NumericEvidenceError
-            graph = onnx_model.load(str(onnx), load_external_data=False).graph
-            report, bmodel_mapping = compare_sophon_simulation(
-                model_output, tpu_output, required_outputs=[output.name for output in graph.output],
-                onnx=onnx,
-                command=lambda *args, **kwargs: stage_command(
-                    *args, **kwargs, deadline=min(timeout, 300)),
-                allow_additional_outputs=compare_all_requested,
-                semantic_confirmed=bool(verified_detect_labels), return_mapping=True,
-                differences=post_compile_differences,
-            )
+
             if (file_record(model) != artifact or file_record(tpu_output) != tpu_identity
                     or file_record(reference_input) != simulation_input
                     or file_record(reference_output) != reference_output_identity
                     or file_record(onnx) != onnx_identity):
                 raise NumericEvidenceError("模拟期间 BMODEL、输入、源 ONNX 或 TPU IR 参考发生变化",
                                            stage="BMODEL 模拟输出", cause="bmodel_stage_identity_changed")
+            model_output_record = file_record(model_output)
         except (RuntimeError, ValueError, OSError) as error:
             raise sophon_numeric_failure(
                 error, stage="BMODEL 模拟输出", numeric_code="SOPHON_BMODEL_NUMERIC_FAILED",
-                numeric_message="BMODEL 模拟输出数值比较未通过",
+                numeric_message="BMODEL 模拟输出身份校验未通过",
                 solution="检查独立 BMODEL 模拟结果及官方比较日志",
             ) from error
-        split_evidence = {"tpu_reference": tpu_identity, "simulation_output": file_record(model_output),
-                          "comparison_report": report, "tpu_ir_comparison_report": tpu_ir_report,
-                          "output_mappings": {"top_reference": top_mapping, "tpu_ir": tpu_mapping,
-                                              "tpu_comparison": tpu_compare_mapping,
-                                              "bmodel_comparison": bmodel_mapping}}
+        if tpu_mapping_ready:
+            try:
+                import onnx as onnx_model
+                from platform_core.deployment.sophon_numeric import NumericEvidenceError
+                graph = onnx_model.load(str(onnx), load_external_data=False).graph
+                report, bmodel_mapping = compare_sophon_simulation(
+                    model_output, tpu_output, required_outputs=[output.name for output in graph.output],
+                    onnx=onnx,
+                    command=lambda *args, **kwargs: stage_command(
+                        *args, **kwargs, deadline=min(timeout, 300)),
+                    allow_additional_outputs=compare_all_requested,
+                    semantic_confirmed=bool(verified_detect_labels), return_mapping=True,
+                    differences=post_compile_differences,
+                )
+                if (file_record(model) != artifact or file_record(tpu_output) != tpu_identity
+                        or file_record(reference_input) != simulation_input
+                        or file_record(reference_output) != reference_output_identity
+                        or file_record(onnx) != onnx_identity):
+                    raise NumericEvidenceError("模拟期间 BMODEL、输入、源 ONNX 或 TPU IR 参考发生变化",
+                                               stage="BMODEL 模拟输出", cause="bmodel_stage_identity_changed")
+            except (RuntimeError, ValueError, OSError) as error:
+                raise sophon_numeric_failure(
+                    error, stage="BMODEL 模拟输出", numeric_code="SOPHON_BMODEL_NUMERIC_FAILED",
+                    numeric_message="BMODEL 模拟输出数值比较未通过",
+                    solution="检查独立 BMODEL 模拟结果及官方比较日志",
+                ) from error
+            split_evidence = {
+                "tpu_reference": tpu_identity, "simulation_output": model_output_record,
+                "comparison_report": report, "tpu_ir_comparison_report": tpu_ir_report,
+                "tpu_mapping_status": {"status": "CONFIRMED", "mapping_source": "platform_contract"},
+                "model_deploy": model_deploy_record,
+                "output_mappings": {"top_reference": top_mapping, "tpu_ir": tpu_mapping,
+                                    "tpu_comparison": tpu_compare_mapping,
+                                    "bmodel_comparison": bmodel_mapping},
+            }
+        else:
+            # TPU NPZ ownership is unconfirmed; only the simulation itself is
+            # recorded.  Comparisons that need the ambiguous TPU archive stay
+            # explicitly not executed.
+            split_evidence = {
+                "tpu_reference": tpu_identity, "simulation_output": model_output_record,
+                "comparison_report": None, "tpu_ir_comparison_report": None,
+                "bmodel_comparison": None,
+                "tpu_ir_mapping": tpu_mapping_unconfirmed,
+                "tpu_mapping_status": {"status": "UNCONFIRMED",
+                                       "cause": "competing_sdk_alias_candidates"},
+                "not_executed": list(split_not_executed), "model_deploy": model_deploy_record,
+                "output_mappings": {"top_reference": top_mapping, "tpu_ir": None,
+                                    "tpu_comparison": None, "bmodel_comparison": None},
+                "identity_checks": {
+                    "model_deploy_exit_code": model_deploy_record.get("exit_code"),
+                    "structure": "passed", "source_onnx": onnx_identity,
+                    "input": simulation_input, "top_reference": reference_output_identity,
+                    "tpu_reference": tpu_identity, "bmodel": artifact,
+                },
+            }
     if supplemental and split_evidence and params["precision"] == "fp16":
+        split_simulation_output = split_evidence.get("simulation_output")
+
         def run_fp16_sample(sample_id, input_file):
             if sample_id == "rgb-gradient":
+                if model_output is None or file_record(model_output) != split_simulation_output:
+                    raise ValueError("FP16 独立源对照复用的模拟输出身份与本次执行不一致")
                 return model_output
             output_file = out_dir / f"sophon_fp16_{sample_id}.npz"
             output_file.unlink(missing_ok=True)
@@ -1519,6 +1633,10 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
                         item = dict(difference)
                         item.setdefault("verification", "fp16_source_comparison")
                         post_compile_differences.append(item)
+            split_evidence["independent_source_comparison"] = {
+                "status": "EXECUTED", "evidence": file_record(fp16_evidence_path),
+                "check": "verify_sophon_fp16_candidate",
+            }
         except Exception as error:
             append_log(log_file, f"FP16 源 ONNX 独立数值对照未通过：{error}")
             if isinstance(error, ConversionCommandTimeout) and error.scope_stopped:
@@ -1526,6 +1644,30 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
                                  tpu_reference=split_evidence["tpu_reference"], official_deploy_status="PASSED")
             raise ConversionError("SOPHON_FP16_SOURCE_COMPARISON_FAILED", "FP16 BMODEL 与源 ONNX 独立对照未通过",
                                   solution="检查合成输入对照日志和正式输出合同。") from error
+    if tpu_mapping_unconfirmed is not None:
+        independent = (split_evidence or {}).get("independent_source_comparison") or {}
+        if independent.get("status") != "EXECUTED" or not fp16_evidence_path.is_file():
+            # The BMODEL exists but neither the TPU-dependent comparison nor
+            # the existing independent source comparison could be executed.
+            # Preserve the diagnostic candidate fact and fail with the original
+            # hard output-binding semantics; never widen candidate eligibility.
+            try:
+                record_candidate("NOT_VERIFIED_AGAINST_SOURCE_ONNX", artifact, info,
+                                 tpu_reference=(split_evidence or {}).get("tpu_reference"))
+            except (OSError, ValueError) as evidence_error:
+                append_log(log_file, f"候选 BMODEL 诊断证据记录失败：{evidence_error}")
+            append_log(
+                log_file,
+                "TPU IR 输出归属未确认，且满足既有条件的 FP16 源 ONNX 独立对照未执行；"
+                "不进入数值告警候选或正式登记路径")
+            raise ConversionError(
+                "SOPHON_OUTPUT_BINDING_FAILED",
+                f"TPU IR 输出归属失败：SDK 别名候选竞争且缺少可信编译器映射证据；"
+                f"候选={', '.join(tpu_mapping_unconfirmed.get('candidate_names') or []) or '未记录'}；"
+                "依赖该映射的数值对照与既有条件不满足的独立源对照均未执行，BMODEL 不具备下载、候选或正式登记资格。",
+                solution="保留本次 BMODEL 与日志；如具备真实 SDK 编译器输出映射证据或匹配的 TOP 合成补充证据，"
+                         "按既有入口复核后再决定后续；不得按形状、类型、数值接近或命名顺序选键。",
+            )
     top_differences = (supplemental.get("numeric_differences")
                        if isinstance(supplemental, dict) else [])
     all_differences = [item for item in (top_differences or []) if isinstance(item, dict)]
@@ -1535,7 +1677,14 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
         unfinished_verifications = []
         if not split_evidence:
             unfinished_verifications.append("独立 TPU IR/BMODEL 模拟对照未执行")
-        if not fp16_evidence_path.is_file():
+        elif tpu_mapping_unconfirmed is not None:
+            for item in split_not_executed:
+                unfinished_verifications.append(
+                    f"{item['stage']}：{item['check']} 未执行（{item['reason']}）")
+            if ((split_evidence or {}).get("independent_source_comparison") or {}).get("status") != "EXECUTED":
+                unfinished_verifications.append("FP16 源 ONNX 独立对照未执行")
+        if not fp16_evidence_path.is_file() and (
+                not unfinished_verifications or unfinished_verifications[-1] != "FP16 源 ONNX 独立对照未执行"):
             unfinished_verifications.append("FP16 源 ONNX 独立对照未执行")
         unfinished_verifications.append("真实图片诊断与目标板端推理未验证")
         official_source = supplemental if isinstance(supplemental, dict) else {}
@@ -1546,7 +1695,7 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
                 "transform_status": official_source.get("official_transform_status") or "PASSED",
                 "exit_code": official_source.get("official_exit_code"),
                 "tolerance": official_source.get("official_tolerance") or (
-                    "0.99,0.90" if split_evidence else "0.99,0.99"
+                    "0.99,0.90" if (split_evidence or {}).get("comparison_report") else "0.99,0.99"
                 ),
                 "failed_tensors": official_source.get("failed_tensors") or [],
                 "original_compared": official_source.get("original_compared"),

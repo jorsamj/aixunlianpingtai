@@ -102,6 +102,37 @@ def test_same_physical_tensor_multiple_names_rejects_value_equality_and_accepts_
     }
 
 
+def test_equal_and_different_alias_values_are_never_guessed_and_unconfirmed_record_is_structured(tmp_path):
+    source = tmp_path / "single.onnx"
+    contract = _onnx(source, [("output0", [1, 5, 2])])
+    base = np.arange(10, dtype=np.float32).reshape(1, 5, 2)
+    for label, second in (("equal", base), ("different", base + 0.25)):
+        archive = tmp_path / f"{label}.npz"
+        np.savez(archive, output0_Concat_f32=base, output0_Concat=second)
+        with pytest.raises(numeric.FinalOutputBindingError) as error:
+            numeric.validate_final_output_archive(archive, contract, semantic_confirmed=True)
+        assert error.value.cause == "competing_sdk_alias_candidates"
+        record = numeric.unconfirmed_output_binding(
+            error.value, stage="TPU IR 输出归档",
+            evidence_identity={"onnx": {"sha256": "a" * 64}},
+            not_executed=[{"stage": "Sophon TPU IR 官方数值比较",
+                           "check": "compare_sophon_outputs", "executed": False}])
+        assert record["schema"] == numeric.OUTPUT_BINDING_STATUS_SCHEMA
+        assert record["status"] == "UNCONFIRMED"
+        assert record["selection"] is None and record["mapping_source"] == "none"
+        assert set(record["candidate_names"]) == {"output0_Concat", "output0_Concat_f32"}
+        assert record["mapping_evidence"] == "no_trusted_compiler_mapping_artifact"
+        assert record["not_executed"][0]["executed"] is False
+        assert record["evidence_identity"]["onnx"]["sha256"] == "a" * 64
+        # Trusted compiler mapping resolves both equal and different values by
+        # physical identity, never by numerical closeness.
+        evidence = numeric.validate_final_output_archive(
+            archive, contract, semantic_confirmed=True, compiler_mapping=_mapping(),
+            return_evidence=True)
+        assert evidence["outputs"] == {"output0": "output0_Concat_f32"}
+        assert evidence["bindings"]["output0"]["selection"] == "compiler_mapping"
+
+
 def test_single_output_independent_confirmation_selects_only_contract_conforming_candidate(tmp_path):
     source = tmp_path / "single.onnx"
     contract = _onnx(source, [("output0", [1, 5, 2])])
