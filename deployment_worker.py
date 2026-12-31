@@ -2831,6 +2831,7 @@ def main():
         params = target_contract
         toolchain = preflight_vendor_tool(target, resource, params) or {}
         outputs = []
+        direct_onnx_label_evidence = None
         onnx_validation = {}
         source_pt_label_check = 'unavailable'
         if target == 'onnx':
@@ -2887,7 +2888,6 @@ def main():
             labels_digest = hashlib.sha256(json.dumps(labels, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
             declared_layout = str((source_trace.get('output_contract') or {}).get('layout') or '').strip().lower()
             label_evidence_missing = []
-            direct_onnx_label_evidence = None
             if source.suffix.lower() in {'.pt', '.pth'}:
                 observed_names = read_json(work / 'pt_export_class_names.json', None)
                 source_pt_label_check = verify_sophon_pt_class_identity(source_trace, observed_names, is_pt=True)
