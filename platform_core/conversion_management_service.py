@@ -3443,6 +3443,94 @@ class ConversionManagementService:
         except ValueError as error:
             raise HTTPException(422,detail=str(error)) from error
 
+    def _sophon_risk_continuation_projection(self, project_id: str, job: dict):
+        """Read-only qualification/status projection for blocked diagnostic BModel."""
+        if (str(job.get("target") or "").strip().lower() != "sophon"
+                or str(job.get("status") or "").strip().lower() != "failed"
+                or str(job.get("error_code") or "") != "SOPHON_OUTPUT_BINDING_FAILED"):
+            return None
+        from platform_core.deployment import sophon_risk_continuation as risk
+        job_id = str(job.get("id") or "")
+        job_dir = self._deploy_job_dir(project_id, job_id)
+        task = self.dependencies.shared_task_repository().get(job_id) if job_id else None
+        attempt = int(getattr(task, "attempt", 0) or 0) if task is not None else 0
+        if (task is None or task.project_id != project_id or task.kind is not TaskKind.MODEL_CONVERSION
+                or task.status is not TaskStatus.FAILED or attempt < 1):
+            return {
+                "schema": risk.SCHEMA, "job_id": job_id, "attempt": attempt,
+                "available": False, "status": "unavailable",
+                "reasons": ["当前任务尝试不可核验或不是失败终态"],
+                "risk": {}, "artifact": None, "labels": [], "confirmation": None,
+            }
+        try:
+            return risk.project(job_dir, job, full=True, expected_attempt=attempt,
+                                data_dir=Path(self.dependencies.DATA_DIR()))
+        except Exception as error:  # noqa: BLE001 - read projection degrades safely
+            return {
+                "schema": risk.SCHEMA, "job_id": job_id, "attempt": attempt,
+                "available": False, "status": "unavailable",
+                "reasons": [f"资格核验失败：{type(error).__name__}"],
+                "risk": {}, "artifact": None, "labels": [], "confirmation": None,
+            }
+
+    def _external_publish_service_for_risk_confirmation(self):
+        from platform_core.external_algorithm_publish import ExternalAlgorithmPublishService
+        dep = self.dependencies
+        return ExternalAlgorithmPublishService(
+            data_dir=Path(dep.DATA_DIR()), project_dir=dep.project_dir,
+            algorithms_file=dep.algorithms_file,
+            external_secret_store_factory=dep._v35_secret_store,
+            storage_sources_factory=dep.storage_source_repository,
+            storage_credentials_factory=dep.storage_credentials,
+        )
+
+    def v39_confirm_sophon_risk_continuation(self, project_id: str, job_id: str,
+                                            payload: Mapping[str, Any], *, actor_id: str = ""):
+        """Confirm and continue same-attempt archive/registration/single-weight send."""
+        from platform_core.deployment import sophon_risk_continuation as risk
+        self.dependencies.get_project(project_id)
+        if not isinstance(payload, Mapping):
+            raise PlatformError("SOPHON_RISK_CONFIRMATION_REQUIRED", "风险确认请求格式无效", "",
+                                "请确认已核对风险后再提交。", 422)
+        if (str(payload.get("schema") or "") != risk.REQUEST_SCHEMA
+                or str(payload.get("action") or "") != risk.REQUEST_ACTION
+                or payload.get("acknowledged") is not True):
+            raise PlatformError("SOPHON_RISK_CONFIRMATION_REQUIRED",
+                                "需要明确确认已知风险并继续", "",
+                                "请勾选确认已知风险并继续；不会重跑转换。", 422)
+        job = self._read_deploy_job(project_id, job_id)
+        task = self.dependencies.shared_task_repository().get(job_id)
+        if (task is None or task.project_id != project_id or task.kind is not TaskKind.MODEL_CONVERSION
+                or task.status is not TaskStatus.FAILED
+                or int(task.attempt or 0) < 1):
+            raise PlatformError("SOPHON_RISK_CONFIRMATION_INELIGIBLE",
+                                "当前任务不是可接续的失败转换任务", str(job_id),
+                                "仅当前项目与当前失败 attempt 的诊断产物可确认。", 409)
+        attempt = int(task.attempt)
+        expected = payload.get("expected_attempt")
+        if expected is not None:
+            try:
+                expected_int = int(expected)
+            except (TypeError, ValueError):
+                raise PlatformError("SOPHON_RISK_CONFIRMATION_REQUIRED", "expected_attempt 格式无效",
+                                    str(expected)[:80], "刷新记录后重试。", 422) from None
+            if expected_int != attempt:
+                raise PlatformError("SOPHON_RISK_CONFIRMATION_IDENTITY_CHANGED",
+                                    "确认请求绑定的任务尝试已变化", str(job_id),
+                                    "请刷新当前记录后重新确认；不新建转换任务。", 409)
+        artifact_sha = str(payload.get("artifact_sha256") or "").strip().lower()
+        if artifact_sha and not re.fullmatch(r"[0-9a-f]{64}", artifact_sha):
+            raise PlatformError("SOPHON_RISK_CONFIRMATION_REQUIRED", "artifact_sha256 格式无效", "",
+                                "刷新记录后重试。", 422)
+        return risk.confirm(
+            self._deploy_job_dir(project_id, job_id), job,
+            project_id=project_id, expected_attempt=attempt, actor_id=str(actor_id or ""),
+            data_dir=Path(self.dependencies.DATA_DIR()),
+            publish_service_factory=self._external_publish_service_for_risk_confirmation,
+            business_file_url=self.dependencies._business_file_url,
+            expected_artifact_sha256=artifact_sha,
+        )
+
     def _sophon_quality_projection_for_list(self, project_id: str, job: dict):
         """Attach the same explicit confirmability projection to list rows.
 
@@ -3484,6 +3572,9 @@ class ConversionManagementService:
             candidate = self._sophon_candidate_projection(job)
             if candidate is not None:
                 job["sophon_candidate"] = candidate
+            risk_projection = self._sophon_risk_continuation_projection(project_id, job)
+            if risk_projection is not None:
+                job["sophon_risk_continuation"] = risk_projection
         return {'ok':True,'items':rows}
 
     def _delivery_model_artifact_service(self, ) -> ModelArtifactService:
@@ -3702,6 +3793,9 @@ class ConversionManagementService:
                         and (receipt.get("sophon_bmodel_checkpoint") or {}).get("supplemental") is True
                     )
             result["sophon_quality_continuation"] = self._sophon_quality_projection(project_id, job, task, receipt)
+        risk_projection = self._sophon_risk_continuation_projection(project_id, job)
+        if risk_projection is not None:
+            result["sophon_risk_continuation"] = risk_projection
         return result
 
     def _numeric_conversion_dir(self, project_id: str, verification_id: str) -> Path:
@@ -4214,6 +4308,9 @@ class ConversionManagementService:
                 candidate = self._sophon_candidate_projection(job)
                 if candidate is not None:
                     row['sophon_candidate'] = candidate
+                risk_projection = self._sophon_risk_continuation_projection(project_id, job)
+                if risk_projection is not None:
+                    row['sophon_risk_continuation'] = risk_projection
             history['filter_options']={key:[value for value in values if isinstance(value,str) and text(value)==value] for key,values in history.get('filter_options',{}).items()}
             return {'ok':True,'project_id':project_id,'algorithm_id':algorithm_id,'version_id':version_id,'version':version,**{key:value for key,value in history.items() if key not in ('items','diagnostics')},'diagnostics':[{'error':text(row.get('error'))} for row in history.get('diagnostics',[])],'items':rows}
         # Conversion history is scoped to one algorithm. Hydrating the full project
@@ -4276,6 +4373,9 @@ class ConversionManagementService:
             candidate = self._sophon_candidate_projection(job)
             if candidate is not None:
                 rows[-1]['sophon_candidate'] = candidate
+            risk_projection = self._sophon_risk_continuation_projection(project_id, job)
+            if risk_projection is not None:
+                rows[-1]['sophon_risk_continuation'] = risk_projection
         rows.sort(key=lambda x: x.get('created_at') or '', reverse=True)
         # Only source identity and conversion controls belong in this response.
         # Full evaluation/label contracts can be megabytes and are unrelated to

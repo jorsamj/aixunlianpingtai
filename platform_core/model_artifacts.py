@@ -3739,6 +3739,195 @@ def record_version_model_metadata(algorithms_path, algorithm_id, version_id):
     return service.register_version_metadata(path.parent.name, str(algorithm_id), str(version_id))
 
 
+def register_risk_confirmed_conversion_artifact(
+    data_dir, *, project_id: str, algorithm_id: str, version_id: str,
+    conversion_job_id: str, manifest_path: Path, artifact_record: Mapping[str, Any],
+    confirmation_record: Mapping[str, Any], source_sha256: str, params: Mapping[str, Any],
+    finished_at: str = "",
+) -> dict[str, Any]:
+    """Explicit artifact owner entry for one risk-confirmed same-attempt BModel.
+
+    Bypasses only the generic successful-status discovery gate; it still uses
+    the same version delivery fence, reservation store and canonical artifact
+    repository. Never touches other artifacts in the version.
+    """
+    from .algorithms import list_algorithms
+    from .conversion import file_record, verify_source_manifest_digest
+    from .version_retirement_store import issue_delivery_evidence
+
+    data_dir = Path(data_dir)
+    project_id = str(project_id or "").strip()
+    algorithm_id = str(algorithm_id or "").strip()
+    version_id = str(version_id or "").strip()
+    conversion_job_id = str(conversion_job_id or "").strip()
+    if not (project_id and algorithm_id and version_id and conversion_job_id):
+        return {"status": "rejected", "reason": "风险确认产物缺少项目/算法/版本/job 绑定"}
+    manifest_path = Path(manifest_path)
+    if manifest_path.is_symlink() or not manifest_path.is_file() or manifest_path.stat().st_size > 2 * 1024 * 1024:
+        return {"status": "rejected", "reason": "归档清单缺失、过大或为符号链接"}
+    try:
+        manifest = _json_load(manifest_path, {})
+    except Exception:
+        manifest = {}
+    if not isinstance(manifest, dict):
+        return {"status": "rejected", "reason": "归档清单格式无效"}
+    integrity = verify_source_manifest_digest(manifest)
+    if not (integrity.get("present") and integrity.get("valid")):
+        return {"status": "rejected", "reason": f"归档清单摘要未通过：{integrity.get('reason') or '未记录'}"}
+    if str(manifest.get("job_id") or "") != conversion_job_id:
+        return {"status": "rejected", "reason": "归档清单 job 身份与当前确认不一致"}
+    manifest_confirmation = manifest.get("risk_confirmation")
+    if (not isinstance(manifest_confirmation, Mapping)
+            or str(manifest_confirmation.get("confirmation_id") or "")
+            != str(confirmation_record.get("confirmation_id") or "")
+            or int(manifest_confirmation.get("attempt") or 0)
+            != int(confirmation_record.get("attempt") or 0)):
+        return {"status": "rejected", "reason": "归档清单风险确认身份与当前确认不一致"}
+    if str((manifest.get("source") or {}).get("sha256") or "") != str(source_sha256 or ""):
+        return {"status": "rejected", "reason": "归档清单源模型摘要与当前确认不一致"}
+    document = manifest.get("source_manifest")
+    if not isinstance(document, Mapping) or document.get("schema_version") != 1 or \
+            (document.get("source") or {}).get("sha256") != str(source_sha256 or ""):
+        return {"status": "rejected", "reason": "归档清单 source_manifest 与源身份不一致"}
+    artifact_path = Path(str(artifact_record.get("path") or ""))
+    if artifact_path.is_symlink() or not artifact_path.is_file():
+        return {"status": "rejected", "reason": "确认的 BModel 归档文件缺失"}
+    actual = file_record(artifact_path)
+    if (actual["name"] != artifact_record.get("name") or actual["sha256"] != artifact_record.get("sha256")
+            or actual["size_bytes"] != artifact_record.get("size_bytes")):
+        return {"status": "rejected", "reason": "确认的 BModel 归档身份在登记前发生变化"}
+    outputs = [row for row in (manifest.get("outputs") or []) if isinstance(row, Mapping)]
+    matching = [row for row in outputs if row.get("name") == actual["name"]
+                and row.get("sha256") == actual["sha256"] and row.get("size_bytes") == actual["size_bytes"]]
+    if len(matching) != 1:
+        return {"status": "rejected", "reason": "归档清单未唯一绑定本次确认的 BModel"}
+    algorithms_path = data_dir / "projects" / project_id / "algorithms.json"
+    algorithms = list_algorithms(algorithms_path)
+    algorithm = next((row for row in algorithms if str(row.get("id") or "") == algorithm_id), None)
+    version = next((row for row in (algorithm or {}).get("versions") or []
+                    if str(row.get("id") or "") == version_id), None)
+    if algorithm is None or version is None:
+        return {"status": "version_missing", "reason": "目标算法版本不存在"}
+    if (algorithm.get("external_delete_pending") is True or version.get("retired") is True
+            or str(version.get("retirement_status") or "").lower() in {"retired", "retiring"}):
+        return {"status": "version_retired", "reason": "目标版本处于退休或删除中，禁止重新登记产物"}
+    service = ModelArtifactService(
+        data_dir=data_dir,
+        project_dir=lambda pid: data_dir / "projects" / str(pid),
+        algorithms_file=lambda pid: data_dir / "projects" / str(pid) / "algorithms.json",
+        storage_sources_factory=lambda: open_default_storage_source_repository(data_dir),
+        storage_credentials_factory=lambda: SecretCredentialStore(KeyringSecretStore()),
+    )
+    from .model_metadata import model_metadata
+    chip_code = str(params.get("chip") or "").strip().lower()
+    target = "sophon"
+    artifact_id = hashlib.sha256(
+        f"{project_id}:{algorithm_id}:{version_id}:{target}:{chip_code}:{actual['sha256']}".encode("utf-8")
+    ).hexdigest()[:32]
+    evidence = confirmation_record.get("evidence") if isinstance(confirmation_record.get("evidence"), Mapping) else {}
+    contract_labels = list(evidence.get("labels") or [])
+    if (not contract_labels
+            or any(not isinstance(item, str) or not item.strip() for item in contract_labels)):
+        return {"status": "rejected", "reason": "确认回执缺少独立核验的标签顺序"}
+    metadata = {
+        **model_metadata(data_dir, version, dict(params), algorithm=algorithm),
+        "chip_code": chip_code,
+        "requested_parameters": dict(params),
+        "conversion_parameters": dict(params),
+        "finished_at": finished_at,
+        "conversion_output_sha256": actual["sha256"],
+        "conversion_output_size": actual["size_bytes"],
+        "source_sha256": str(source_sha256 or ""),
+        "validation_status": "risk_confirmed_numeric_difference",
+        "conversion_status": "risk_confirmed",
+        "runtime_verified": False,
+        "hardware_verified": False,
+        "manifest_path": str(manifest_path),
+        "manifest_digest": str(integrity.get("recorded") or ""),
+        "manifest_integrity_status": "digest_verified",
+        "conversion_identity_verified": True,
+        "numeric_status": "failed",
+        "publication_status": "not_published",
+        "numeric_validation_binding_status": "risk_confirmed_diagnostic_only",
+        "source_manifest": source_manifest_summary(manifest),
+        "model_io": {
+            "onnx": {key: (manifest.get("onnx") or {}).get(key)
+                     for key in ("input_shapes", "input_names", "output_names", "output_count")
+                     if key in (manifest.get("onnx") or {})},
+            "compiled_model": None,
+        },
+        "risk_confirmation": {
+            "confirmation_id": str(confirmation_record.get("confirmation_id") or ""),
+            "confirmed_by": str(confirmation_record.get("confirmed_by") or ""),
+            "confirmed_at": str(confirmation_record.get("confirmed_at") or ""),
+            "evidence_digest": str(confirmation_record.get("evidence_digest") or ""),
+            "job_id": conversion_job_id,
+            "attempt": int(confirmation_record.get("attempt") or 0),
+            "artifact_sha256": actual["sha256"],
+        },
+    }
+    if metadata.get("label_validation_status") == "CONFLICT":
+        return {"status": "rejected", "reason": "目标版本标签合同与确认标签冲突"}
+    if metadata.get("tags"):
+        if list(metadata["tags"]) != contract_labels:
+            return {"status": "rejected", "reason": "目标版本标签顺序与独立核验标签不一致"}
+    else:
+        metadata.update({
+            "tags": contract_labels,
+            "class_mapping": [{"class_id": index, "code": code}
+                              for index, code in enumerate(contract_labels)],
+            "class_count": len(contract_labels),
+            "label_source": "risk_confirmed_source_contract",
+            "label_validation_status": "VERIFIED",
+            "label_error": "",
+        })
+    discovered = {
+        "artifact_id": artifact_id, "project_id": project_id, "algorithm_id": algorithm_id,
+        "version_id": version_id, "artifact_kind": "conversion", "target": target,
+        "chip_code": chip_code, "conversion_job_id": conversion_job_id,
+        "file_name": actual["name"], "source_path": str(artifact_path),
+        "sha256": actual["sha256"], "size_bytes": actual["size_bytes"], "metadata": metadata,
+    }
+    with model_delivery_version_fence(data_dir, project_id, algorithm_id, version_id):
+        if model_delivery_is_reserved(data_dir, project_id, algorithm_id, version_id):
+            rows = [service.repository.upsert(discovered)]
+        else:
+            store, scope = open_retirement_mutation_store(algorithms_path)
+            reservation = store.reserve(
+                **scope, algorithm_id=algorithm_id, version_id=version_id,
+                writer="conversion_archive", kind="conversion_archive",
+                owner=conversion_job_id, steps=["artifacts", f"version:{version_id}"],
+                ttl_seconds=3600,
+            )
+            with model_delivery_reservation(data_dir, project_id, algorithm_id, version_id, reservation):
+                rows = [service.repository.upsert(discovered)]
+            persisted = service.repository.get(rows[0]["artifact_id"])
+            if (persisted and persisted.get("conversion_job_id") == conversion_job_id
+                    and persisted.get("sha256") == actual["sha256"]
+                    and (persisted.get("project_id"), persisted.get("algorithm_id"),
+                         persisted.get("version_id")) == (project_id, algorithm_id, version_id)):
+                proof = {"verdict": "done", "natural_key": conversion_job_id,
+                         "project_id": project_id, "algorithm_id": algorithm_id,
+                         "version_id": version_id, "artifact_ids": [persisted["artifact_id"]]}
+                store.complete_reservation(
+                    **scope, reservation_id=reservation["reservation_id"], token=reservation["token"],
+                    evidence=issue_delivery_evidence(reservation, {"artifacts": proof}),
+                )
+    row = service.repository.get(rows[0]["artifact_id"])
+    if row is None:
+        return {"status": "failed", "reason": "风险确认产物登记后未读回"}
+    return {
+        "status": "registered", "artifact_id": str(row["artifact_id"]),
+        "artifact": {
+            "artifact_id": str(row["artifact_id"]), "file_name": row["file_name"],
+            "sha256": row["sha256"], "size_bytes": row["size_bytes"],
+            "source_path": row["source_path"], "storage_status": row["storage_status"],
+            "target": row["target"], "chip_code": row["chip_code"],
+        },
+        "reason": "",
+    }
+
+
 def refresh_conversion_artifact_registration(
     data_dir, project_id, algorithm_id, version_id, conversion_job_id,
 ) -> dict[str, Any]:

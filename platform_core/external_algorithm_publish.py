@@ -3154,13 +3154,18 @@ class ExternalAlgorithmPublishService:
         observation=json.loads(str(artifact.get("remote_metadata_json") or "{}"))
         return bool(observation.get("write_pending") or str(artifact.get("last_error") or "").startswith(("EXTERNAL_WEIGHT_CREATE_UNKNOWN:","EXTERNAL_WEIGHT_EDIT_UNKNOWN:")))
 
-    def _sync_conversion_weight(self, current, external_version_id, client):
+    def _sync_conversion_weight(self, current, external_version_id, client, *, confirmed_artifact_id: str = ""):
         _,version=self._algorithm_version(current["project_id"],current["algorithm_id"],current["version_id"])
-        selected=self._delivery_selection(version,current)
-        if selected.get("error"):
-            raise PlatformError(selected["code"], selected["error"], str(current["artifact_id"]), "请核对旧交付身份；未发送远端写入。", 409)
-        if selected.get("artifact_id") and (selected["artifact_id"]!=current["artifact_id"] or selected.get("sha256")!=current.get("sha256")):
-            raise PlatformError("EXTERNAL_WEIGHT_STALE_COMPLETION","历史成果不再对外写入",current["artifact_id"],"较新的当前成果保持不变。",409)
+        if confirmed_artifact_id:
+            if str(current.get("artifact_id") or "") != str(confirmed_artifact_id):
+                raise PlatformError("EXTERNAL_WEIGHT_STALE_COMPLETION","确认权重身份与待发送产物不一致",str(current.get("artifact_id") or ""),
+                                    "仅发送本次确认登记的那个 BModel，未发送远端写入。",409)
+        else:
+            selected=self._delivery_selection(version,current)
+            if selected.get("error"):
+                raise PlatformError(selected["code"], selected["error"], str(current["artifact_id"]), "请核对旧交付身份；未发送远端写入。", 409)
+            if selected.get("artifact_id") and (selected["artifact_id"]!=current["artifact_id"] or selected.get("sha256")!=current.get("sha256")):
+                raise PlatformError("EXTERNAL_WEIGHT_STALE_COMPLETION","历史成果不再对外写入",current["artifact_id"],"较新的当前成果保持不变。",409)
         payload=self._weight_payload(current,external_version_id)
         rows=extract_items(client.list_version_weights(external_version_id))
         slot_peers=[r for r in self._publication_artifacts(current["publication_key"]) if self._delivery_key(r)==self._delivery_key(current) and r["artifact_id"]!=current["artifact_id"]]
@@ -3175,10 +3180,24 @@ class ExternalAlgorithmPublishService:
             except (PlatformError,ValueError) as error:
                 raise PlatformError("EXTERNAL_WEIGHT_SLOT_WRITE_UNKNOWN","同芯片先前写入未确认，暂停较新成果写入",str(error),
                                     "原发布Owner只读恢复后自动继续，不允许跨Artifact重复add/edit。",409) from error
+        if confirmed_artifact_id and any(str(r.get("external_weight_id") or "") for r in slot_peers):
+            # Single-weight confirmation never edits/overwrites a weight owned
+            # by another artifact in the same slot.
+            raise PlatformError("EXTERNAL_WEIGHT_SLOT_OCCUPIED_BY_OTHER_ARTIFACT",
+                                "同一芯片槽位已有其他产物权重", str(current["artifact_id"]),
+                                "保留既有相邻权重，不覆盖、不新增；请人工核对后再决定。", 409)
         related=[r for r in self._weight_slot_rows(rows,current) if _canonical_chip_code(r.get("chipCode"))==_canonical_chip_code(current.get("remote_chip_code"))]
         ids={self._remote_weight_id(r) for r in related}
         if len(ids)>1 or "" in ids:
             raise PlatformError("EXTERNAL_WEIGHT_RECOVERY_AMBIGUOUS","当前芯片远端Weight身份不唯一",str(sorted(ids)),"不按同名替换，不新增，不删除。",409)
+        if confirmed_artifact_id and ids:
+            own_id = str(current.get("external_weight_id") or "")
+            recovering_unknown = (str(current.get("sync_status") or "").upper() == "UNKNOWN"
+                                  and "EXTERNAL_WEIGHT_CREATE_UNKNOWN" in str(current.get("last_error") or ""))
+            if (not own_id or ids - {own_id}) and not recovering_unknown:
+                raise PlatformError("EXTERNAL_WEIGHT_SLOT_OCCUPIED_BY_OTHER_ARTIFACT",
+                                    "同一芯片槽位远端已有其他权重身份", str(sorted(ids)),
+                                    "不覆盖既有相邻权重，不重复新增。", 409)
         peers=slot_peers
         owner_ids={str(r["external_weight_id"]) for r in peers if r.get("external_weight_id")}
         known_ids=owner_ids|({str(current["external_weight_id"])} if current.get("external_weight_id") else set())
@@ -3734,6 +3753,137 @@ class ExternalAlgorithmPublishService:
             client=client, remote_versions=remote_versions,
         )
         return {"ok": True, "checked": bool(result.get("checked")), "result": result}
+
+    def send_risk_confirmed_artifact(
+        self, *, project_id: str, algorithm_id: str, version_id: str,
+        artifact_id: str, confirmation_id: str,
+    ) -> Dict[str, Any]:
+        """Send exactly one risk-confirmed artifact to an existing ChangLian version.
+
+        Reuses the existing artifact publication idempotency, storage upload,
+        mapping validation and ChangLian weight create/edit/recover protocol.
+        Never calls whole-version publish, never creates a version, never sends
+        other artifacts and never calls any enable endpoint.
+        """
+        with model_delivery_version_fence(self.data_dir, project_id, algorithm_id, version_id):
+            self._assert_external_enabled()
+            algorithm, version = self._algorithm_version(project_id, algorithm_id, version_id)
+            self._assert_current_external_identity(algorithm, version)
+            if (algorithm.get("external_delete_pending") is True or version.get("retired") is True
+                    or str(version.get("retirement_status") or "").lower() in {"retired", "retiring"}):
+                raise PlatformError("ALGORITHM_VERSION_NOT_PUBLISHABLE", "目标算法版本已退役",
+                                    str(version.get("version_name") or version_id),
+                                    "禁止向已退役版本发送任何权重。", 409)
+            with self.repository.publication_delivery(project_id, algorithm_id, version_id) as reservation:
+                result = self._send_risk_confirmed_artifact_reserved(
+                    project_id=project_id, algorithm_id=algorithm_id, version_id=version_id,
+                    artifact_id=artifact_id, confirmation_id=confirmation_id,
+                    algorithm=algorithm, version=version,
+                )
+                publication = self.repository.publication(project_id, algorithm_id, version_id)
+                if publication and self._has_confirmed_delivery(publication, reservation):
+                    self.repository._complete_publication_reservation(
+                        project_id, algorithm_id, version_id, reservation, PROVIDER_CHANGLIAN,
+                    )
+                return result
+
+    def _send_risk_confirmed_artifact_reserved(
+        self, *, project_id: str, algorithm_id: str, version_id: str,
+        artifact_id: str, confirmation_id: str,
+        algorithm: Mapping[str, Any], version: Mapping[str, Any],
+    ) -> Dict[str, Any]:
+        publication = self.repository.publication(project_id, algorithm_id, version_id)
+        external_version_id = str((publication or {}).get("external_algo_version_id") or "").strip()
+        if (not publication or not external_version_id
+                or str(publication.get("status") or "").upper() not in {"PUBLISHED", "PARTIAL"}):
+            raise PlatformError(
+                "EXTERNAL_SINGLE_WEIGHT_VERSION_UNAVAILABLE",
+                "目标算法版本尚未建立新畅联版本，无法只发送单个转换权重",
+                str(version.get("version_name") or version_id),
+                "保留本次登记产物，不退回整版本发布；请先由既有版本发布流程建立目标版本或等待人工决定。",
+                409,
+            )
+        artifact = self.model_assets.repository.get(str(artifact_id or ""))
+        if (not artifact or str(artifact.get("project_id")) != project_id
+                or str(artifact.get("algorithm_id")) != algorithm_id
+                or str(artifact.get("version_id")) != version_id):
+            raise PlatformError("EXTERNAL_WEIGHT_ARTIFACT_IDENTITY_MISMATCH", "确认权重不属于当前算法版本",
+                                str(artifact_id), "仅发送本次确认登记的那个 BModel。", 409)
+        if str(artifact.get("target") or "").strip().lower() != "sophon":
+            raise PlatformError("EXTERNAL_WEIGHT_ARTIFACT_IDENTITY_MISMATCH", "确认权重不是算能 BModel",
+                                str(artifact.get("target") or ""), "仅发送本次确认登记的 BModel。", 409)
+        metadata = artifact.get("metadata") if isinstance(artifact.get("metadata"), dict) else {}
+        confirmation = metadata.get("risk_confirmation") if isinstance(metadata.get("risk_confirmation"), dict) else {}
+        if (not str(confirmation_id or "").strip() or not confirmation
+                or str(confirmation.get("confirmation_id") or "") != str(confirmation_id)
+                or str(confirmation.get("artifact_sha256") or "") != str(artifact.get("sha256") or "").lower()):
+            raise PlatformError("EXTERNAL_WEIGHT_CONFIRMATION_MISMATCH", "权重确认回执身份不一致",
+                                str(artifact_id), "未发送远端写入。", 409)
+        if str(confirmation.get("job_id") or "") != str(artifact.get("conversion_job_id") or ""):
+            raise PlatformError("EXTERNAL_WEIGHT_CONFIRMATION_MISMATCH", "权重确认回执 job 身份不一致",
+                                str(artifact_id), "未发送远端写入。", 409)
+        full_metadata = dict(metadata)
+        weight_metadata = {key: value for key, value in full_metadata.items()
+                           if key in {"image_width", "image_height", "yolo_version", "tags"}}
+        artifact = {**artifact, "model_metadata": full_metadata, "weight_metadata": weight_metadata}
+        source_path = Path(str(artifact.get("source_path") or ""))
+        if source_path.is_symlink() or not source_path.is_file():
+            raise PlatformError("EXTERNAL_WEIGHT_ARTIFACT_MISSING", "确认权重文件缺失", str(source_path.name),
+                                "保留登记记录，未发送远端写入。", 409)
+        from .conversion import file_record
+        current_record = file_record(source_path)
+        if (current_record["sha256"] != str(artifact.get("sha256") or "").lower()
+                or current_record["size_bytes"] != artifact.get("size_bytes")):
+            raise PlatformError("EXTERNAL_WEIGHT_ARTIFACT_CHANGED", "确认权重文件摘要已变化",
+                                str(source_path.name), "身份变化时禁止发送，未发送远端写入。", 409)
+        mapping_state = self._artifact_mapping_state(artifact)
+        mapping = mapping_state.get("mapping") if mapping_state.get("status") == "mapped" else None
+        if not mapping:
+            raise PlatformError(str(mapping_state.get("code") or "EXTERNAL_WEIGHT_MAPPING_REQUIRED"),
+                                str(mapping_state.get("detail") or "确认权重尚未完成新畅联映射"),
+                                str(artifact_id), str(mapping_state.get("solution") or "请先核验发布映射。"), 409)
+        publication_key = str(publication.get("publication_key") or "")
+        existing = self.repository.artifact_publication(str(artifact_id), provider=PROVIDER_CHANGLIAN) or {}
+        peers = [row for row in self._publication_artifacts(publication_key)
+                 if str(row.get("artifact_id") or "") != str(artifact_id)]
+        for peer in peers:
+            if (self._delivery_key(peer) == self._delivery_key(artifact)
+                    and str(peer.get("external_weight_id") or "")):
+                raise PlatformError("EXTERNAL_WEIGHT_SLOT_OCCUPIED_BY_OTHER_ARTIFACT",
+                                    "同一芯片槽位已有其他权重", str(peer.get("artifact_id") or ""),
+                                    "不覆盖相邻权重；保留本次登记产物。", 409)
+        stored = self._upload_artifact(artifact, algorithm, version)
+        provider_mapping = self.repository.ensure_artifact_publication(
+            publication_key, stored, mapping, provider=PROVIDER_CHANGLIAN,
+        )
+        uploaded = {**stored, **provider_mapping, "compute_platform_id": str(mapping["compute_platform_id"])}
+        self._weight_artifact_payload(uploaded)
+        self.artifact_url_probe(str(uploaded.get("public_url") or ""))
+        client = self._external_client()
+        if hasattr(client, "set_audit_context"):
+            client.set_audit_context(
+                project_id=project_id, algorithm_id=algorithm_id, version_id=version_id,
+                artifact_id=str(artifact_id), external_algo_version_id=external_version_id,
+                risk_confirmation_id=str(confirmation_id or ""),
+            )
+        try:
+            synced = self._sync_conversion_weight(
+                uploaded, external_version_id, client,
+                confirmed_artifact_id=str(artifact_id),
+            )
+        except PlatformError as error:
+            self.repository.patch_artifact_publication(
+                str(artifact_id),
+                last_error=f"{error.code}: {getattr(error, 'message', str(error))}"[:2000],
+            )
+            raise
+        return {
+            "ok": True, "status": str(synced.get("sync_status") or "").upper(),
+            "artifact_id": str(artifact_id),
+            "external_weight_id": str(synced.get("external_weight_id") or ""),
+            "external_algo_version_id": external_version_id,
+            "artifact_publication": synced,
+        }
 
     def publish(self, *, project_id: str, algorithm_id: str, version_id: str, automatic: bool = False, request_id: str = "") -> Dict[str, Any]:
         with model_delivery_version_fence(

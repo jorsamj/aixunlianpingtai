@@ -1,6 +1,6 @@
 """HTTP adapters registered at their original positions to retain matching order."""
-from typing import Callable, List
-from fastapi import APIRouter, Header, Query
+from typing import Any, Callable, List
+from fastapi import APIRouter, Body, Header, Query, Request
 from .conversion_management_service import ConversionManagementService
 from .conversion_management_contracts import DeployJobReq, DeployResourceReq, ModelExportReq
 
@@ -82,8 +82,24 @@ def create_conversion_management_router_2(service: Callable[[], ConversionManage
     return router
 
 
-def create_conversion_management_router_3(service: Callable[[], ConversionManagementService]) -> APIRouter:
+def create_conversion_management_router_3(
+    service: Callable[[], ConversionManagementService],
+    actor_provider: Callable[[Request, str], dict[str, Any]] | None = None,
+) -> APIRouter:
     router = APIRouter()
+
+    def risk_actor(request: Request, project_id: str) -> str:
+        if actor_provider is not None:
+            return str(actor_provider(request, project_id).get("actor_id") or "")
+        claims = getattr(request.state, "changlian_user", None) or {}
+        return str(claims.get("username") or "").strip()
+
+    @router.post('/api/v39/projects/{project_id}/deploy/jobs/{job_id}/risk-continuation')
+    def v39_confirm_sophon_risk_continuation(project_id: str, job_id: str, request: Request,
+                                             payload: dict[str, Any] = Body(default={})):
+        return service().v39_confirm_sophon_risk_continuation(
+            project_id, job_id, payload, actor_id=risk_actor(request, project_id),
+        )
 
     @router.post('/api/v39/projects/{project_id}/deploy/resolve')
     def v39_resolve_conversion(project_id: str, payload: DeployJobReq):

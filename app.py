@@ -13777,7 +13777,9 @@ def _conversion_contract_for_source(project_id, source, resource, params, target
     )
 
 
-app.include_router(create_conversion_management_router_3(_conversion_management_service))
+app.include_router(create_conversion_management_router_3(
+    _conversion_management_service, actor_provider=_material_governance_actor,
+))
 
 
 def v39_resolve_conversion(project_id: str, payload: DeployJobReq):
