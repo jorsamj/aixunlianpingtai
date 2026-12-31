@@ -1331,3 +1331,18 @@ def test_preflight_validates_two_authorization_chains_and_reports_specific_failu
     assert "WORK_ROOT_GROUP_GID_MISMATCH:1003" in reasons
     assert "MAGICMIND_IMAGE_IDENTITY_MISMATCH" in reasons
     assert broken["ok"] is False
+
+
+def test_preflight_reports_insufficient_work_root_disk_space(tmp_path, monkeypatch):
+    import shutil
+    pf = _preflight_module()
+    fixture = _preflight_fixture(tmp_path)
+    monkeypatch.setattr(pf, "_posix_preflight_enabled", lambda: True)
+    monkeypatch.setattr(pf, "_stat_identity", lambda path: SimpleNamespace(
+        st_mode=stat.S_IFDIR | 0o2770, st_uid=5000, st_gid=1002))
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: SimpleNamespace(
+        total=2 * 1024 * 1024, used=1024 * 1024, free=1024 * 1024))
+    check = pf._work_root_check({**fixture["profile"], "container_gid": 1002}, worker_uid=5000)
+    assert check["ok"] is False
+    assert "WORK_ROOT_DISK_INSUFFICIENT" in " ".join(check["reasons"])
+    assert check["disk_required_bytes"] == 1024 * 1024 * 1024

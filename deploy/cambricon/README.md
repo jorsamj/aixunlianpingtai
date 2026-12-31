@@ -10,8 +10,13 @@ modify a production service or Docker daemon.
    `/opt/magicmind-runner/app` and a dedicated virtual environment under
    `/opt/magicmind-runner/venv`. Do not run the privileged service from a
    `vipuser`-writable checkout or another group/world-writable path.
-2. Copy `profile.example.json` to `/etc/magicmind-runner/profile.json` and
-   replace every placeholder with administrator-verified values. Numeric
+2. Prepare `/etc/magicmind-runner/profile.json` from administrator-verified
+   values. `tools/cambricon_register_profile.py --source-profile <template>
+   --target-profile /etc/magicmind-runner/profile.json` defaults to a
+   read-only plan; add explicit `--apply` only to create a missing profile.
+   Existing identical profiles are unchanged and conflicting profiles are
+   never overwritten; after any create, re-run the read-only preflight and
+   re-detect the conversion resource. Numeric
    UID/GID values are explicit and must match the host accounts/groups below:
    - `image_digest` is the full local Image ID (`sha256:<64-hex>`). A Registry
      RepoDigest is accepted only after `docker --host unix://<docker_socket>
@@ -104,10 +109,20 @@ modify a production service or Docker daemon.
    required Python modules and fixed image identity via read-only
    `docker image inspect` on the configured endpoint. Missing accounts/groups,
    wrong owners/modes, mixed authorization groups, unreadable paths and image
-   identity mismatches are reported as concrete reasons (for example
+   work-root free disk space against the profile `limits.disk_mb` budget
+   (`WORK_ROOT_DISK_INSUFFICIENT`), and fixed-image/probe identity
+   mismatches are reported as concrete reasons (for example
    `RUNNER_NOT_IN_DOCKER_GROUP`, `WORKER_NOT_IN_RUNNER_SOCKET_GROUP`,
    `WORKER_IN_DOCKER_GROUP_FORBIDDEN`, `DOCKER_SOCKET_MISSING`,
    `RUNNER_SOCKET_PARENT_MISSING`, `MAGICMIND_IMAGE_IDENTITY_MISMATCH`).
+   The current Detect contract covers YOLO11 n/s/m/l/x ordinary Detect with
+   single/multiple classes and static 640/800 input. Dynamic axes, ambiguous
+   output layouts, mismatched label binding, end-to-end/NMS output, INT8,
+   Pose/Segment/Classify/OBB and unverified YOLO26 are rejected before
+   creation. The resource card and catalog expose a compatibility matrix that
+   separates the platform contract from real SDK compile, independent
+   deserialization and board inference; absent real evidence stays
+   `SDK_REAL_NOT_VERIFIED` / `HARDWARE_PENDING`.
    Use `--skip-image-inspect` only for an offline/isolated preflight where the
    daemon cannot be contacted; that result is explicitly marked `NOT_VERIFIED`.
 

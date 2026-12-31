@@ -220,6 +220,17 @@ def _work_root_check(profile: dict, *, worker_uid: int | None) -> dict:
         # the shared caller/receiver group; never world-writable.
         if actual_mode != 0o2770:
             result["reasons"].append(f"WORK_ROOT_MODE_INVALID:{actual_mode:04o}")
+        try:
+            import shutil
+            required = int(profile["limits"]["disk_mb"]) * 1024 * 1024
+            free = int(shutil.disk_usage(path).free)
+            result["disk_required_bytes"] = required
+            result["disk_free_bytes"] = free
+            if free < required:
+                result["reasons"].append(
+                    f"WORK_ROOT_DISK_INSUFFICIENT:free={free},required={required}")
+        except OSError as error:
+            result["reasons"].append(f"WORK_ROOT_DISK_UNREADABLE:{error}")
     else:
         result["posix_owner_check"] = "NOT_APPLICABLE"
     result["ok"] = not result["reasons"]
