@@ -204,6 +204,41 @@ export interface ConversionJobRequest {
   sophon_quality_confirmation?: Record<string, unknown>;
 }
 
+export interface SophonRiskContinuation {
+  schema?: string;
+  job_id?: string;
+  attempt?: number;
+  algorithm_id?: string;
+  version_id?: string;
+  chip?: string;
+  precision?: string;
+  sdk_version?: string;
+  available?: boolean;
+  status?: string;
+  reasons?: string[];
+  risk?: {
+    compiler_output_mapping?: string;
+    tpu_ir_mapping?: string;
+    candidate_names?: string[];
+    not_executed?: Array<{stage?: string; check?: string; reason?: string}>;
+    differences?: SophonNumericDifference[];
+    unfinished_verifications?: string[];
+  };
+  artifact?: {name?: string; sha256?: string; size_bytes?: number} | null;
+  labels?: string[];
+  confirmation?: {confirmation_id?: string; confirmed_by?: string; confirmed_at?: string} | null;
+  archive?: {status?: string; manifest_name?: string; error?: string; manifest?: Record<string, unknown>};
+  registration?: {
+    status?: string; artifact_id?: string; download_url?: string; error?: string;
+    artifact?: {artifact_id?: string; file_name?: string; sha256?: string; size_bytes?: number; target?: string; chip_code?: string; storage_status?: string};
+  };
+  download?: {status?: string; url?: string};
+  send?: {
+    status?: string; target?: string; external_weight_id?: string;
+    external_algo_version_id?: string; error_code?: string; error?: string;
+  };
+}
+
 export interface SophonQualityContinuation {
   schema?: string;
   available?: boolean;
@@ -477,6 +512,7 @@ export interface ConversionJobDetail {
   sophon_resume?: Array<'onnx' | 'bmodel'>;
   sophon_diagnostic_available?: boolean;
   sophon_quality_continuation?: SophonQualityContinuation;
+  sophon_risk_continuation?: SophonRiskContinuation;
   sophon_quality_warning?: SophonNumericQualityWarning;
   numeric_quality_warning?: SophonNumericQualityWarning;
   sophon_candidate?: SophonCandidateProjection;
