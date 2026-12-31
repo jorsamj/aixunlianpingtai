@@ -1,5 +1,13 @@
 # AI 开发接续入口
 
+## 2026-12-31 · 寒武纪 ONNX 回退条件与对照样本数收口
+
+- **实现提交** `38ab9215c`；分支 `feature/external-algorithm-publishing`，VERSION `42.24.615` 与四份保护文档未改。
+- **修复**：`prepare_compiler_input` 先对原始 ONNX 执行 3 个实际采样并检查有限性，原始输出出现 NaN/Inf 时明确阻断且不写入回退编译输入；仅当优化件结构/合同或优化输出异常，且原始 ONNX 结构合同、来源标签绑定与实际采样输出均核验通过时，才回退已核验原始 ONNX；双方输出有限但数值偏差超预算时保留原差异告警与合规回退。
+- **报告与展示**：`onnx_equivalence` 报告写入 `sample_count`（实际执行对照样本数）、`planned_sample_count`、`comparisons_executed`、`comparison_status`；优化件结构异常时 `sample_count=0`、`comparison_status=not_executed`，差异记录写入 `comparisons_executed=0`、`comparison_status=not_executed` 与“未执行样本数值对照”说明；Vue/Legacy 差异详情新增「对照样本」显示已执行样本数或未执行。
+- **验证**：`tests/unit/test_cambricon_detect_contract.py` 新增/更新四场景（原始输出非有限阻断、仅优化件非有限回退、有限值偏差保留告警回退、优化件结构异常跳过对照）并全部通过；合并定向 `pytest` **137 passed, 2 skipped**；`npm run build` 双离线构建通过；`node --check static/app.js`、前端治理契约 **1 passed**、Chrome `native-sophon-quality-continuation.spec.ts` **4 passed**。
+- **未验/待确认**：真实 MagicMind 1.14.2 SDK/固定镜像/板端保持 `SDK_REAL_NOT_VERIFIED`/`HARDWARE_PENDING`；单权重外发继续待确认；未操作 A800。本机 `gh` 未认证，推送后按最终准确 SHA 单次查询 CI/P1Z。
+
 ## 2026-12-31 · 算能候选终态与寒武纪 Detect 通用合同/部署预检（三笔提交）
 
 - **实现提交** `63aa43549`（算能候选终态与远程/下载闭环）、`d89dd4b39`（寒武纪 Detect 通用合同与数值告警证据）、`ef0528ef0`（profile 登记工具与预检磁盘空间）；基线 `d9f8f7068`；分支 `feature/external-algorithm-publishing`，VERSION `42.24.615` 与四份受保护文档哈希匹配；未改 Task 安全核心、数据库 Schema、正式外发准入、PR 或 CI workflow。
