@@ -17,7 +17,7 @@ import uuid
 from pathlib import Path
 
 from .cambricon_artifact import MAGICMIND_OUTPUT_NAME
-from .cambricon_runtime import normalize_mlu370_chip
+from .cambricon_runtime import COMPILE_CONTRACT, PROFILE, normalize_mlu370_chip
 
 PROFILE_ENV = "MC_MAGICMIND_CONTAINER_PROFILE"
 PROFILE_SCHEMA = "magicmind-container-profile-v1"
@@ -34,7 +34,6 @@ SDK_VERSION = "1.14.2"
 BOARD = "mlu370-s4"
 ARCH = "mtp_372"
 PRECISION = "fp16"
-PROFILE = "magicmind-mlu370-s4-fp16-v1"
 MAGICMIND_LEGACY_INSPECT_NAMES = frozenset({"mlu370-s4-fp16.mm_model", "mlu370-s4-fp16.mm"})
 
 _DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
@@ -225,6 +224,7 @@ def execution_identity_digest(profile: dict, observed: dict) -> str:
         "arch": profile["arch"],
         "precision": profile["precision"],
         "profile": PROFILE,
+        "compile_contract": COMPILE_CONTRACT,
         "device_policy": profile["device_policy"],
         "sdk_fingerprint": observed.get("fingerprint") or "",
     }

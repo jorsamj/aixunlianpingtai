@@ -111,6 +111,11 @@ def test_yolo11_all_scales_are_supported_by_contract(tmp_path, scale):
     assert contract["allowed_combinations"]["compatible_boards"] == [
         "mlu370-s4", "mlu370-s8", "mlu370-x4", "mlu370-x8",
     ]
+    assert contract["input"]["dtype"] == contract["output"]["dtype"] == "float32"
+    assert contract["allowed_combinations"]["compiled_model_interface"] == {
+        "contract": mm.HALF_INTERFACE_CONTRACT,
+        "input_dtypes": ["float16"], "output_dtypes": ["float16"],
+    }
 
 
 def test_multi_class_800_and_custom_tensor_names_are_bound_to_labels(tmp_path):
@@ -331,6 +336,9 @@ def test_compile_model_binds_contract_and_rejects_inspect_contract_mismatch(tmp_
     monkeypatch.setattr(mm, "configured_python", lambda: "/usr/bin/python")
     monkeypatch.setattr(mm, "read_receipt", lambda stdout: json.loads(stdout))
     inspect_facts = {"action": "inspect", "fingerprint": "a" * 64, "deserialized": True,
+                     "interface_contract": mm.HALF_INTERFACE_CONTRACT,
+                     "input_dtypes": ["float16"], "output_dtypes": ["float16"],
+                     "input_dtype": "float16", "output_dtype": "float16",
                      "input_shape": [1, 3, 640, 640], "output_shape": [1, 6, 8400],
                      "input_names": ["images"], "output_names": ["output0"]}
     build_facts = {"action": "build", "fingerprint": "a" * 64}
@@ -352,6 +360,8 @@ def test_compile_model_binds_contract_and_rejects_inspect_contract_mismatch(tmp_
     assert facts["contract_sha256"] == facts["detect_contract"]["contract_sha256"]
     assert facts["onnx_equivalence"]["labels"] == codes
     assert facts["hardware_verified"] is False
+    assert facts["interface_contract"] == mm.HALF_INTERFACE_CONTRACT
+    assert facts["input_dtypes"] == facts["output_dtypes"] == ["float16"]
 
     # Inspect receipt shape/name mismatch is rejected, even when deserialization succeeded.
     work2 = tmp_path / "work2"; work2.mkdir()
@@ -363,4 +373,17 @@ def test_compile_model_binds_contract_and_rejects_inspect_contract_mismatch(tmp_
         return json.dumps(mismatch)
     with pytest.raises(ValueError, match="反序列化回执"):
         mm.compile_model(source, work2, resource, trace, fake_run2,
+                         verify_onnx_origin=True, params={"input_size": 640})
+
+    # Historical FP32 model inspect receipts cannot satisfy a new HALF/HALF build.
+    work3 = tmp_path / "work3"; work3.mkdir()
+    legacy_types = {**inspect_facts, "interface_contract": mm.LEGACY_FP32_INTERFACE_CONTRACT,
+                    "input_dtypes": ["float32"], "output_dtypes": ["float32"]}
+    def fake_run3(command, *args, **kwargs):
+        if command[3] == "build":
+            (work3 / "mlu370-s4-fp16.magicmind").write_bytes(b"mm-model")
+            return json.dumps(build_facts)
+        return json.dumps(legacy_types)
+    with pytest.raises(ValueError, match="反序列化回执"):
+        mm.compile_model(source, work3, resource, trace, fake_run3,
                          verify_onnx_origin=True, params={"input_size": 640})

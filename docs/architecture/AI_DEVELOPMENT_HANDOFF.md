@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2026-12-31 · MLU370 新 MagicMind HALF 输入输出合同（基线 `2e3fc6507`）
+
+- **新合同与代码**：`platform_core/cambricon_runtime.py` 将新产物合同切换为 MagicMind 接口 `input_dtypes=HALF`、`output_dtypes=HALF`（优先 `DataType.FLOAT16`，兼容绑定枚举名 `HALF`，通过 `network.get_input(0)/get_output(0).set_data_type` 设置），保留 `force_float16`、`mlu370 -> mtp_372`、640/800、`.magicmind` 命名与源 PT/ONNX FP32 校验；新增 `HALF_INTERFACE_CONTRACT="cambricon-mlu370-half-io-v1"`、`PROFILE="magicmind-mlu370-s4-fp16-half-io-v1"`、`COMPILE_CONTRACT` 并写入 detect contract/params/metadata。反序列化同时校验读写 dtype 并输出 `input_dtypes`/`output_dtypes`/`input_dtype`/`output_dtype`/`interface_contract`；新编译仅接受 HALF/HALF，独立脚本 inspect 仍可读取历史 FP32 模型并按历史合同报告。`cambricon_container`/`cambricon_artifact`/`model_artifact_metadata` 同步：新旧模型按 dtype/合同分离，历史 FP32 元数据/摘要/原件不改且继续通过历史校验，新模型记录真实 HALF dtype；`ConversionCreate.vue` 新合同提示更新为 FP16 输入输出。
+- **旧证据失效**：新 `PROFILE`/编译合同使旧资源检测回执失效；解析/创建前返回 `pending_detection` 并提示重新检测（现有资源检测入口），不会用旧 FP32 证据创建新 HALF 任务。旧 S4 profile JSON/固定镜像/已安装 SDK 可沿用，不要求重装或重拉镜像；真实运行身份变化走现有重新检测。
+- **部署说明**：A800 升级本 SHA 时需同步发布候选同一 SHA 的 Runner 文件（含 `cambricon_runtime.py`、`cambricon_container.py`、`cambricon_runner.py`、`cambricon_artifact.py`、`cambricon_permissions.py`）及以 `platform_core/cambricon_runtime.py` 为源的独立入口，按既有流程生成预期摘要并运行只读预检；保持独立脚本无相对导入、Runner 授权/ACL、无固定编译超时。未操作 A800。
+- **验证与未验**：定向 Python（含 `test_cambricon_sdk_entry.py` 原生/容器独立入口、`test_cambricon_detect_contract.py`、`test_cambricon_artifact_formats.py`、`test_cambricon_mlu370_family.py`、`tests/api/test_cambricon_conversion.py`、`test_cambricon_container.py`、`test_cambricon_permissions.py`、`test_cambricon_register_profile.py`）**183 passed, 2 skipped**；`vue-tsc --noEmit`、`node --check static/app.js`、`npm run build:app` 通过；Vue 创建页真实 Chrome 隔离 **1 passed**。**真实 MagicMind 1.14.2 SDK 编译与反序列化未执行（本机无固定镜像/A800，SDK 替身仅证明传参与检查代码路径），保持 `SDK_REAL_NOT_VERIFIED`；真实 S4/S8/X4/X8 板端推理与验证保持 `HARDWARE_PENDING`，新畅联能否加载本平台新产物仍需现场验收。** 本轮未新增/不改变 `VERSION.txt`、PR #18 Draft、外发规则与旧格式仅下载边界。
+
 ## 2026-12-31 · 修复多字典条目下 MLU370 旧 API 芯片解析（基线 `46a43924a`）
 
 - **解析顺序**：`platform_core/deployment/conversion_contract.py::resolve_source_contract` 对未提供 `local_vendor_id`/`local_chip_id`、只经 `chip` 指定目标的寒武纪旧 API 请求，先仅在当前目标厂商的已启用字典条目中，按规范化后的原始 `code`/`sdk_code` 精确匹配（大小写、下划线规范化；同一记录同时命中两个字段仍为一个候选）；精确匹配唯一即采用，无精确匹配才按 MLU370 系列回退并要求唯一。精确多地或多系列候选时返回 `not_convertible`，提示提供明确的 `local_vendor_id` 和 `local_chip_id`，不按字典顺序取第一条、不跨厂商、不把 `mtp_372` 当请求目标芯片。显式字典 ID 请求保持原按 ID 校验；预览与创建共用同一逻辑，成功后仍保存 `chip=mlu370`、`sdk_chip_code=mlu370`、`mlu_arch=mtp_372`。

@@ -1,5 +1,10 @@
 # 既有功能保护与 Vue 试点边界
 
+## 2026-12-31 · MLU370 新 MagicMind HALF 输入输出合同（基线 `2e3fc6507`）
+- **保持一致**：MLU370 全系列编码映射与 `mlu370 -> mtp_372`、`force_float16`、源 PT/ONNX FP32 校验、640/800、YOLO11 Detect 范围、`.magicmind` 文件名与旧 `.mm_model`/`.mm` 仅下载、`.magicmind` 外发审核边界、独立 SDK probe/build/inspect 脚本、Runner 授权/ACL/无固定编译超时、旧 S4 profile JSON/固定镜像/SDK 安装复用、历史 FP32 模型原件/摘要/元数据、Task 安全核心、VERSION、PR #18 Draft 与 CI workflow 未改。
+- **发现差异（已修复）**：新产物此前仍设置并检查 `FLOAT32` 输入/输出，与开发人员提供的 `HALF/HALF` 命令不一致；现新产物设置 HALF/HALF、反序列化按新 HALF 合同校验并记录真实 dtype；独立脚本仍可识别历史 FP32 产物并按历史合同报告。新旧编译合同使用独立 `profile/compile_contract` 标识，旧检测证据在创建新任务前被识别为待重新检测；历史模型仍按历史合同校验与下载。创建页提示 FP16 输入输出。
+- **尚未核实**：本机无 MagicMind 1.14.2 固定镜像/A800，真实 SDK HALF 枚举/设置行为与真实反序列化证据为 `SDK_REAL_NOT_VERIFIED`（仅 SDK 替身通过）；真实 S4/S8/X4/X8 板端验证为 `HARDWARE_PENDING`；真实新畅联加载本平台新产物仍需现场验收；未操作 A800/生产服务。
+
 ## 2026-12-31 · MLU370 旧 API 芯片解析补丁（基线 `46a43924a`）
 - **保持一致**：Vue/Legacy 单一 MLU370 入口、显式 `local_vendor_id`/`local_chip_id` 按 ID 校验、其他厂商解析、FP32 输入输出、`force_float16`、`.magicmind` 命名与外发/旧格式只下载规则、ACL、无固定编译超时、历史任务/资源/profile/产物身份、VERSION、PR #18 Draft 与保护文档未改。
 - **发现差异（已修复）**：多字典条目（同时存在新 `mlu370` 与旧 `mlu370-s4`）时旧 API 仅传 `chip` 先归一为系列后丢失精确身份；现 `resolve_source_contract` 先精确匹配启用且同目标厂商的原始 `code`/`sdk_code`（同记录双字段命中计一个候选），精确唯一即用，否则系列唯一回退；多候选拒绝并提示明确 `local_vendor_id` 和 `local_chip_id`，`mtp_372` 不作为目标芯片匹配；新任务仍保存标准 `mlu370`/`mtp_372`。

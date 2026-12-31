@@ -100,9 +100,17 @@ def test_legacy_s4_dictionary_and_old_profile_resource_stay_compatible():
     assert preview["params"]["chip"] == preview["params"]["sdk_chip_code"] == "mlu370"
     assert preview["params"]["mlu_arch"] == "mtp_372"
     assert preview["params"]["local_chip_id"] == "s4"
-    assert preview["params"]["profile_id"] == "magicmind-mlu370-s4-fp16-v1"
+    assert preview["params"]["profile_id"] == mm.PROFILE
+    assert preview["params"]["compile_contract"] == mm.COMPILE_CONTRACT
     # A new-series resource also satisfies the same family evidence.
     assert mm.has_compatible_evidence(_resource(("mlu370",))) is True
+    # Old FP32 compile-profile evidence must be re-detected for the HALF contract.
+    stale = _resource(("mlu370-s4",), profile="magicmind-mlu370-s4-fp16-v1")
+    assert mm.has_compatible_evidence(stale) is False
+    stale_capability = resolve_chip_capability(
+        catalog, vendor_id="cam", chip_id="s4", resource=stale,
+    )
+    assert stale_capability["ready"] is False and stale_capability["status"] == "pending_detection"
     # Old/cross-family evidence is not accepted as MLU370 evidence.
     assert mm.has_compatible_evidence(_resource(("mlu590",))) is False
     assert mm.has_compatible_evidence(_resource(("mlu370", "mlu590"))) is False
@@ -114,8 +122,9 @@ def test_catalog_suggestion_and_old_dictionary_projection_expose_one_family_entr
     cambricon = [row for row in suggestions if row["template_id"] == "cambricon"]
     assert cambricon == [{
         "template_id": "cambricon", "name": "MLU370", "sdk_code": "mlu370",
-        "constraint_id": "magicmind-mlu370-s4-fp16-v1",
+        "constraint_id": mm.PROFILE,
     }]
+    assert mm.PROFILE != "magicmind-mlu370-s4-fp16-v1"
     catalog = {
         "vendors": [{"id": "cam", "name": "寒武纪", "template_id": "cambricon", "enabled": True}],
         "chips": [],
@@ -123,7 +132,7 @@ def test_catalog_suggestion_and_old_dictionary_projection_expose_one_family_entr
     for name in ("MLU370", "MLU370-S4", "MLU370-X8"):
         record = new_conversion_catalog_record(catalog, "chips", {"name": name, "vendor_id": "cam"})
         assert record["code"] == "mlu370" and record["sdk_code"] == "mlu370"
-        assert record["constraint_id"] == "magicmind-mlu370-s4-fp16-v1"
+        assert record["constraint_id"] == mm.PROFILE
     # Old persisted S4 row projects with the canonical target's capability facts.
     old = _catalog("MLU370-S4", "mtp_372", chip_id="s4")
     metadata = conversion_catalog_metadata(old, resources=[_resource(("mlu370-s4",))])
@@ -213,3 +222,57 @@ def test_artifact_contract_rejects_other_or_unknown_chip_series(bad_chip):
     }
     assert verify_magicmind_artifact(artifact)["valid"] is False
     assert magicmind_publish_block(artifact) is not None
+
+
+def _artifact_with_interface(evidence_overrides):
+    payload = b"interface-contract-payload"
+    evidence = {
+        "deserialized": True, "version": "1.14.2",
+        "artifact_sha256": hashlib.sha256(payload).hexdigest(),
+        "artifact_size_bytes": len(payload), "artifact_file_name": MAGICMIND_OUTPUT_NAME,
+        **evidence_overrides,
+    }
+    return {
+        "target": "cambricon", "chip_code": "mlu370",
+        "file_name": MAGICMIND_OUTPUT_NAME, "sha256": hashlib.sha256(payload).hexdigest(),
+        "size_bytes": len(payload),
+        "metadata": {"execution_evidence": {"magicmind": evidence}},
+    }
+
+
+def test_artifact_contract_separates_half_io_and_historical_fp32_models():
+    half = _artifact_with_interface({
+        "interface_contract": mm.HALF_INTERFACE_CONTRACT,
+        "input_dtypes": ["float16"], "output_dtypes": ["float16"],
+    })
+    verdict = verify_magicmind_artifact(half)
+    assert verdict["valid"] is True
+    assert verdict["interface_contract"] == mm.HALF_INTERFACE_CONTRACT
+    assert verdict["input_dtypes"] == verdict["output_dtypes"] == ["float16"]
+    assert magicmind_publish_block(half) is None
+    # Historical evidence without dtype fields remains valid under the old FP32 contract.
+    legacy_absent = _artifact_with_interface({})
+    verdict = verify_magicmind_artifact(legacy_absent)
+    assert verdict["valid"] is True
+    assert verdict["interface_contract"] == mm.LEGACY_FP32_INTERFACE_CONTRACT
+    legacy_fp32 = _artifact_with_interface({
+        "interface_contract": mm.LEGACY_FP32_INTERFACE_CONTRACT,
+        "input_dtypes": ["float32"], "output_dtypes": ["float32"],
+    })
+    assert verify_magicmind_artifact(legacy_fp32)["valid"] is True
+    for invalid in (
+        {"interface_contract": mm.HALF_INTERFACE_CONTRACT},  # missing HALF dtype evidence
+        {"interface_contract": mm.HALF_INTERFACE_CONTRACT,
+         "input_dtypes": ["float32"], "output_dtypes": ["float16"]},
+        {"interface_contract": mm.HALF_INTERFACE_CONTRACT,
+         "input_dtypes": ["float16"], "output_dtypes": ["float32"]},
+        {"interface_contract": mm.LEGACY_FP32_INTERFACE_CONTRACT,
+         "input_dtypes": ["float16"], "output_dtypes": ["float16"]},
+        {"input_dtypes": ["float16"], "output_dtypes": ["float32"]},
+        {"input_dtypes": ["bfloat16"], "output_dtypes": ["bfloat16"]},
+        {"interface_contract": "unknown-contract",
+         "input_dtypes": ["float16"], "output_dtypes": ["float16"]},
+    ):
+        verdict = verify_magicmind_artifact(_artifact_with_interface(invalid))
+        assert verdict["valid"] is False, invalid
+        assert magicmind_publish_block(_artifact_with_interface(invalid)) is not None

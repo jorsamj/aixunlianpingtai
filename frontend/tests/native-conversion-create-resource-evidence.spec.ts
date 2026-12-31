@@ -171,7 +171,7 @@ test('conversion create disables resources with stale/conflicting/chip/precision
  await expect(options('目标芯片').getByRole('option')).toContainText('MLU370');
  await page.keyboard.press('Escape');
  await expect(dialog.getByRole('combobox',{name:'转换精度'})).toBeDisabled();
- await expect(dialog.getByText('FP16 编译 · FP32 输入与输出 · 生成 .magicmind')).toBeVisible();
+ await expect(dialog.getByText('FP16 编译 · FP16 输入与输出 · 生成 .magicmind')).toBeVisible();
  await expect(dialog.getByRole('textbox',{name:'输入尺寸'})).toHaveCount(0);
  await page.setViewportSize({width:390,height:844});
  await expect(dialog.getByText('MLU370 离线编译')).toBeInViewport();

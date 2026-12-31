@@ -2745,8 +2745,20 @@ class ModelArtifactService:
                         height, width = shapes[0][2:]
                         if type(height) is int and type(width) is int and 32<=height<=8192 and 32<=width<=8192:
                             metadata.update(image_height=height, image_width=width)
-                    metadata["model_io"] = {"onnx":{k:onnx[k] for k in ("input_shapes","input_names","output_names","output_count") if k in onnx},"compiled_model":None}
                     execution = manifest.get("execution_evidence") or {}
+                    compiled_model = None
+                    if target == "cambricon" and isinstance(execution, Mapping):
+                        magicmind_evidence = execution.get("magicmind")
+                        if isinstance(magicmind_evidence, Mapping):
+                            input_types = magicmind_evidence.get("input_dtypes")
+                            output_types = magicmind_evidence.get("output_dtypes")
+                            compiled_model = {
+                                "interface_contract": str(magicmind_evidence.get("interface_contract") or ""),
+                                "input_dtypes": list(input_types) if isinstance(input_types, (list, tuple)) else [],
+                                "output_dtypes": list(output_types) if isinstance(output_types, (list, tuple)) else [],
+                                "precision": "fp16",
+                            }
+                    metadata["model_io"] = {"onnx":{k:onnx[k] for k in ("input_shapes","input_names","output_names","output_count") if k in onnx},"compiled_model":compiled_model}
                     metadata["execution_evidence"] = dict(execution) if isinstance(execution, Mapping) else {}
                     metadata["execution_evidence_note"] = "" if isinstance(execution, Mapping) else "可选执行证据格式无效，已忽略；文件身份核验不受影响"
                     tool = manifest.get("tool") or {}
@@ -2777,7 +2789,20 @@ class ModelArtifactService:
                 if not verdict["valid"]:
                     continue
                 metadata["magicmind_format"] = {
-                    key: verdict[key] for key in ("valid", "suffix", "legacy", "format", "chip")
+                    key: verdict[key] for key in (
+                        "valid", "suffix", "legacy", "format", "chip",
+                        "interface_contract", "input_dtypes", "output_dtypes",
+                    )
+                }
+                model_io = metadata.get("model_io") if isinstance(metadata.get("model_io"), Mapping) else {"onnx": {}}
+                metadata["model_io"] = {
+                    **dict(model_io),
+                    "compiled_model": {
+                        "interface_contract": verdict["interface_contract"],
+                        "input_dtypes": list(verdict["input_dtypes"]),
+                        "output_dtypes": list(verdict["output_dtypes"]),
+                        "precision": "fp16",
+                    },
                 }
             chip_code = str(metadata.get("chip_code") or "").strip().lower()
             artifact_id = hashlib.sha256(

@@ -28,7 +28,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 ModelKind = SimpleNamespace(kOnnx='onnx')
-DataType = SimpleNamespace(FLOAT32='float32')
+DataType = SimpleNamespace(FLOAT32='float32', FLOAT16='float16')
 model_bytes = b'MagicMind isolated entry stub'
 
 def status(ok):
@@ -44,7 +44,7 @@ class Network:
     get_input_count = get_output_count = lambda self: 1
 
     def get_input(self, index):
-        return SimpleNamespace(set_data_type=lambda dtype: status(dtype == DataType.FLOAT32))
+        return SimpleNamespace(set_data_type=lambda dtype: status(dtype == DataType.FLOAT16))
 
     get_output = get_input
 
@@ -53,11 +53,18 @@ class Builder:
         return Model()
 
 class Model:
+    def __init__(self):
+        self.types = [DataType.FLOAT16]
+
     def serialize_to_file(self, path):
         return status(Path(path).write_bytes(model_bytes) == len(model_bytes))
 
     def deserialize_from_file(self, path):
-        return status(Path(path).read_bytes() == model_bytes)
+        data = Path(path).read_bytes()
+        if data.startswith(b'legacy-fp32'):
+            self.types = [DataType.FLOAT32]
+            return status(len(data) > 0)
+        return status(data == model_bytes)
 
     def get_input_dimensions(self):
         return [SimpleNamespace(GetDims=lambda: [1, 3, 640, 640])]
@@ -67,7 +74,8 @@ class Model:
 
     get_input_names = lambda self: ['images']
     get_output_names = lambda self: ['output0']
-    get_input_data_types = get_output_data_types = lambda self: [DataType.FLOAT32]
+    get_input_data_types = lambda self: self.types
+    get_output_data_types = lambda self: self.types
 """, encoding="utf-8",
     )
     (runtime / "parser.py").write_text(
@@ -119,7 +127,25 @@ def test_magicmind_sdk_entry_runs_as_isolated_script(tmp_path, stub_sdk_python, 
     assert model.read_bytes() == b"MagicMind isolated entry stub"
     inspection = receipts[-1]
     assert inspection["deserialized"] is True
+    assert inspection["interface_contract"] == cambricon_runtime.HALF_INTERFACE_CONTRACT
+    assert inspection["input_dtypes"] == inspection["output_dtypes"] == ["float16"]
+    assert inspection["input_dtype"] == inspection["output_dtype"] == "float16"
     assert inspection["input_shape"] == [1, 3, 640, 640]
     assert inspection["output_shape"] == [1, 5, 8400]
     assert inspection["input_names"] == ["images"]
     assert inspection["output_names"] == ["output0"]
+    assert all(receipt["profile"] == cambricon_runtime.PROFILE for receipt in receipts)
+    assert all(receipt["compile_contract"] == cambricon_runtime.COMPILE_CONTRACT for receipt in receipts)
+
+    # Historical FP32 models remain inspectable under the legacy contract, but
+    # cannot satisfy the new HALF/HALF build inspection contract.
+    legacy = tmp_path / "legacy-fp32.magicmind"
+    legacy.write_bytes(b"legacy-fp32-model")
+    completed = subprocess.run(
+        [str(stub_sdk_python), "-I", str(entry), "inspect", str(legacy)],
+        cwd=tmp_path, env=environment, capture_output=True, text=True, timeout=15,
+    )
+    assert completed.returncode == 0, completed.stderr
+    legacy_receipt = cambricon_runtime.read_receipt(completed.stdout)
+    assert legacy_receipt["interface_contract"] == cambricon_runtime.LEGACY_FP32_INTERFACE_CONTRACT
+    assert legacy_receipt["input_dtypes"] == legacy_receipt["output_dtypes"] == ["float32"]

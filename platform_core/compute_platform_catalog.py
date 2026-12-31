@@ -165,7 +165,7 @@ def resolve_chip_capability(catalog, *, vendor_id, chip_id, resource):
         if not code_chip or not sdk_chip or code_chip != sdk_chip:
             return reject("not_adapted", "此 MagicMind 编译策略仅支持 MLU370 系列（mtp_372）")
         if not has_compatible_evidence(resource):
-            return reject("pending_detection", "请检测已登记的 MagicMind 1.14.2 环境")
+            return reject("pending_detection", "请检测或重新检测已登记的 MagicMind 1.14.2 环境以核验 HALF/HALF 新编译合同")
         from .cambricon_runtime import compatibility_matrix
         result.update(ready=True, status="convertible", sdk_version=VERSION,
                       constraint_id=PROFILE, allowed_precisions=["fp16"],
@@ -278,7 +278,7 @@ _CONVERSION_CHIP_SUGGESTIONS=(
     ("rknn","RK3576","rk3576","rknn-verified"),
     ("rknn","RK3588","rk3588","rknn-verified"),
     ("rknn","RK3588S","rk3588s","rknn-verified"),
-    ("cambricon","MLU370","mlu370","magicmind-mlu370-s4-fp16-v1"),
+    ("cambricon","MLU370","mlu370","magicmind-mlu370-s4-fp16-half-io-v1"),
 )
 
 

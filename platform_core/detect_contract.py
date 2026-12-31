@@ -244,6 +244,9 @@ def build_detect_contract(model, *, source_trace=None, labels=None, observed_lab
             f"输出 Shape {output_dims} 与类别数 {class_count} 的 Detect 布局不一致",
             code="DETECT_OUTPUT_CLASS_COUNT_MISMATCH",
         )
+    from .cambricon_runtime import (
+        HALF_INTERFACE_CONTRACT, MODEL_INPUT_DTYPE, MODEL_OUTPUT_DTYPE,
+    )
     contract = {
         "schema": "cambricon-detect-contract-v1",
         "task": "detect",
@@ -266,6 +269,12 @@ def build_detect_contract(model, *, source_trace=None, labels=None, observed_lab
             "board": "mlu370", "arch": "mtp_372", "sdk_version": "1.14.2",
             "compatible_boards": ["mlu370-s4", "mlu370-s8", "mlu370-x4", "mlu370-x8"],
             "precision": "fp16", "input_extents": list(SUPPORTED_EXTENTS),
+            "source_io_dtypes": ["float32"],
+            "compiled_model_interface": {
+                "contract": HALF_INTERFACE_CONTRACT,
+                "input_dtypes": [MODEL_INPUT_DTYPE],
+                "output_dtypes": [MODEL_OUTPUT_DTYPE],
+            },
         },
     }
     contract["contract_sha256"] = digest(contract)

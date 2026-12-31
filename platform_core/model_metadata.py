@@ -215,7 +215,7 @@ def model_metadata(data_dir, version, conversion_params=None, *, algorithm=None)
             ]
     params = conversion_params if isinstance(conversion_params, Mapping) else None
     if params is not None:
-        result["conversion_params"] = {key:params[key] for key in ("chip","soc_version","precision","input_width","input_height","input_size","batch","num_core","dynamic","opset","simplify","preprocessing","workspace_mb","target_environment","calibration_snapshot_id","model_output_contract","source_training_precision") if key in params}
+        result["conversion_params"] = {key:params[key] for key in ("chip","soc_version","precision","input_width","input_height","input_size","batch","num_core","dynamic","opset","simplify","preprocessing","workspace_mb","target_environment","calibration_snapshot_id","model_output_contract","source_training_precision","profile_id","compile_contract") if key in params}
         for key in ("local_vendor_id","local_chip_id","sdk_chip_code","template_id","template_version","constraint_id","resource_id","sdk_version","parameter_sources"):
             if key in params:
                 result[key]=params[key]

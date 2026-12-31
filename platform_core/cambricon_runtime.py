@@ -19,7 +19,12 @@ MLU370_CHIP_ALIASES = frozenset({
 BOARD = "mlu370-s4"  # Legacy profile board identity; historical resources keep this value.
 ARCH = "mtp_372"
 VERSION = "1.14.2"
-PROFILE = "magicmind-mlu370-s4-fp16-v1"
+HALF_INTERFACE_CONTRACT = "cambricon-mlu370-half-io-v1"
+LEGACY_FP32_INTERFACE_CONTRACT = "cambricon-mlu370-fp32-io-v1"
+MODEL_INPUT_DTYPE = "float16"
+MODEL_OUTPUT_DTYPE = "float16"
+PROFILE = "magicmind-mlu370-s4-fp16-half-io-v1"
+COMPILE_CONTRACT = HALF_INTERFACE_CONTRACT
 
 
 def normalize_mlu370_chip(value):
@@ -40,6 +45,23 @@ def require_mlu370_chip(value):
             "并使用 mtp_372 离线编译架构"
         )
     return chip
+
+
+def _magicmind_half_data_type(mm):
+    """Resolve the MagicMind 1.14.2 FP16 enum exposed by the Python binding."""
+    for name in ("FLOAT16", "HALF"):
+        value = getattr(mm.DataType, name, None)
+        if value is not None:
+            return value
+    raise RuntimeError("MagicMind 1.14.2 缺少 FP16/HALF DataType 枚举")
+
+
+def _magicmind_dtype_name(value, half_type, float32_type):
+    if value == half_type:
+        return "float16"
+    if float32_type is not None and value == float32_type:
+        return "float32"
+    return str(value).rsplit(".", 1)[-1].lower()
 CONFIG_ENV = "MC_MAGICMIND_PYTHON"
 CONTAINER_PROFILE_ENV = "MC_MAGICMIND_CONTAINER_PROFILE"
 INPUT_SHAPE = [1, 3, 640, 640]
@@ -63,7 +85,8 @@ def validate_parameters(params):
     for name, permitted in {
         "precision": "fp16", "batch": 1, "opset": 12, "dynamic": False,
         "simplify": False, "nms": False, "end2end": False, "calibration": False,
-        "profile_id": PROFILE, "mlu_arch": ARCH, "cluster_num": 1,
+        "profile_id": PROFILE, "compile_contract": COMPILE_CONTRACT,
+        "mlu_arch": ARCH, "cluster_num": 1,
     }.items():
         if name in values and (type(values[name]) is not type(permitted) or values[name] != permitted):
             raise ValueError(f"MLU370 固定转换配置不支持修改 {name}")
@@ -119,6 +142,8 @@ def compatibility_matrix():
                 "family": "yolo11", "scale": scale, "task": "detect", "classes": "1..1000",
                 "input_shape": [1, 3, extent, extent], "precision": "fp16",
                 "board": TARGET_CHIP, "arch": ARCH, "sdk_version": VERSION,
+                "interface_contract": HALF_INTERFACE_CONTRACT,
+                "input_dtypes": [MODEL_INPUT_DTYPE], "output_dtypes": [MODEL_OUTPUT_DTYPE],
                 "platform_contract": "VERIFIED_LOCAL_CONTRACT",
                 "real_sdk_compile": "SDK_REAL_NOT_VERIFIED",
                 "independent_deserialization": "SDK_REAL_NOT_VERIFIED",
@@ -254,6 +279,7 @@ def probe_toolchain():
             )
             return {
                 "available": True, "version": facts["version"], "profile": PROFILE,
+                "compile_contract": COMPILE_CONTRACT,
                 "fingerprint": facts["fingerprint"], "mode": "container",
                 "profile_id": profile["id"], "image_digest": profile["image_digest"],
                 "python_version": facts["python_version"],
@@ -270,6 +296,7 @@ def probe_toolchain():
             raise _container_error("MagicMind 检测回执动作不符",
                                    reason_code="MAGICMIND_ENTRY_UNAVAILABLE")
         return {"available": True, "version": facts["version"], "profile": PROFILE,
+                "compile_contract": COMPILE_CONTRACT,
                 "fingerprint": facts["fingerprint"], "mode": "native_python"}
     except Exception as error:  # noqa: BLE001 - probe must return structured refusal
         from .cambricon_container import CambriconContainerError
@@ -340,6 +367,7 @@ def has_compatible_evidence(resource):
     )
     if not (resource.get("mode") == "local" and isinstance(probe, dict) and probe.get("available") is True
             and probe.get("profile") == PROFILE and probe.get("version") == VERSION
+            and probe.get("compile_contract") in (None, "", COMPILE_CONTRACT)
             and re.fullmatch(r"[0-9a-f]{64}", str(probe.get("fingerprint") or "")) is not None
             and supported_family and all(value == TARGET_CHIP for value in supported_family)
             and matrix_family and all(key == TARGET_CHIP for key, _ in matrix_family)
@@ -680,6 +708,9 @@ def compile_model(onnx_path, work, resource, source_trace, run, *, verify_onnx_o
                 or inspected.get("action") != "inspect"
                 or inspected.get("fingerprint") != fingerprint
                 or inspected.get("deserialized") is not True
+                or inspected.get("interface_contract") != HALF_INTERFACE_CONTRACT
+                or inspected.get("input_dtypes") != [MODEL_INPUT_DTYPE]
+                or inspected.get("output_dtypes") != [MODEL_OUTPUT_DTYPE]
                 or inspected.get("input_shape") != contract["input"]["shape"]
                 or inspected.get("output_shape") != contract["output"]["shape"]
                 or (inspected.get("input_names") is not None
@@ -780,6 +811,8 @@ def _sdk_main():
     config = mm.BuilderConfig()
     if not config.parse_from_string(json.dumps(BUILD_CONFIG)).ok():
         raise RuntimeError("MagicMind 拒绝 MLU370 系列固定编译策略")
+    half_type = _magicmind_half_data_type(mm)
+    float32_type = getattr(mm.DataType, "FLOAT32", None)
     container_mode = os.environ.get(CONTAINER_MODE_ENV) == "1"
     if container_mode:
         identity = []
@@ -788,7 +821,7 @@ def _sdk_main():
             stat = path.stat()
             identity.append([path.name, stat.st_size])
         fingerprint = hashlib.sha256(json.dumps(
-            [version, PROFILE, sys.version, identity], sort_keys=True
+            [version, PROFILE, COMPILE_CONTRACT, sys.version, identity], sort_keys=True
         ).encode()).hexdigest()
     else:
         identity = []
@@ -796,8 +829,11 @@ def _sdk_main():
             path = Path(filename).resolve()
             stat = path.stat()
             identity.append([str(path), stat.st_size, stat.st_mtime_ns])
-        fingerprint = hashlib.sha256(json.dumps([version, PROFILE, platform.node(), identity]).encode()).hexdigest()
-    facts = {"profile": PROFILE, "version": version, "fingerprint": fingerprint, "action": action}
+        fingerprint = hashlib.sha256(json.dumps(
+            [version, PROFILE, COMPILE_CONTRACT, platform.node(), identity], sort_keys=True
+        ).encode()).hexdigest()
+    facts = {"profile": PROFILE, "compile_contract": COMPILE_CONTRACT,
+             "version": version, "fingerprint": fingerprint, "action": action}
     if container_mode:
         facts.update(container_mode=True, python_version=platform.python_version())
     if action == "build":
@@ -808,10 +844,10 @@ def _sdk_main():
             raise RuntimeError("MagicMind 解析 ONNX 失败")
         if network.get_input_count() != 1 or network.get_output_count() != 1:
             raise RuntimeError("仅支持单输入单输出检测模型")
-        if not network.get_input(0).set_data_type(mm.DataType.FLOAT32).ok():
-            raise RuntimeError("无法设置 FP32 输入")
-        if not network.get_output(0).set_data_type(mm.DataType.FLOAT32).ok():
-            raise RuntimeError("无法设置 FP32 输出")
+        if not network.get_input(0).set_data_type(half_type).ok():
+            raise RuntimeError("无法设置 FP16/HALF 输入")
+        if not network.get_output(0).set_data_type(half_type).ok():
+            raise RuntimeError("无法设置 FP16/HALF 输出")
         builder = mm.Builder()
         model = builder.build_model("mlu370_det640", network, config)
         if model is None or not model.serialize_to_file(output).ok():
@@ -824,15 +860,26 @@ def _sdk_main():
         input_dims = [list(dims.GetDims()) for dims in model.get_input_dimensions()]
         output_dims = [list(dims.GetDims()) for dims in model.get_output_dimensions()]
         input_names, output_names = list(model.get_input_names()), list(model.get_output_names())
+        input_types = list(model.get_input_data_types())
+        output_types = list(model.get_output_data_types())
+        input_dtype_names = [_magicmind_dtype_name(value, half_type, float32_type) for value in input_types]
+        output_dtype_names = [_magicmind_dtype_name(value, half_type, float32_type) for value in output_types]
+        is_half = input_types == [half_type] and output_types == [half_type]
+        is_legacy_fp32 = (float32_type is not None
+                          and input_types == [float32_type] and output_types == [float32_type])
         if (len(input_names) != 1 or len(output_names) != 1
                 or len(input_dims) != 1 or len(output_dims) != 1
                 or any(type(value) is not int or value <= 0 for value in input_dims[0])
                 or any(type(value) is not int or value <= 0 for value in output_dims[0])
-                or list(model.get_input_data_types()) != [mm.DataType.FLOAT32]
-                or list(model.get_output_data_types()) != [mm.DataType.FLOAT32]):
-            raise RuntimeError("MagicMind 产物的输入输出合同不可确认")
+                or not (is_half or is_legacy_fp32)):
+            raise RuntimeError("MagicMind 产物的输入输出 dtype 合同不可确定")
+        interface_contract = (HALF_INTERFACE_CONTRACT if is_half
+                              else LEGACY_FP32_INTERFACE_CONTRACT)
         facts.update(deserialized=True, input_shape=input_dims[0], output_shape=output_dims[0],
-                     input_names=input_names, output_names=output_names)
+                     input_names=input_names, output_names=output_names,
+                     input_dtypes=input_dtype_names, output_dtypes=output_dtype_names,
+                     input_dtype=input_dtype_names[0], output_dtype=output_dtype_names[0],
+                     interface_contract=interface_contract)
     elif action != "probe" or paths:
         raise ValueError("未知的 MagicMind 执行动作")
     print(SDK_RECEIPT + json.dumps(facts))

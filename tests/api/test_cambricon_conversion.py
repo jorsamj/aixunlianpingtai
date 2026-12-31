@@ -223,6 +223,17 @@ def test_mlu370_uses_the_same_evidence_for_detection_preview_and_durable_admissi
         api.v39_create_deploy_job("p1", api.DeployJobReq(**request))
     assert not jobs and not repository.created
 
+    selected_resource = dict(resource, cambricon_probe={
+        **resource["cambricon_probe"], "profile": "magicmind-mlu370-s4-fp16-v1",
+    })
+    stale = api.v39_resolve_conversion("p1", api.DeployJobReq(**request))
+    assert stale["ready"] is False and stale["status"] == "pending_detection"
+    assert "重新检测" in " ".join(stale["errors"])
+    with pytest.raises(api.HTTPException) as stale_create:
+        api.v39_create_deploy_job("p1", api.DeployJobReq(**request))
+    assert stale_create.value.status_code == 400
+    assert not jobs and not repository.created
+
     selected_resource = resource
     for name, kwargs, message in (
         ("multi-class-mismatch.onnx", {"output_shape": [1, 6, 8400], "task": "detect"}, "类别"),
@@ -326,7 +337,9 @@ def test_magicmind_worker_records_reloaded_model_and_keeps_board_gate(tmp_path, 
                 (cwd / "mlu370-s4-fp16.magicmind").write_bytes(b"isolated MagicMind SDK stub")
         else:
             assert action == "inspect"
-            facts.update(deserialized=True, input_shape=mm.INPUT_SHAPE, output_shape=mm.OUTPUT_SHAPE)
+            facts.update(deserialized=True, input_shape=mm.INPUT_SHAPE, output_shape=mm.OUTPUT_SHAPE,
+                         interface_contract=mm.HALF_INTERFACE_CONTRACT,
+                         input_dtypes=["float16"], output_dtypes=["float16"])
             if sdk_result == "different_environment":
                 facts["fingerprint"] = "b" * 64
         return mm.SDK_RECEIPT + json.dumps(facts)
@@ -348,7 +361,11 @@ def test_magicmind_worker_records_reloaded_model_and_keeps_board_gate(tmp_path, 
     assert job["params"]["sdk_chip_code"] == mm.TARGET_CHIP
     assert job["params"]["mlu_arch"] == mm.ARCH
     assert job["params"]["profile_id"] == mm.PROFILE
-    assert job["execution_evidence"]["magicmind"]["deserialized"] is True
+    assert job["params"]["compile_contract"] == mm.COMPILE_CONTRACT
+    magicmind_evidence = job["execution_evidence"]["magicmind"]
+    assert magicmind_evidence["deserialized"] is True
+    assert magicmind_evidence["interface_contract"] == mm.HALF_INTERFACE_CONTRACT
+    assert magicmind_evidence["input_dtypes"] == magicmind_evidence["output_dtypes"] == ["float16"]
     assert job["runtime_verified"] is False
     assert conversion_outcome(job).value == "BLOCKED_BY_HARDWARE"
     artifact = tmp_path / "artifacts" / "mlu370-s4-fp16.magicmind"

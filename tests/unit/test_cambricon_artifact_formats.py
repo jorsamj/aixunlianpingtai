@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from platform_core import cambricon_runtime as mm
 from platform_core.cambricon_artifact import (
     MAGICMIND_OUTPUT_NAME, verify_magicmind_artifact, magicmind_publish_block,
 )
@@ -96,7 +97,10 @@ def test_discovery_keeps_legacy_names_and_rejects_unevidenced_suffixes(tmp_path)
         rec = file_record(output)
         execution = {}
         if evidenced:
-            execution = {"magicmind": _evidence(name, payload)}
+            interface = ({"interface_contract": mm.HALF_INTERFACE_CONTRACT,
+                          "input_dtypes": ["float16"], "output_dtypes": ["float16"]}
+                         if job_id == "job-mlu370" else {})
+            execution = {"magicmind": _evidence(name, payload, **interface)}
         job = {
             "id": job_id, "target": "cambricon", "status": "blocked_by_hardware",
             "source_id": "version::a1::v1", "source_meta": {"algorithm_id": "a1", "version_id": "v1"},
@@ -117,6 +121,11 @@ def test_discovery_keeps_legacy_names_and_rejects_unevidenced_suffixes(tmp_path)
         f"p1:a1:v1:cambricon:mlu370:{hashlib.sha256(b'mlu370-bytes').hexdigest()}".encode()
     ).hexdigest()[:32]
     assert by_name["mlu370-new.magicmind"]["metadata"]["magicmind_format"]["valid"] is True
+    assert by_name["mlu370-new.magicmind"]["metadata"]["magicmind_format"]["interface_contract"] == mm.HALF_INTERFACE_CONTRACT
+    assert by_name["mlu370-new.magicmind"]["metadata"]["magicmind_format"]["input_dtypes"] == ["float16"]
+    assert by_name["mlu370-new.magicmind"]["metadata"]["magicmind_format"]["output_dtypes"] == ["float16"]
+    assert by_name["mlu370-new.magicmind"]["metadata"]["model_io"]["compiled_model"]["input_dtypes"] == ["float16"]
+    assert by_name["model.magicmind"]["metadata"]["magicmind_format"]["interface_contract"] == mm.LEGACY_FP32_INTERFACE_CONTRACT
     assert by_name["model.mm_model"]["source_path"].endswith("model.mm_model")
     assert by_name["model.mm_model"]["sha256"] == hashlib.sha256(b"legacy-model-bytes").hexdigest()
     for row in discovered:

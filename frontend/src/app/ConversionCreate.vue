@@ -628,7 +628,7 @@ watch(formSignature,scheduleResolve);
       <div v-if="target==='cambricon'" class="magicmind-profile">
        <strong>MLU370 离线编译</strong>
        <span>MLU370 系列 · mtp_372 · 640 / 800 静态输入 · 批量 1</span>
-       <span>FP16 编译 · FP32 输入与输出 · 生成 .magicmind</span>
+       <span>FP16 编译 · FP16 输入与输出 · 生成 .magicmind</span>
        <small>产物可归档下载，板端推理与正式交付仍需验证。</small>
        <router-link v-if="!cambriconChoices.length" :to="{name:'conversion-environment',params:{projectId}}">
         查看转换资源与重新检测

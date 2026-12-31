@@ -11,6 +11,11 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Mapping
 
+from .cambricon_runtime import (
+    HALF_INTERFACE_CONTRACT, LEGACY_FP32_INTERFACE_CONTRACT,
+    MODEL_INPUT_DTYPE, MODEL_OUTPUT_DTYPE,
+)
+
 MAGICMIND_OUTPUT_NAME = "mlu370-s4-fp16.magicmind"
 MAGICMIND_SUFFIXES = frozenset({".magicmind", ".mm_model", ".mm"})
 MAGICMIND_LEGACY_SUFFIXES = frozenset({".mm_model", ".mm"})
@@ -22,6 +27,30 @@ SDK_VERSION = "1.14.2"
 def _normalized_chip(value: Any) -> str:
     from .cambricon_runtime import normalize_mlu370_chip
     return normalize_mlu370_chip(value)
+
+
+_DTYPE_ALIASES = {
+    "float16": "float16", "fp16": "float16", "half": "float16", "f16": "float16",
+    "float32": "float32", "fp32": "float32", "float": "float32", "f32": "float32",
+}
+
+
+def _normalized_dtype(value: Any) -> str:
+    text = str(value or "").strip().lower()
+    return _DTYPE_ALIASES.get(text, text)
+
+
+def _dtype_field(evidence: Mapping[str, Any], plural: str, singular: str) -> tuple[bool, list[str]]:
+    if plural in evidence and evidence.get(plural) is not None:
+        raw = evidence.get(plural)
+        if isinstance(raw, str):
+            raw = [raw]
+        if not isinstance(raw, (list, tuple)) or not raw:
+            return True, []
+        return True, [_normalized_dtype(item) for item in raw]
+    if singular in evidence and evidence.get(singular) not in (None, ""):
+        return True, [_normalized_dtype(evidence.get(singular))]
+    return False, []
 
 
 def verify_magicmind_artifact(
@@ -63,9 +92,44 @@ def verify_magicmind_artifact(
     evidence = next((item for item in evidence_candidates
                      if isinstance(item, Mapping) and isinstance(item.get("magicmind"), Mapping)), {})
     magicmind = evidence.get("magicmind") if isinstance(evidence, Mapping) else None
+    interface_contract = LEGACY_FP32_INTERFACE_CONTRACT
+    input_dtypes: list[str] = []
+    output_dtypes: list[str] = []
     if not isinstance(magicmind, Mapping):
         reasons.append("缺少 MagicMind 独立反序列化证据")
     else:
+        declared_contract = str(
+            magicmind.get("interface_contract") or magicmind.get("compile_contract") or ""
+        ).strip().lower()
+        input_present, input_dtypes = _dtype_field(magicmind, "input_dtypes", "input_dtype")
+        output_present, output_dtypes = _dtype_field(magicmind, "output_dtypes", "output_dtype")
+        if declared_contract not in {
+            "", HALF_INTERFACE_CONTRACT, LEGACY_FP32_INTERFACE_CONTRACT,
+        }:
+            reasons.append("MagicMind 产物接口合同标记无效")
+        elif input_present != output_present or (input_present and (not input_dtypes or not output_dtypes)):
+            reasons.append("MagicMind 产物输入输出 dtype 证据不完整")
+        elif not input_present:
+            if declared_contract == HALF_INTERFACE_CONTRACT:
+                reasons.append("MagicMind HALF 合同缺少反序列化输入输出 dtype 证据")
+            else:
+                interface_contract = LEGACY_FP32_INTERFACE_CONTRACT
+        else:
+            is_half = (input_dtypes == [MODEL_INPUT_DTYPE]
+                       and output_dtypes == [MODEL_OUTPUT_DTYPE])
+            is_legacy = input_dtypes == ["float32"] and output_dtypes == ["float32"]
+            if is_half:
+                if declared_contract == LEGACY_FP32_INTERFACE_CONTRACT:
+                    reasons.append("MagicMind HALF dtype 与历史 FP32 接口合同标记冲突")
+                else:
+                    interface_contract = HALF_INTERFACE_CONTRACT
+            elif is_legacy:
+                if declared_contract == HALF_INTERFACE_CONTRACT:
+                    reasons.append("MagicMind 历史 FP32 dtype 与 HALF 接口合同标记冲突")
+                else:
+                    interface_contract = LEGACY_FP32_INTERFACE_CONTRACT
+            else:
+                reasons.append("MagicMind 产物输入输出 dtype 不符合新 HALF/HALF 或历史 FP32 合同")
         if magicmind.get("deserialized") is not True:
             reasons.append("MagicMind 独立反序列化未通过")
         version = str(magicmind.get("version") or metadata.get("sdk_version") or "").strip()
@@ -97,6 +161,9 @@ def verify_magicmind_artifact(
         "legacy": suffix in MAGICMIND_LEGACY_SUFFIXES,
         "format": "magicmind" if suffix in MAGICMIND_SUFFIXES else "",
         "chip": next(iter(chips)) if len(chips) == 1 and "" not in chips else "",
+        "interface_contract": interface_contract,
+        "input_dtypes": list(input_dtypes),
+        "output_dtypes": list(output_dtypes),
     }
 
 

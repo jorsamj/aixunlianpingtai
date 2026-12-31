@@ -759,7 +759,9 @@ def test_cambricon_runtime_keeps_native_and_binds_container_probe_build_inspect_
                         "artifact_sha256": hashlib.sha256(b"model-bytes").hexdigest()}
             return {"action": "inspect", "fingerprint": probe["fingerprint"],
                     "deserialized": True, "input_shape": mm.INPUT_SHAPE,
-                    "output_shape": mm.OUTPUT_SHAPE, "runner_protocol": cc.RUNNER_PROTOCOL}
+                    "output_shape": mm.OUTPUT_SHAPE, "runner_protocol": cc.RUNNER_PROTOCOL,
+                    "interface_contract": mm.HALF_INTERFACE_CONTRACT,
+                    "input_dtypes": ["float16"], "output_dtypes": ["float16"]}
 
     monkeypatch.setattr(cc, "ContainerRunnerClient", FakeClient)
     from platform_core import cambricon_permissions as cp
@@ -818,6 +820,8 @@ def test_cambricon_native_compile_model_has_no_execution_timeout(tmp_path, monke
         return mm.SDK_RECEIPT + json.dumps({
             "profile": mm.PROFILE, "version": mm.VERSION, "action": "inspect",
             "fingerprint": "f" * 64, "deserialized": True,
+            "interface_contract": mm.HALF_INTERFACE_CONTRACT,
+            "input_dtypes": ["float16"], "output_dtypes": ["float16"],
             "input_shape": mm.INPUT_SHAPE, "output_shape": mm.OUTPUT_SHAPE,
             "input_names": ["images"], "output_names": ["output0"]})
 
