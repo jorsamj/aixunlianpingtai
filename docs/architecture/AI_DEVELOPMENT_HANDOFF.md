@@ -1,5 +1,15 @@
 # AI 开发接续入口
 
+## 2027-01-01 · 算能 BM1688 FP16 独立源 ONNX 对照与绑定风险继续贯通（基线 `40cc8991d`）
+
+- **实现提交**：`d621680aa`（唯一开发分支 `feature/external-algorithm-publishing`；`VERSION.txt` 保持 `42.24.615`，四份受保护未跟踪文档、AGENTS、CI workflow 与 PR 状态未改）。仅处理算能 BM1688 FP16，不改寒武纪或其他厂商。
+- **独立源对照与 TOP 解耦**：TOP 正常通过时不生成 TOP 失败 supplemental；仅真实存在同一 attempt 的历史 TOP 失败补充证据时才保留并核对。解除独立源 ONNX 对照对 supplemental 的依赖：使用同一 job/attempt 的源 ONNX、冻结确定性输入、BMODEL 与可核验最终输出，输出 `sophon-fp16-source-frozen-input-v1` 证据；不伪造样本或证据。复用 `rgb-gradient` 模拟输出前核对样本、输入、BMODEL、输出身份，不一致禁止复用；仅转换验证阶段可对合法输入重新模拟，风险确认后不重编译/不重跑模拟/不新建任务/不启用远端权重。
+- **TPU IR 参考缺失分支**：真正缺失/已清理的 TPU IR NPZ 且 BMODEL/源/输入/产物身份可信时记录 TPU 依赖检查未执行并继续独立 BMODEL 模拟/源 ONNX 最终核验；空文件、损坏 NPZ、符号链接/目录路径、BModel/源/输入身份变化、标签/检测输出合同不明仍阻断。历史 `sophon_top_supplemental.json` 继续按原合同校验。
+- **输出比较与直接 ONNX 证据**：`compare_sophon_outputs` 左右分别独立绑定输出后按同一源 ONNX 输出配对，支持两侧最终键名不同，保留原归档记录/摘要/真实键名/映射选择依据，并在规范化临时视图时保留 `compare_all` 中间层成员，不按 `_f32`、顺序、shape 或数值猜键。直接导入 ONNX 不要求 PT 导出回执；复用权威来源/摘要/标签顺序/label_binding/ONNX 元数据 names/output_contract 证据，缺项明确列出并阻断，禁止按 `[1,8,8400]` 推断标签。
+- **风险确认链路**：`sophon_risk_continuation._verify_full`/归档允许无 supplemental 的真实独立对照证据（校验冻结输入、协议/样本输入输出绑定、来源与诊断一致），有历史 supplemental 时继续按原合同校验；沿用同 attempt 归档、既有 `ModelArtifactService` 登记、下载与既有新畅联单权重发送门禁。新贯通回归从真实 TOP 通过、无 supplemental、TPU 双别名竞争、实际独立源对照纯数值差异，走到风险确认、同 attempt 归档登记下载及发布替身仅一次指定权重写入；并覆盖错 attempt、缺冻结输入身份、缺协议/缺标签证据、损坏/缺失/篡改身份阻断。
+- **本地验证（LOCALLY_VERIFIED）**：`python -m pytest` 定向套件（新 `test_sophon_independent_source_continuation.py` + 既有 Sophon 绑定/风险/映射/数值/保留/候选/补充/转换/质量续转/低概率及 `test_deployment_artifact_visibility.py`）**270 passed, 2 skipped**；`test_remote_conversion_transport.py` + `test_conversion_tasks.py` + `test_sophon_quality_continuation.py` **79 passed**；`py_compile` 与 `git diff --check` 通过（Windows 隔离替身）。`test_sophon_artifact_retention.py` 中原 3 个旧“数值差异应失败”断言已按基线实际 `NUMERIC_DIFFERENCES_RECORDED` 候选语义更新，TPU 缺失/损坏分支断言已按新合同区分。
+- **未验/边界**：真实 TPU-MLIR 1.30.2 SDK 编译/独立反序列化保持 `SDK_REAL_NOT_VERIFIED`，真实 BM1688 板端保持 `HARDWARE_PENDING`；未操作 A800、双 4070、生产数据/服务，未真实发送新畅联；真实新畅联单权重外发与现场同 job/attempt 产物仍待独立验证。本轮最终推送 SHA 的 GitHub CI 仅在推送后按准确 SHA 查询一次并如实记录。
+
 ## 2026-12-31 · MLU370 新 MagicMind HALF 输入输出合同（基线 `2e3fc6507`）
 
 - **新合同与代码**：`platform_core/cambricon_runtime.py` 将新产物合同切换为 MagicMind 接口 `input_dtypes=HALF`、`output_dtypes=HALF`（优先 `DataType.FLOAT16`，兼容绑定枚举名 `HALF`，通过 `network.get_input(0)/get_output(0).set_data_type` 设置），保留 `force_float16`、`mlu370 -> mtp_372`、640/800、`.magicmind` 命名与源 PT/ONNX FP32 校验；新增 `HALF_INTERFACE_CONTRACT="cambricon-mlu370-half-io-v1"`、`PROFILE="magicmind-mlu370-s4-fp16-half-io-v1"`、`COMPILE_CONTRACT` 并写入 detect contract/params/metadata。反序列化同时校验读写 dtype 并输出 `input_dtypes`/`output_dtypes`/`input_dtype`/`output_dtype`/`interface_contract`；新编译仅接受 HALF/HALF，独立脚本 inspect 仍可读取历史 FP32 模型并按历史合同报告。`cambricon_container`/`cambricon_artifact`/`model_artifact_metadata` 同步：新旧模型按 dtype/合同分离，历史 FP32 元数据/摘要/原件不改且继续通过历史校验，新模型记录真实 HALF dtype；`ConversionCreate.vue` 新合同提示更新为 FP16 输入输出。
