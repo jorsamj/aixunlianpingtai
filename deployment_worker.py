@@ -753,12 +753,13 @@ def verify_sophon_pt_class_identity(source_trace: dict, observed_names, *, is_pt
     return 'matched'
 
 
-def inspect_sophon_model(model, *, python, tool, chip, cwd, log_file, env, timeout):
+def inspect_sophon_model(model, *, python, tool, chip, cwd, log_file, env, timeout=None):
     import re
 
+    del timeout  # conversion inspection has no execution deadline
     artifact = file_record(model)
     info = run_cmd(tool_argv(python, "model_tool", tool, "--info", str(model)),
-                   cwd, log_file, env=env, timeout=min(timeout, 30), stage="Sophon model_tool --info")
+                   cwd, log_file, env=env, timeout=None, stage="Sophon model_tool --info")
     observed_chips = set(re.findall(r"\b(?:bm|cv)\d+[a-z]*\b", info.lower()))
     if observed_chips != {chip}:
         raise ConversionError("SOPHON_MODEL_CHIP_MISMATCH", "BMODEL结构检查未确认唯一目标芯片",
@@ -767,10 +768,11 @@ def inspect_sophon_model(model, *, python, tool, chip, cwd, log_file, env, timeo
 
 
 def verify_sophon_top_failure(error, *, onnx, onnx_identity, mlir, name, baseline, top_output, labels,
-                              preprocessing, shape, environment, sdk_env, timeout, log_file):
+                              preprocessing, shape, environment, sdk_env, timeout=None, log_file):
     from platform_core.deployment import sophon_numeric as numeric
     import numpy as np
 
+    del timeout  # TOP comparison has no execution deadline
     tools, py = environment["tools"], environment["python_path"]
     if (error.returncode != 1 or not labels or not is_sophon_1302_compatible(environment.get("version"))
             or not tools.get("model_runner") or not tools.get("npz_tool")):
@@ -789,11 +791,11 @@ def verify_sophon_top_failure(error, *, onnx, onnx_identity, mlir, name, baselin
     if records["onnx"] != onnx_identity:
         raise ValueError("源 ONNX 在官方验证期间发生变化")
 
-    def sdk_command(role, *arguments, stage):
+    def sdk_command(role, *arguments, stage, timeout=None):
         return run_cmd(tool_argv(py, role, tools[role], *arguments), cwd, log_file,
-                       env=sdk_env, timeout=min(timeout, 300), stage=stage)
+                       env=sdk_env, timeout=timeout, stage=stage)
 
-    help_text = sdk_command("model_runner", "--help", stage="Sophon TOP runner 预检")
+    help_text = sdk_command("model_runner", "--help", stage="Sophon TOP runner 预检", timeout=20)
     if not all(re.search(rf"(?<![\w-]){option}(?![\w-])", help_text) for option in ("--input", "--model", "--output")):
         raise ValueError("SDK 未声明 TOP runner 所需参数")
     session, contract = numeric.detector_contract(onnx, labels=labels, preprocessing=preprocessing, shape=shape)
@@ -949,15 +951,14 @@ def resume_sophon_bmodel(onnx, work, resource, params, log_file, *, toolchain, r
     reference_record = candidate["tpu_reference"]
     top_reference = work / candidate["top_reference"]["name"]
     baseline = work / candidate["input"]["name"]
-    timeout = max(1, min(int(params.get("timeout") or 1200), 1200))
     artifact, info = inspect_sophon_model(model, python=python, tool=tools["model_tool"], chip=params["chip"],
-                                         cwd=work, log_file=log_file, env=sdk_env, timeout=timeout)
+                                         cwd=work, log_file=log_file, env=sdk_env, timeout=None)
     if artifact != candidate["artifact"]:
         raise ValueError("复制后的 BMODEL 与候选摘要不一致")
 
     def command(role, *args, stage):
         return run_cmd(tool_argv(python, role, tools[role], *args), work, log_file, env=sdk_env,
-                       timeout=timeout if role == "model_runner" else min(timeout, 300), stage=stage)
+                       timeout=None, stage=stage)
 
     def simulate(sample_id, input_file):
         output = work / f"sophon_resumed_{sample_id}.npz"
@@ -1109,7 +1110,10 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
     environment = verified_toolchain if verified_toolchain is not None else require_sophon_toolchain(resource, chip=params["chip"], precision=params["precision"])
     tools, py = environment["tools"], environment["python_path"]
     sdk_env = environment.get("subprocess_env") or sophon_subprocess_env(resource, python_path=py)
-    def stage_command(role, *arguments, stage, deadline):
+    def stage_command(role, *arguments, stage, deadline=None):
+        # ``deadline`` is only honored for an explicit SDK capability probe
+        # (e.g. ``--help``). Conversion/compile/simulate/compare stages call
+        # this without a deadline so they have no execution wall-clock limit.
         if stage_update is not None:
             stage_update(stage)
         return run_cmd(tool_argv(py, role, tools[role], *arguments), out_dir, log_file,
@@ -1140,7 +1144,6 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
     quality_warning = None
     post_compile_differences = []
     unfinished_verifications = []
-    timeout = max(1, min(int(params.get("timeout") or 3600), 14400))
     reference_supported = environment.get("reference_supported") is True
     reference_available = environment.get("offline_reference_available") is True
     if reference_supported and not (reference_available and environment.get("numeric_compare_verified") is True):
@@ -1200,7 +1203,7 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
     tpu_compare_mapping = None
     bmodel_mapping = None
     try:
-        stage_command("model_transform", *transform_args, deadline=timeout, stage="Sophon model_transform")
+        stage_command("model_transform", *transform_args, stage="Sophon model_transform")
         file_record(mlir)
     except (subprocess.TimeoutExpired, ConversionCommandTimeout) as error:
         raise ConversionError("SOPHON_TRANSFORM_TIMEOUT", "算能 MLIR 转换或验证超时",
@@ -1216,7 +1219,7 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
             supplemental = verify_sophon_top_failure(
                 error, onnx=onnx, onnx_identity=onnx_identity, mlir=mlir, name=name, baseline=reference_input,
                 top_output=reference_output, labels=list(verified_detect_labels), preprocessing=params["preprocessing"],
-                shape=[1, 3, height, width], environment=environment, sdk_env=sdk_env, timeout=timeout, log_file=log_file,
+                shape=[1, 3, height, width], environment=environment, sdk_env=sdk_env, timeout=None, log_file=log_file,
             )
             write_json_atomic(supplemental_path, supplemental)
         except Exception as verification_error:
@@ -1316,7 +1319,7 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
         append_log(log_file, "Sophon 官方源码已核对：使用原 test_input，仅保留本次 TPU/BMODEL 输出供独立复核。")
 
     inspection_args = dict(python=py, tool=tools["model_tool"], chip=params["chip"],
-                           cwd=out_dir, log_file=log_file, env=sdk_env, timeout=timeout)
+                           cwd=out_dir, log_file=log_file, env=sdk_env, timeout=None)
     split_evidence = None
     tpu_mapping = None
     bmodel_mapping = None
@@ -1389,7 +1392,7 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
 
     try:
         deploy_stdout = stage_command(
-            "model_deploy", *deploy_args, deadline=timeout,
+            "model_deploy", *deploy_args,
             stage="Sophon BMODEL 编译及 TPU IR 验证" if split_simulation else "Sophon model_deploy")
         path_flags = {"--mlir", "--model", "--test_input", "--test_reference"}
         sanitized_args, skip_next = [], False
@@ -1548,7 +1551,7 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
                 tpu_ir_report, tpu_compare_mapping = compare_sophon_outputs(
                     onnx, tpu_output, reference_output,
                     command=lambda *args, **kwargs: stage_command(
-                        *args, **kwargs, deadline=min(timeout, 300)),
+                        *args, **kwargs),
                     required_outputs=list(source_contract),
                     tolerance="0.99,0.90" if sdk_precision == "F16" else "0.99,0.99",
                     stage="Sophon TPU IR 官方数值比较",
@@ -1569,7 +1572,7 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
         model_output.unlink(missing_ok=True)
         try:
             stage_command("model_runner", "--input", str(reference_input), "--model", str(model),
-                          "--output", str(model_output), deadline=min(timeout, 1200), stage="Sophon BMODEL 模拟推理")
+                          "--output", str(model_output), stage="Sophon BMODEL 模拟推理")
         except ConversionCommandTimeout as error:
             if error.scope_stopped:
                 try:
@@ -1608,7 +1611,7 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
                     model_output, tpu_output, required_outputs=[output.name for output in graph.output],
                     onnx=onnx,
                     command=lambda *args, **kwargs: stage_command(
-                        *args, **kwargs, deadline=min(timeout, 300)),
+                        *args, **kwargs),
                     allow_additional_outputs=compare_all_requested,
                     semantic_confirmed=bool(verified_detect_labels), return_mapping=True,
                     differences=post_compile_differences,
@@ -1666,7 +1669,7 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
             output_file = out_dir / f"sophon_fp16_{sample_id}.npz"
             output_file.unlink(missing_ok=True)
             stage_command("model_runner", "--input", str(input_file), "--model", str(model),
-                          "--output", str(output_file), deadline=min(timeout, 1200),
+                          "--output", str(output_file),
                           stage=f"Sophon FP16 源 ONNX 对照 {sample_id}")
             return output_file
 
@@ -1990,7 +1993,7 @@ def build_rockchip(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: 
     cmd=[py,str(runner),'--onnx',str(onnx),'--output',str(out),'--chip',chip,'--precision',precision,'--mean',mean,'--std',std]
     if dataset_txt: cmd += ['--dataset',str(dataset_txt)]
     try:
-        run_cmd(cmd, out_dir, log_file, timeout=int(params.get('timeout') or 3600))
+        run_cmd(cmd, out_dir, log_file)
     except Exception as error:
         raise classify_rknn_conversion_failure(error) from error
     file_record(out)  # Includes nonempty artifact verification.

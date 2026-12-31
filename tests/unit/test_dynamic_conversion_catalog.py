@@ -177,12 +177,17 @@ def test_generic_rknn_worker_uses_verified_new_sdk_target(tmp_path,monkeypatch):
     source=tmp_path/"model.onnx";source.write_bytes(b"onnx")
     monkeypatch.setattr(worker,"preflight_vendor_tool",lambda *a:None)
     commands=[]
+    observed_timeouts=[]
     def run(argv,*a,**k):
-        commands.append(argv);Path(argv[argv.index("--output")+1]).write_bytes(b"compiled-rknn-fixture")
+        commands.append(argv);observed_timeouts.append(k.get("timeout"))
+        Path(argv[argv.index("--output")+1]).write_bytes(b"compiled-rknn-fixture")
         return ""
     monkeypatch.setattr(worker,"run_cmd",run)
-    result=worker.build_rockchip(source,tmp_path,{},{"chip":"rk3588","precision":"fp16","constraint_id":"rknn-verified"},None,tmp_path/"log")
+    result=worker.build_rockchip(source,tmp_path,{},{"chip":"rk3588","precision":"fp16",
+        "constraint_id":"rknn-verified","timeout":1},None,tmp_path/"log")
     assert result.is_file() and commands[0][commands[0].index("--chip")+1]=="rk3588"
+    # Legacy params.timeout=1 no longer caps RKNN compilation.
+    assert observed_timeouts==[None]
 
 def test_atlas_remote_health_soc_evidence_is_used_without_external_mapping():
     data={"vendors":[{"id":"atlas","name":"Atlas","template_id":"atlas-atc"}],

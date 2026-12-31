@@ -29,12 +29,14 @@ def _fixture(tmp_path, *, tpu_mode="equal", with_supplemental=False):
     actions = []
     compares = []
     fp16_calls = []
+    observed_timeouts = []
     log = out / "convert.log"
 
     def arg(argv, flag):
         return Path(argv[argv.index(flag) + 1])
 
     def run(argv, *a, **kw):
+        observed_timeouts.append(kw.get("timeout"))
         if "--model_def" in argv:
             actions.append("transform")
             arg(argv, "--mlir").write_text('module.weight_file = "fixture_top_weights.npz"',
@@ -77,10 +79,12 @@ def _fixture(tmp_path, *, tpu_mode="equal", with_supplemental=False):
            "offline_reference_available": True, "numeric_compare_verified": True,
            "separate_bmodel_simulation": True,
            "artifact_retention": {"supported": True, **SOPHON_RETENTION_1302}}
-    params = {"chip": "bm1688", "input_height": 32, "input_width": 32, "precision": "fp16"}
+    params = {"chip": "bm1688", "input_height": 32, "input_width": 32, "precision": "fp16",
+              "timeout": 1}
     return {
         "out": out, "onnx": onnx, "log": log, "env": env, "params": params,
         "run": run, "actions": actions, "compares": compares, "fp16_calls": fp16_calls,
+        "observed_timeouts": observed_timeouts,
         "expected": expected, "monkey": monkeypatch_holder,
     }
 
@@ -100,6 +104,11 @@ def test_alias_competition_without_trusted_mapping_continues_only_independent_ch
         # BModel simulator ran; the comparisons depending on the ambiguous TPU NPZ did not.
         assert fixture["actions"] == ["transform", "deploy", "simulate"]
         assert fixture["compares"] == []
+        # Legacy params.timeout=1 does not cap transform/deploy/simulate/
+        # structure-check stages; the first 20s value is only the explicit
+        # model_runner --help capability probe, all conversion stages are None.
+        assert fixture["observed_timeouts"][0] == 20
+        assert all(value is None for value in fixture["observed_timeouts"][1:])
         assert not (fixture["out"] / "sophon_validation.json").exists()
         candidate = json.loads((fixture["out"] / "sophon_candidate.json").read_text(encoding="utf-8"))
         assert candidate["status"] == "CANDIDATE"
