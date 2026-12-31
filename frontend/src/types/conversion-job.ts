@@ -112,6 +112,7 @@ export interface DeployResource {
   error_code?: string;
   cambricon_probe?: Record<string, unknown>;
   execution_identity?: Record<string, unknown>;
+  compatibility_matrix?: {schema?: string; items?: Array<Record<string, unknown>>};
   version?: string;
   builtin?: boolean;
   base_url?: string;
@@ -477,6 +478,7 @@ export interface ConversionJobDetail {
   sophon_diagnostic_available?: boolean;
   sophon_quality_continuation?: SophonQualityContinuation;
   sophon_quality_warning?: SophonNumericQualityWarning;
+  numeric_quality_warning?: SophonNumericQualityWarning;
   sophon_candidate?: SophonCandidateProjection;
   quality_continuation?: SophonQualityContinuationJobRef;
   source_trace?: Record<string, unknown>;

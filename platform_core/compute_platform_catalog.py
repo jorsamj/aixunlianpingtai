@@ -161,8 +161,10 @@ def resolve_chip_capability(catalog, *, vendor_id, chip_id, resource):
             return reject("not_adapted", "此 MagicMind 编译策略仅支持 MLU370-S4")
         if not has_compatible_evidence(resource):
             return reject("pending_detection", "请检测已登记的 MagicMind 1.14.2 环境")
+        from .cambricon_runtime import compatibility_matrix
         result.update(ready=True, status="convertible", sdk_version=VERSION,
-                      constraint_id=PROFILE, allowed_precisions=["fp16"])
+                      constraint_id=PROFILE, allowed_precisions=["fp16"],
+                      compatibility_matrix=compatibility_matrix())
         return result
     if sdk not in supported:
         return reject("not_convertible","当前SDK未声明支持所选目标芯片")
@@ -298,7 +300,8 @@ def conversion_catalog_metadata(catalog, *, resources):
         capabilities[chip["id"]]={"sdk_ready":fact["ready"],"status":fact["status"],
                                   "status_label":conversion_chip_status_label(fact["status"]),
                                   "allowed_precisions":fact["allowed_precisions"],
-                                  "errors":fact["errors"],"resources":facts,"constraint_id":fact.get("constraint_id","")}
+                                  "errors":fact["errors"],"resources":facts,"constraint_id":fact.get("constraint_id",""),
+                                  "compatibility_matrix":fact.get("compatibility_matrix")}
     return {"chip_suggestions":suggestions,"chip_capabilities":capabilities}
 
 

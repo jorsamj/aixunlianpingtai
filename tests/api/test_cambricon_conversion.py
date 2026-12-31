@@ -17,19 +17,20 @@ def probe_fixture():
     return {"available": True, "version": mm.VERSION, "profile": mm.PROFILE, "fingerprint": "a" * 64}
 
 
-def write_isolated_onnx(path, *, output_shape=mm.OUTPUT_SHAPE, task="detect"):
+def write_isolated_onnx(path, *, output_shape=mm.OUTPUT_SHAPE, task="detect", names="{0: 'car'}",
+                        input_shape=mm.INPUT_SHAPE, input_name="images", output_name="output0"):
     import onnx
     from onnx import TensorProto, helper
 
     graph = helper.make_graph(
-        [helper.make_node("ConstantOfShape", ["shape"], ["output0"])],
+        [helper.make_node("ConstantOfShape", ["shape"], [output_name])],
         "isolated_fp32_contract",
-        [helper.make_tensor_value_info("images", TensorProto.FLOAT, mm.INPUT_SHAPE)],
-        [helper.make_tensor_value_info("output0", TensorProto.FLOAT, output_shape)],
+        [helper.make_tensor_value_info(input_name, TensorProto.FLOAT, input_shape)],
+        [helper.make_tensor_value_info(output_name, TensorProto.FLOAT, output_shape)],
         [helper.make_tensor("shape", TensorProto.INT64, [3], output_shape)],
     )
     model = helper.make_model(graph, ir_version=7, opset_imports=[helper.make_opsetid("", 12)])
-    helper.set_model_props(model, {"task": task, "description": "YOLO11s test graph", "names": "{0: 'car'}"})
+    helper.set_model_props(model, {"task": task, "description": "YOLO11s test graph", "names": names})
     onnx.save_model(model, path)
 
 
@@ -69,18 +70,53 @@ def test_mlu370_uses_the_same_evidence_for_detection_preview_and_durable_admissi
     assert not jobs and not repository.created
 
     selected_resource = resource
-    for name, shape, task, message in (
-        ("multi-class.onnx", [1, 6, 8400], "detect", "FP32"),
-        ("wrong-task.onnx", mm.OUTPUT_SHAPE, "segment", "Detect"),
+    for name, kwargs, message in (
+        ("multi-class-mismatch.onnx", {"output_shape": [1, 6, 8400], "task": "detect"}, "类别"),
+        ("wrong-task.onnx", {"output_shape": mm.OUTPUT_SHAPE, "task": "segment"}, "Detect"),
+        ("pose-task.onnx", {"output_shape": mm.OUTPUT_SHAPE, "task": "pose"}, "Detect"),
+        ("yolo26.onnx", {"output_shape": mm.OUTPUT_SHAPE, "task": "detect"}, "YOLO26"),
     ):
         selected = tmp_path / name
-        write_isolated_onnx(selected, output_shape=shape, task=task)
+        write_isolated_onnx(selected, **kwargs)
+        if name == "yolo26.onnx":
+            import onnx
+            from onnx import helper
+            model = onnx.load(str(selected))
+            helper.set_model_props(model, {"task": "detect", "description": "YOLO26s test graph",
+                                           "names": "{0: 'car'}"})
+            onnx.save_model(model, str(selected))
         preview = api.v39_resolve_conversion("p1", api.DeployJobReq(**request))
         assert preview["ready"] is False and message in " ".join(preview["errors"])
         with pytest.raises(api.HTTPException) as invalid_source:
             api.v39_create_deploy_job("p1", api.DeployJobReq(**request))
         assert invalid_source.value.status_code == 400 and message in invalid_source.value.detail
         assert not jobs and not repository.created
+
+    # A multi-class 640 model with matching authoritative names is admitted;
+    # tensor names may follow the real exported graph.
+    multi = tmp_path / "multi-class-valid.onnx"
+    write_isolated_onnx(multi, output_shape=[1, 7, 8400], task="detect",
+                        names="{0: 'car', 1: 'truck', 2: 'bus'}",
+                        input_name="input", output_name="predictions")
+    monkeypatch.setattr(api, "_resolve_deploy_source",
+                        lambda *args: {**_source(multi), "kind": "algorithm_version"})
+    preview = api.v39_resolve_conversion("p1", api.DeployJobReq(**request))
+    assert preview["ready"] is True
+    # Static 800 extent is supported with matching ONNX shape.
+    wide = tmp_path / "yolo11m-800.onnx"
+    write_isolated_onnx(wide, output_shape=[1, 5, 13125], task="detect",
+                        input_shape=[1, 3, 800, 800])
+    import onnx
+    model = onnx.load(str(wide))
+    from onnx import helper
+    helper.set_model_props(model, {"task": "detect", "description": "YOLO11m Detect 800",
+                                   "names": "{0: 'car'}"})
+    onnx.save_model(model, str(wide))
+    monkeypatch.setattr(api, "_resolve_deploy_source",
+                        lambda *args: {**_source(wide), "kind": "algorithm_version"})
+    request800 = {**request, "params": {**request["params"], "input_size": 800}}
+    preview800 = api.v39_resolve_conversion("p1", api.DeployJobReq(**request800))
+    assert preview800["ready"] is True, preview800
 
     selected = tmp_path / "single-class.onnx"
     write_isolated_onnx(selected)

@@ -176,7 +176,7 @@ const stateLabels:Record<string,string>={queued:'排队中',running:'执行中',
 const stateLabel=(value?:string)=>value?stateLabels[value.toLowerCase()]||'状态待核验':'未提供';
 const warningCheckLabels:Record<string,string>={coordinates:'坐标误差',scores:'类别概率',thresholds:'检测阈值',nms:'NMS 比较',official_comparison:'官方输出对照'};
 const warningCheckStatuses:Record<string,string>={passed:'已通过',failed:'未通过',not_run:'未执行'};
-const warningSummary=(row:ConversionRecord)=>String(row.status||'').toLowerCase()==='candidate_ready'?'候选已生成 · 数值对照有差异':(row.sophon_quality_warning?.summary||'数值对照有差异，转换继续');
+const warningSummary=(row:ConversionRecord)=>String(row.status||'').toLowerCase()==='candidate_ready'?'候选已生成 · 数值对照有差异':((row.sophon_quality_warning||row.numeric_quality_warning)?.summary||'数值对照有差异，转换继续');
 function warningDiffFacts(diff:SophonNumericDifference):[string,unknown][]{
  const details=diff.details||{};
  const checks=Object.entries(diff.checks||{}).map(([key,value])=>`${warningCheckLabels[key]||key}：${warningCheckStatuses[value]||value}`).join('；')||'未提供';
@@ -188,7 +188,7 @@ function warningDiffFacts(diff:SophonNumericDifference):[string,unknown][]{
   ['检查状态',checks],['差异结果','未通过（有差异）'],
  ];
 }
-const warningUnexecuted=(row:ConversionRecord)=>{const names=row.sophon_quality_warning?.unexecuted_checks||[];return names.length?names.map(name=>warningCheckLabels[name]||name).join('、'):'无（其余可执行检查已执行）'};
+const warningUnexecuted=(row:ConversionRecord)=>{const names=(row.sophon_quality_warning||row.numeric_quality_warning)?.unexecuted_checks||[];return names.length?names.map(name=>warningCheckLabels[name]||name).join('、'):'无（其余可执行检查已执行）'};
 const stageLabels:Record<string,string>={converting:'转换中',completed:'已完成',finished:'已完成',queued:'排队中',
   resource_waiting:'等待资源',waiting_resource:'等待资源',blocked_by_hardware:'等待目标硬件验证',blocked_by_environment:'环境不可用'};
 const stageLabel=(value?:string)=>value?stageLabels[value.toLowerCase()]||(/\p{Script=Han}/u.test(value)?value:'阶段待核验'):'未提供';
@@ -294,7 +294,7 @@ onBeforeUnmount(()=>{document.removeEventListener('keydown',onDocumentKeydown);a
     </section>
     <el-table :data="history.items" row-key="id" :row-class-name="rowClassName" empty-text="当前条件下没有转换记录">
      <el-table-column label="目标 / 精度" min-width="155"><template #default="{row}">{{ row.target_name||row.target||'未记录' }}<small class="browse-secondary">{{ shownValue(row.params?.chip||row.params?.soc_version) }} · {{ shownValue(row.params?.precision) }}</small></template></el-table-column>
-     <el-table-column label="执行状态" min-width="140"><template #default="{row}"><el-tag :type="statusTone(row.status)" effect="plain" :title="row.status||'状态未提供'">{{ stateLabel(row.status) }}</el-tag><small class="browse-secondary"><span :title="row.stage||'阶段未提供'">{{ stageLabel(row.stage) }}</span></small><small v-if="row.sophon_quality_warning" class="browse-secondary history-ellipsis conversion-row-warning" :title="warningSummary(row)">{{ warningSummary(row) }}</small><small v-if="row.error" class="browse-secondary history-ellipsis conversion-row-error" :title="row.error">{{ row.error }}</small></template></el-table-column>
+     <el-table-column label="执行状态" min-width="140"><template #default="{row}"><el-tag :type="statusTone(row.status)" effect="plain" :title="row.status||'状态未提供'">{{ stateLabel(row.status) }}</el-tag><small class="browse-secondary"><span :title="row.stage||'阶段未提供'">{{ stageLabel(row.stage) }}</span></small><small v-if="row.sophon_quality_warning||row.numeric_quality_warning||row.status==='candidate_ready'" class="browse-secondary history-ellipsis conversion-row-warning" :title="warningSummary(row)">{{ warningSummary(row) }}</small><small v-if="row.error" class="browse-secondary history-ellipsis conversion-row-error" :title="row.error">{{ row.error }}</small></template></el-table-column>
      <el-table-column label="进度" min-width="150"><template #default="{row}"><div v-if="rowProgress(row)!==null" class="conversion-progress-cell"><el-progress :percentage="shownRowProgress(row)" :stroke-width="6" :show-text="false" aria-label="转换进度"/><span>{{ progressText(row) }}</span></div><span v-else class="evidence-note conversion-progress-missing" title="服务端未提供进度">未提供</span></template></el-table-column>
      <el-table-column label="执行耗时 / 资源" min-width="140"><template #default="{row}">{{ elapsedLabel(row) }}<small class="browse-secondary history-ellipsis" :title="row.resource_name||row.worker_id||''">{{ row.resource_name||row.worker_id||'未记录' }}</small></template></el-table-column>
      <el-table-column label="操作" width="300" align="right" header-align="right"><template #default="{row}"><div class="conversion-row-actions"><el-button v-if="row.sophon_quality_continuation?.available&&!row.sophon_quality_continuation.existing_job_id" type="warning" plain :data-quality-trigger="row.id" @click="openQualityFromRow(row)">确认风险并继续</el-button><el-button class="workspace-action-soft" :data-conversion-trigger="row.id" :aria-label="`查看转换${row.id}详情`" :aria-expanded="inline?isExpanded(row.id):undefined" @click="onRowAction(row)">{{ inline&&isExpanded(row.id)?'收起':'详情' }}</el-button><OverflowActionMenu :label="`更多操作：${row.id}`"><el-dropdown-item v-if="props.context.openConversionLog" @click="openLog(row)">任务日志</el-dropdown-item></OverflowActionMenu></div></template></el-table-column>
@@ -315,11 +315,11 @@ onBeforeUnmount(()=>{document.removeEventListener('keydown',onDocumentKeydown);a
   </section>
   <h3>验证与交付</h3>
   <ReadOnlyFacts :fields="[['产物完整性状态',stateLabel(record.validation_status)],['数值一致性状态',stateLabel(record.numeric_status)],['目标硬件验证',evidence(record.hardware_verified)],['发布状态',stateLabel(record.publication_status)]]"/>
-  <section v-if="record.sophon_quality_warning||record.sophon_candidate" class="conversion-warning-details" aria-label="数值对照质量告警">
+  <section v-if="record.sophon_quality_warning||record.numeric_quality_warning||record.sophon_candidate" class="conversion-warning-details" aria-label="数值对照质量告警">
    <h3>{{ warningSummary(record) }}</h3>
    <p v-if="String(record.status||'').toLowerCase()==='candidate_ready'" class="evidence-note">100% 仅表示本次转换执行结束；数值对照、真实图片诊断及目标板端验证仍未完成。</p>
    <p class="evidence-note">数值验证保持未通过（有差异）；编译、产物完整性、数值验证与硬件验证状态独立展示。</p>
-   <ReadOnlyFacts :fields="[['候选终态',record.sophon_candidate?.terminal_status],['编译/转换',record.sophon_candidate?.compiler_status==='passed'?'已完成':'未提供'],['产物完整性',record.sophon_candidate?.artifact_integrity==='verified'?'已校验':'未验证'],['结构与芯片',record.sophon_candidate?.structure_status==='passed'?'已核验':'未核验'],['官方对照状态',record.sophon_quality_warning?.official?.transform_status],['官方容差',record.sophon_quality_warning?.official?.tolerance],['未执行验证',warningUnexecuted(record)],['未完成验证',(record.sophon_candidate?.unfinished_verifications||record.sophon_quality_warning?.unfinished_verifications||[]).join('；')||'真实图片诊断与目标板端推理未验证']]"/>
+   <ReadOnlyFacts :fields="[['候选终态',record.sophon_candidate?.terminal_status],['编译/转换',record.sophon_candidate?.compiler_status==='passed'?'已完成':'未提供'],['产物完整性',record.sophon_candidate?.artifact_integrity==='verified'?'已校验':'未验证'],['结构与芯片',record.sophon_candidate?.structure_status==='passed'?'已核验':'未核验'],['官方对照状态',(record.sophon_quality_warning||record.numeric_quality_warning)?.official?.transform_status],['官方容差',(record.sophon_quality_warning||record.numeric_quality_warning)?.official?.tolerance],['未执行验证',warningUnexecuted(record)],['未完成验证',(record.sophon_candidate?.unfinished_verifications||record.sophon_quality_warning?.unfinished_verifications||[]).join('；')||'真实图片诊断与目标板端推理未验证']]"/>
    <article v-for="(item,index) in record.sophon_quality_warning?.differences||record.sophon_candidate?.quality_warning?.differences||[]" :key="index" class="conversion-warning-row">
     <ReadOnlyFacts :fields="warningDiffFacts(item)" compact/>
     <p v-if="item.message" class="evidence-note">{{ item.message }}</p>

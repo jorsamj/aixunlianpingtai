@@ -203,6 +203,25 @@ const capability = computed<CapabilityAssessment>(() => {
    <p v-if="row.detection?.reason">{{ reasons[row.detection.reason]||row.detection.reason }}</p>
    <p v-if="row.kind==='cambricon'&&cambriconReasonCode">状态分类：{{ cambriconStatusLabel }} · {{ cambriconReasonCode }}</p>
    <p v-if="row.kind==='cambricon'&&row.execution_identity">受控运行身份：{{ row.execution_identity.mode }} · {{ String(row.execution_identity.execution_identity_digest||'').slice(0,12) }}… · 板端 {{ row.execution_identity.hardware_verification||'HARDWARE_PENDING' }}</p>
+   <div v-if="row.kind==='cambricon'&&row.compatibility_matrix?.items?.length" class="environment-matrix" aria-label="寒武纪 Detect 兼容矩阵">
+    <h3>Detect 兼容矩阵</h3>
+    <p class="environment-matrix-note">平台合同与真实 SDK 编译、独立反序列化、板端推理分开显示；缺少真实验证证据时保持 SDK_REAL_NOT_VERIFIED / HARDWARE_PENDING。</p>
+    <table>
+     <thead><tr><th>家族</th><th>任务</th><th>输入</th><th>精度</th><th>平台合同</th><th>SDK 编译</th><th>反序列化</th><th>板端</th></tr></thead>
+     <tbody>
+      <tr v-for="(item,index) in row.compatibility_matrix.items" :key="index" :class="{rejected:item.supported===false}">
+       <td>{{ item.family }}{{ item.family==='yolo11'?'-'+item.scale:'' }}</td>
+       <td>{{ item.task }}</td>
+       <td>{{ Array.isArray(item.input_shape)?item.input_shape.join('×'):'n/a' }}</td>
+       <td>{{ item.precision }}</td>
+       <td>{{ item.platform_contract }}</td>
+       <td>{{ item.real_sdk_compile }}</td>
+       <td>{{ item.independent_deserialization }}</td>
+       <td>{{ item.board_inference }}</td>
+      </tr>
+     </tbody>
+    </table>
+   </div>
    <p v-if="row.message">{{ row.message }}</p>
    <p v-if="row.detection?.error" role="status">{{ row.detection.error }}</p>
    <p v-if="row.solution">解决动作：{{ row.solution }}</p>
@@ -224,6 +243,12 @@ const capability = computed<CapabilityAssessment>(() => {
 .environment-capability{margin:6px 0;padding:7px 10px;border:1px solid var(--el-border-color-lighter);border-radius:6px;background:var(--el-fill-color-light)}
 .environment-capability p{margin:0 0 4px;line-height:1.5;overflow-wrap:anywhere}
 .environment-capability p:last-child{margin-bottom:0}
+.environment-matrix{margin:8px 0;overflow-x:auto}
+.environment-matrix h3{font-size:13px;margin:0 0 4px}
+.environment-matrix-note{font-size:12px;color:var(--el-text-color-secondary);margin:0 0 6px!important}
+.environment-matrix table{width:100%;border-collapse:collapse;font-size:12px}
+.environment-matrix th,.environment-matrix td{padding:4px 6px;border:1px solid var(--el-border-color-lighter);text-align:left;white-space:nowrap}
+.environment-matrix tr.rejected td{color:var(--el-text-color-secondary)}
 .environment-capability-headline{font-weight:600}
 .environment-capability-gap,.environment-capability-next{font-size:12px;color:var(--el-text-color-secondary)}
 .environment-capability-next{color:var(--el-text-color-regular)}

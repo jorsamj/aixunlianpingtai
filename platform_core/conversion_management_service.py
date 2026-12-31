@@ -3457,6 +3457,9 @@ class ConversionManagementService:
             warning = self._sophon_quality_warning_projection(job)
             if warning is not None:
                 job["sophon_quality_warning"] = warning
+            numeric_warning = self._numeric_quality_warning_projection(job)
+            if numeric_warning is not None:
+                job["numeric_quality_warning"] = numeric_warning
             candidate = self._sophon_candidate_projection(job)
             if candidate is not None:
                 job["sophon_candidate"] = candidate
@@ -3644,6 +3647,10 @@ class ConversionManagementService:
         from platform_core.deployment.sophon_warning import public_warning
         return public_warning(job.get("sophon_quality_warning")) if isinstance(job, dict) else None
 
+    def _numeric_quality_warning_projection(self, job: dict):
+        from platform_core.deployment.sophon_warning import public_warning
+        return public_warning(job.get("numeric_quality_warning")) if isinstance(job, dict) else None
+
     def _sophon_candidate_projection(self, job: dict):
         from platform_core.deployment.sophon_candidate import public_candidate_projection
         return public_candidate_projection(job.get("sophon_candidate")) if isinstance(job, dict) else None
@@ -3654,6 +3661,9 @@ class ConversionManagementService:
         warning = self._sophon_quality_warning_projection(job)
         if warning is not None:
             result["sophon_quality_warning"] = warning
+        numeric_warning = self._numeric_quality_warning_projection(job)
+        if numeric_warning is not None:
+            result["numeric_quality_warning"] = numeric_warning
         candidate = self._sophon_candidate_projection(job)
         if candidate is not None:
             result["sophon_candidate"] = candidate
@@ -4177,6 +4187,9 @@ class ConversionManagementService:
                 warning = self._sophon_quality_warning_projection(job)
                 if warning is not None:
                     row['sophon_quality_warning'] = warning
+                numeric_warning = self._numeric_quality_warning_projection(job)
+                if numeric_warning is not None:
+                    row['numeric_quality_warning'] = numeric_warning
                 candidate = self._sophon_candidate_projection(job)
                 if candidate is not None:
                     row['sophon_candidate'] = candidate
@@ -4236,6 +4249,9 @@ class ConversionManagementService:
             warning = self._sophon_quality_warning_projection(job)
             if warning is not None:
                 rows[-1]['sophon_quality_warning'] = warning
+            numeric_warning = self._numeric_quality_warning_projection(job)
+            if numeric_warning is not None:
+                rows[-1]['numeric_quality_warning'] = numeric_warning
             candidate = self._sophon_candidate_projection(job)
             if candidate is not None:
                 rows[-1]['sophon_candidate'] = candidate

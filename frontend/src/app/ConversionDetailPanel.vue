@@ -692,7 +692,7 @@ const progressLabel=computed(()=>hasProgress.value?`${job.value?.progress}%`:'�
 const status=computed(()=>String(job.value?.status||''));
 const quality=computed(()=>job.value?.delivery_quality);
 const numeric=computed(()=>job.value?.numeric_validation);
-const numericWarning=computed(()=>job.value?.sophon_quality_warning);
+const numericWarning=computed(()=>job.value?.sophon_quality_warning||job.value?.numeric_quality_warning);
 const candidateRecord=computed(()=>job.value?.sophon_candidate);
 const candidateReady=computed(()=>String(job.value?.status||'').toLowerCase()==='candidate_ready'||candidateRecord.value?.terminal_status==='candidate_ready');
 const candidateSummary=computed(()=>candidateReady.value?'候选已生成 · 数值对照有差异':(numericWarning.value?.summary||'数值对照有差异，转换继续'));

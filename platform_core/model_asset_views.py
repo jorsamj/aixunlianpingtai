@@ -67,6 +67,8 @@ def conversion_record(job,root):
     from .deployment.sophon_candidate import public_candidate_projection
     warning=public_sophon_warning(job.get('sophon_quality_warning'))
     if warning is not None:result['sophon_quality_warning']=warning
+    numeric_warning=public_sophon_warning(job.get('numeric_quality_warning'))
+    if numeric_warning is not None:result['numeric_quality_warning']=numeric_warning
     candidate=public_candidate_projection(job.get('sophon_candidate'))
     if candidate is not None:result['sophon_candidate']=candidate
     result.setdefault('numeric_status',None);result.setdefault('publication_status',None)

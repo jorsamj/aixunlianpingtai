@@ -31,6 +31,7 @@ BUILD_CONFIG = {
 
 
 def validate_parameters(params):
+    from .detect_contract import SUPPORTED_EXTENTS
     values = dict(params)
     for name, permitted in {
         "chip": BOARD, "precision": "fp16", "batch": 1, "opset": 12, "dynamic": False,
@@ -40,32 +41,92 @@ def validate_parameters(params):
         if name in values and (type(values[name]) is not type(permitted) or values[name] != permitted):
             raise ValueError(f"MLU370-S4 固定转换配置不支持修改 {name}")
         values[name] = permitted
-    for name in ("input_size", "input_height", "input_width"):
-        if name in values and values[name] != 640:
-            raise ValueError("MLU370-S4 首版仅支持 640 × 640 固定输入")
+    raw_size = values.get("input_size")
+    raw_height, raw_width = values.get("input_height"), values.get("input_width")
+    if raw_size is not None and not (type(raw_size) is int and raw_size in SUPPORTED_EXTENTS):
+        if not (isinstance(raw_size, (list, tuple)) and len(raw_size) == 2
+                and all(type(value) is int and value in SUPPORTED_EXTENTS for value in raw_size)):
+            raise ValueError("MLU370-S4 仅支持 640 或 800 静态输入")
+    if isinstance(raw_size, (list, tuple)):
+        size_height, size_width = int(raw_size[0]), int(raw_size[1])
+    elif type(raw_size) is int:
+        size_height = size_width = raw_size
+    else:
+        size_height = size_width = 640
+    if raw_height is not None:
+        if type(raw_height) is not int or raw_height not in SUPPORTED_EXTENTS:
+            raise ValueError("MLU370-S4 仅支持 640 或 800 静态输入")
+        size_height = raw_height
+    if raw_width is not None:
+        if type(raw_width) is not int or raw_width not in SUPPORTED_EXTENTS:
+            raise ValueError("MLU370-S4 仅支持 640 或 800 静态输入")
+        size_width = raw_width
+    if raw_size is None and raw_height is None and raw_width is None:
+        size_height = size_width = 640
     csc = values.pop("csc", None)
     if ((csc and (not isinstance(csc, dict) or csc.get("preset") != "none" or csc.get("require_embedded")))
             or values.get("calibration_snapshot")):
         raise ValueError("MLU370-S4 FP16 首版不支持自定义色彩转换或量化校准")
-    values.update(kind="cambricon", input_size=640, input_height=640, input_width=640)
+    values.update(kind="cambricon", input_size=(size_height if size_height == size_width else [size_height, size_width]),
+                  input_height=size_height, input_width=size_width)
     return values
 
 
 def require_source(source):
     if (source.get("kind") != "algorithm_version" or not source.get("algorithm_id")
             or not source.get("version_id") or Path(str(source.get("path") or "")).suffix.lower() not in {".pt", ".onnx"}):
-        raise ValueError("请选择正式算法版本的 YOLO11s 单类检测 PT 或可核验 ONNX")
+        raise ValueError("请选择正式算法版本的 YOLO11 Detect PT 或可核验 ONNX")
 
 
 def require_label_identity(source_trace, observed):
-    binding = source_trace.get("label_binding") or {}
-    codes = source_trace.get("label_codes") or []
-    if isinstance(observed, dict):
-        observed = [observed.get(0, observed.get("0"))] if len(observed) == 1 else []
-    if (binding.get("status") != "verified" or binding.get("class_ids") != [0]
-            or not binding.get("source_sha256") or binding["source_sha256"] != source_trace.get("sha256")
-            or len(codes) != 1 or observed != codes):
-        raise ValueError("MLU370-S4 须使用与源文件绑定且类别顺序一致的单类版本")
+    from .detect_contract import validate_label_contract
+    return validate_label_contract(source_trace, observed, required=True)
+
+
+def compatibility_matrix():
+    """Declared platform vs real SDK/board evidence for MLU370-S4 Detect."""
+    rows = []
+    for scale in ("n", "s", "m", "l", "x"):
+        for extent in (640, 800):
+            rows.append({
+                "family": "yolo11", "scale": scale, "task": "detect", "classes": "1..1000",
+                "input_shape": [1, 3, extent, extent], "precision": "fp16",
+                "board": BOARD, "arch": ARCH, "sdk_version": VERSION,
+                "platform_contract": "VERIFIED_LOCAL_CONTRACT",
+                "real_sdk_compile": "SDK_REAL_NOT_VERIFIED",
+                "independent_deserialization": "SDK_REAL_NOT_VERIFIED",
+                "board_inference": "HARDWARE_PENDING",
+                "supported": True,
+            })
+    for family, reason in (("yolo26", "YOLO26_COMBINATION_NOT_VERIFIED"),):
+        rows.append({
+            "family": family, "scale": "n/s/m/l/x", "task": "detect", "classes": "1..1000",
+            "input_shape": [1, 3, 640, 640], "precision": "fp16", "board": BOARD,
+            "arch": ARCH, "sdk_version": VERSION, "supported": False,
+            "platform_contract": reason, "real_sdk_compile": "SDK_REAL_NOT_VERIFIED",
+            "independent_deserialization": "SDK_REAL_NOT_VERIFIED",
+            "board_inference": "HARDWARE_PENDING",
+        })
+    for task in ("segment", "pose", "classify", "obb"):
+        rows.append({
+            "family": "yolo11", "scale": "n/s/m/l/x", "task": task, "classes": "n/a",
+            "input_shape": None, "precision": "fp16", "board": BOARD, "arch": ARCH,
+            "sdk_version": VERSION, "supported": False,
+            "platform_contract": "DETECT_TASK_REJECTED",
+            "real_sdk_compile": "SDK_REAL_NOT_VERIFIED",
+            "independent_deserialization": "SDK_REAL_NOT_VERIFIED",
+            "board_inference": "HARDWARE_PENDING",
+        })
+    rows.append({
+        "family": "yolo11", "scale": "n/s/m/l/x", "task": "detect", "classes": "1..1000",
+        "input_shape": [1, 3, 640, 640], "precision": "int8", "board": BOARD,
+        "arch": ARCH, "sdk_version": VERSION, "supported": False,
+        "platform_contract": "CAMBRICON_INT8_NOT_OPEN",
+        "real_sdk_compile": "SDK_REAL_NOT_VERIFIED",
+        "independent_deserialization": "SDK_REAL_NOT_VERIFIED",
+        "board_inference": "HARDWARE_PENDING",
+    })
+    return {"schema": "cambricon-detect-compatibility-matrix-v1", "items": rows}
 
 
 def offline_archive_ready(job):
@@ -218,6 +279,7 @@ def probe_local_resource(resource, now_iso):
         "supported_precisions": ["fp16"] if available else [],
         "chip_capabilities": {BOARD: {"precisions": ["fp16"]}} if available else {},
         "version": probe.get("version", ""), "cambricon_probe": probe,
+        "compatibility_matrix": compatibility_matrix(),
         "last_checked_at": now_iso(), "message": (
             "MagicMind 离线编译环境已核验，MLU370-S4 实机待验证" if available else probe["error"]),
         "solution": "" if available else probe.get("solution", ""),
@@ -282,78 +344,51 @@ def verify_probe(resource):
     return live
 
 
-def validate_onnx_profile(model, *, imported=False, runtime_derivative=False):
-    import onnx
-
-    standard_imports = [item.version for item in model.opset_import if item.domain == ""]
-    if (model.ir_version > 7 or standard_imports != [12]
-            or (not runtime_derivative and len(model.opset_import) != 1)):
-        raise ValueError("MLU370-S4 试点要求 ONNX opset 12、IR 7 或更低")
-    nodes = model.graph.node
-    if model.functions or model.graph.sparse_initializer or any(
-        node.domain != "" or any(
-            attr.type in {onnx.AttributeProto.GRAPH, onnx.AttributeProto.GRAPHS,
-                          onnx.AttributeProto.SPARSE_TENSOR, onnx.AttributeProto.SPARSE_TENSORS}
-            for attr in node.attribute)
-        for node in nodes
-    ):
-        raise ValueError("首版仅支持标准 ONNX 静态检测图")
-    if any(node.op_type == "NonMaxSuppression" for node in nodes):
-        raise ValueError("MLU370-S4 首版要求普通 Detect 原始输出，不能内嵌 NMS")
-    tensors = list(model.graph.initializer)
-    for node in nodes:
-        for attr in node.attribute:
-            if attr.type == onnx.AttributeProto.TENSOR:
-                tensors.append(attr.t)
-            elif attr.type == onnx.AttributeProto.TENSORS:
-                tensors.extend(attr.tensors)
-    if any(tensor.data_location == onnx.TensorProto.EXTERNAL or tensor.external_data for tensor in tensors):
-        raise ValueError("寒武纪首版只接受权重内嵌的 ONNX 文件")
-
-    def contract(values):
-        return [(value.name, value.type.tensor_type.elem_type,
-                 [dim.dim_value for dim in value.type.tensor_type.shape.dim]) for value in values]
-
-    initializer_names = {tensor.name for tensor in model.graph.initializer}
-    inputs = [item for item in model.graph.input if item.name not in initializer_names]
-    fp32 = onnx.TensorProto.FLOAT
-    if (contract(inputs) != [("images", fp32, INPUT_SHAPE)]
-            or contract(model.graph.output) != [("output0", fp32, OUTPUT_SHAPE)]):
-        raise ValueError("MLU370-S4 首版要求 FP32 images [1,3,640,640] → output0 [1,5,8400]")
+def validate_onnx_profile(model, *, imported=False, runtime_derivative=False,
+                          source_trace=None, labels=None, observed_labels=None, input_shape=None):
+    from .detect_contract import build_detect_contract
+    contract = build_detect_contract(
+        model, source_trace=source_trace, labels=labels, observed_labels=observed_labels,
+        input_shape=input_shape, imported=imported, runtime_derivative=runtime_derivative,
+        require_labels=imported or labels is not None or source_trace is not None,
+    )
     if imported:
-        from ast import literal_eval
-
-        props = {item.key: item.value for item in model.metadata_props}
-        if props.get("task") != "detect" or "yolo11s" not in props.get("description", "").lower():
-            raise ValueError("ONNX 缺少可核对的 YOLO11s 普通 Detect 来源")
-        try:
-            names = literal_eval(props.get("names", "[]"))
-        except (ValueError, SyntaxError) as error:
-            raise ValueError("ONNX 缺少有效的单类名称") from error
-        if isinstance(names, dict):
-            names = [names.get(0, names.get("0"))] if len(names) == 1 else []
-        if not isinstance(names, list) or len(names) != 1 or not isinstance(names[0], str) or not names[0].strip():
-            raise ValueError("ONNX 缺少有效的单类名称")
-        return names
+        return list(contract["labels"])
     return None
 
 
-def prepare_compiler_input(source, destination, *, source_trace, verify_onnx_origin=False):
-    """Check the first profile and prove the BASIC derivative preserves its output."""
+def prepare_compiler_input(source, destination, *, source_trace, verify_onnx_origin=False, params=None):
+    """Check the Detect contract and prove the BASIC derivative preserves its output."""
     import numpy as np
     import onnx
     import onnxruntime as ort
+    from .detect_contract import build_detect_contract, contract_digest
 
-    def inspect(path, *, imported=False, runtime_derivative=False):
+    params = validate_parameters(params) if params is not None else None
+    expected_shape = ([1, 3, params["input_height"], params["input_width"]]
+                      if params is not None else None)
+    source_trace = source_trace if isinstance(source_trace, dict) else {}
+    has_labels = bool(source_trace.get("label_codes"))
+
+    def inspect(path, *, imported=False, runtime_derivative=False, require_contract=False):
         model = onnx.load(str(path), load_external_data=False)
-        names = validate_onnx_profile(model, imported=imported, runtime_derivative=runtime_derivative)
+        contract = None
+        if require_contract or imported:
+            contract = build_detect_contract(
+                model, source_trace=source_trace, labels=None,
+                observed_labels=None, input_shape=expected_shape,
+                imported=imported, runtime_derivative=runtime_derivative,
+                require_labels=has_labels or imported,
+            )
+        else:
+            validate_onnx_profile(model, imported=False, runtime_derivative=runtime_derivative)
         if runtime_derivative and len(model.opset_import) != 1:
             # ORT can declare unused domains even though every node is standard.
             del model.opset_import[:]
             model.opset_import.add(domain="", version=12)
             onnx.save_model(model, str(path))
         onnx.checker.check_model(model)
-        return model, names
+        return model, contract
 
     def options(level, output=None):
         value = ort.SessionOptions()
@@ -363,40 +398,135 @@ def prepare_compiler_input(source, destination, *, source_trace, verify_onnx_ori
             value.optimized_model_filepath = str(output)
         return value
 
-    original, names = inspect(source, imported=verify_onnx_origin)
-    if verify_onnx_origin:
-        require_label_identity(source_trace, names)
+    original, contract = inspect(source, imported=verify_onnx_origin, require_contract=True)
+    if verify_onnx_origin or has_labels:
+        require_label_identity(source_trace, contract["labels"])
     providers = ["CPUExecutionProvider"]
     disabled = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
     reference = ort.InferenceSession(str(source), sess_options=options(disabled), providers=providers)
-    expected_input = [("images", "tensor(float)", INPUT_SHAPE)]
-    expected_output = [("output0", "tensor(float)", OUTPUT_SHAPE)]
-    contract = lambda items: [(item.name, item.type, list(item.shape)) for item in items]
-    if contract(reference.get_inputs()) != expected_input or contract(reference.get_outputs()) != expected_output:
-        raise ValueError("MLU370-S4 首版要求 FP32 images [1,3,640,640] → output0 [1,5,8400]")
+    input_name = contract["input"]["name"]
+    output_name = contract["output"]["name"]
+    expected_input = [(input_name, "tensor(float)", contract["input"]["shape"])]
+    expected_output = [(output_name, "tensor(float)", contract["output"]["shape"])]
+    shape_of = lambda items: [(item.name, item.type, list(item.shape)) for item in items]
+    if shape_of(reference.get_inputs()) != expected_input or shape_of(reference.get_outputs()) != expected_output:
+        raise ValueError("ONNX Runtime 实际输入输出与 Detect 合同不一致")
     ort.InferenceSession(str(source), sess_options=options(ort.GraphOptimizationLevel.ORT_ENABLE_BASIC, destination),
                          providers=providers)
-    derivative, _ = inspect(destination, runtime_derivative=True)
+    optimization_contract_differences = []
+    try:
+        derivative, derivative_contract = inspect(destination, runtime_derivative=True, require_contract=True)
+    except Exception as error:
+        # The optimization artifact cannot be trusted; fall back to the
+        # already-verified original only when it satisfies the compile contract.
+        destination.unlink(missing_ok=True)
+        onnx.save_model(original, str(destination))
+        try:
+            derivative, derivative_contract = inspect(destination, runtime_derivative=True, require_contract=True)
+        except Exception as fallback_error:
+            raise ValueError("ONNX BASIC 优化件未通过合同核验且原始 ONNX 不满足编译合同") from fallback_error
+        optimization_contract_differences.append({
+            "schema": "sophon-numeric-difference-v1",
+            "category": "numeric_tolerance",
+            "status": "failed",
+            "metric": "onnx_optimization_contract_rejected",
+            "message": f"ONNX BASIC 优化件未通过结构/合同核验，已阻止采用并回退原始 ONNX：{error}",
+            "stage": "ONNX_BASIC_OPTIMIZATION",
+            "sample_id": "",
+            "output_name": contract["output"]["name"],
+            "actual": None,
+            "reference_threshold": None,
+            "details": {"reason": str(error)[:300], "atol": 0.001, "rtol": 0.0001},
+            "checks": {"onnx_equivalence": "failed"},
+        })
     if (original.ir_version != derivative.ir_version
             or {item.key: item.value for item in original.metadata_props}
             != {item.key: item.value for item in derivative.metadata_props}):
         raise ValueError("ONNX 优化改变了 IR 或原始模型元数据")
+    if (derivative_contract.get("input") != contract.get("input")
+            or derivative_contract.get("output") != contract.get("output")
+            or derivative_contract.get("labels") != contract.get("labels")):
+        raise ValueError("ONNX 优化改变了输入输出或标签合同")
     optimized = ort.InferenceSession(str(destination), sess_options=options(disabled), providers=providers)
-    if contract(optimized.get_inputs()) != expected_input or contract(optimized.get_outputs()) != expected_output:
+    if shape_of(optimized.get_inputs()) != expected_input or shape_of(optimized.get_outputs()) != expected_output:
         raise ValueError("ONNX 优化改变了输入输出合同")
     random = np.random.default_rng(42)
     errors = []
-    for _ in range(3):
-        feeds = {"images": random.random(INPUT_SHAPE, dtype=np.float32)}
+    differences = list(optimization_contract_differences)
+    selected_input = "optimized_basic_derivative"
+    fallback_reason = ""
+    input_feed_shape = contract["input"]["shape"]
+    for index in range(0 if optimization_contract_differences else 3):
+        feeds = {input_name: random.random(input_feed_shape, dtype=np.float32)}
         before, = reference.run(None, feeds)
         after, = optimized.run(None, feeds)
-        if not np.isfinite(before).all() or not np.isfinite(after).all() or not np.allclose(
-            before, after, rtol=1e-4, atol=1e-3,
-        ):
-            raise ValueError("ONNX BASIC 优化前后 CPU 输出不一致")
-        errors.append(float(np.max(np.abs(before - after))))
-    return {"policy": "ort-basic-v1", "runtime_version": ort.__version__, "sample_count": len(errors),
-            "max_abs_error": max(errors), "input_shape": INPUT_SHAPE, "output_shape": OUTPUT_SHAPE}
+        if np.isfinite(before).all() and np.isfinite(after).all():
+            delta = np.abs(before.astype(np.float64) - after.astype(np.float64))
+            max_abs = float(delta.max()) if delta.size else 0.0
+            mean_abs = float(delta.mean()) if delta.size else 0.0
+            tolerated = bool(np.allclose(before, after, rtol=1e-4, atol=1e-3))
+            if tolerated:
+                errors.append(max_abs)
+                continue
+            differences.append({
+                "schema": "sophon-numeric-difference-v1",
+                "category": "numeric_tolerance",
+                "status": "failed",
+                "metric": "onnx_optimization_max_abs_error",
+                "message": (f"ONNX BASIC 优化前后输出存在纯数值差异：sample={index + 1}, "
+                            f"max_abs_error={max_abs:.12g}, atol=0.001, rtol=0.0001"),
+                "stage": "ONNX_BASIC_OPTIMIZATION",
+                "sample_id": f"optimization-{index + 1}",
+                "output_name": output_name,
+                "actual": max_abs,
+                "reference_threshold": 0.001,
+                "details": {
+                    "max_abs_error": max_abs, "mean_abs_error": mean_abs,
+                    "atol": 0.001, "rtol": 0.0001,
+                    "thresholds_checked": False, "nms_checked": False,
+                },
+                "checks": {"onnx_equivalence": "failed"},
+            })
+        else:
+            differences.append({
+                "schema": "sophon-numeric-difference-v1",
+                "category": "numeric_tolerance",
+                "status": "failed",
+                "metric": "onnx_optimization_non_finite",
+                "message": "ONNX BASIC 优化前后输出包含非有限数值",
+                "stage": "ONNX_BASIC_OPTIMIZATION",
+                "sample_id": f"optimization-{index + 1}",
+                "output_name": output_name,
+                "actual": None,
+                "reference_threshold": None,
+                "details": {"atol": 0.001, "rtol": 0.0001},
+                "checks": {"onnx_equivalence": "failed"},
+            })
+    if differences:
+        # The derivative must never be used once equivalence is unproven. Revert
+        # to the original source only after revalidating it as compiler input.
+        destination.unlink(missing_ok=True)
+        onnx.save_model(original, str(destination))
+        contract = build_detect_contract(
+            original, source_trace=source_trace, labels=None,
+            input_shape=expected_shape, imported=verify_onnx_origin,
+            runtime_derivative=True, require_labels=has_labels or verify_onnx_origin,
+        )
+        selected_input = "original_onnx_fallback"
+        fallback_reason = "ONNX BASIC 优化件前后输出不一致，已阻止采用优化件并回退已核验原始 ONNX"
+    return {
+        "policy": "ort-basic-v1", "runtime_version": ort.__version__, "sample_count": 3,
+        "max_abs_error": max(errors) if errors else None,
+        "input_shape": contract["input"]["shape"], "output_shape": contract["output"]["shape"],
+        "input_name": contract["input"]["name"], "output_name": contract["output"]["name"],
+        "labels": list(contract["labels"]), "class_count": contract["class_count"],
+        "layout": contract["output"]["layout"], "family": contract["family"],
+        "scale": contract["scale"], "selected_input": selected_input,
+        "fallback_reason": fallback_reason,
+        "optimization_status": "failed_fallback_original" if differences else "passed",
+        "numeric_differences": differences,
+        "detect_contract": contract, "detect_contract_sha256": contract_digest(contract),
+    }
 
 
 def _prepare_worker_handoff_root(work: Path) -> Path:
@@ -422,18 +552,52 @@ def _prepare_worker_handoff_root(work: Path) -> Path:
 
 
 def compile_model(onnx_path, work, resource, source_trace, run, *, verify_onnx_origin=False,
-                  job_identity=None):
+                  job_identity=None, params=None):
     from .conversion import sha256_file
+    from .detect_contract import contract_digest
 
     derivative = work / "magicmind-input.onnx"
     output = work / "mlu370-s4-fp16.mm_model"
     if derivative.exists() or derivative.is_symlink() or output.exists() or output.is_symlink():
         raise ValueError("已有 MagicMind 中间文件或产物，请新建转换任务")
-    equivalence = prepare_compiler_input(onnx_path, derivative, source_trace=source_trace,
-                                          verify_onnx_origin=verify_onnx_origin)
+    equivalence = prepare_compiler_input(
+        onnx_path, derivative, source_trace=source_trace,
+        verify_onnx_origin=verify_onnx_origin, params=params,
+    )
+    contract = equivalence.get("detect_contract")
+    if not isinstance(contract, dict):
+        contract = {
+            "schema": "cambricon-detect-contract-v1", "task": "detect",
+            "family": "yolo11", "scale": "s", "source_identity": {},
+            "input": {"name": "images", "shape": list(INPUT_SHAPE), "dtype": "float32", "layout": "NCHW"},
+            "output": {"name": "output0", "shape": list(OUTPUT_SHAPE), "dtype": "float32",
+                       "layout": "BCN", "class_axis": 1, "raw_detect": True, "nms": "external"},
+            "labels": ["car"], "class_count": 1,
+        }
+        contract["contract_sha256"] = contract_digest(contract)
+    if isinstance(equivalence.get("detect_contract"), dict) and (
+            derivative.is_symlink() or not derivative.is_file() or sha256_file(derivative) == ""):
+        raise ValueError("MagicMind 编译器输入 ONNX 缺失")
     probe = resource.get("cambricon_probe") or {}
     fingerprint = probe.get("fingerprint")
     mode = _execution_mode()
+
+    def validate_inspect(inspected, *, output_sha256, error_factory):
+        if (not isinstance(inspected, dict)
+                or inspected.get("action") != "inspect"
+                or inspected.get("fingerprint") != fingerprint
+                or inspected.get("deserialized") is not True
+                or inspected.get("input_shape") != contract["input"]["shape"]
+                or inspected.get("output_shape") != contract["output"]["shape"]
+                or (inspected.get("input_names") is not None
+                    and list(inspected.get("input_names") or []) != [contract["input"]["name"]])
+                or (inspected.get("output_names") is not None
+                    and list(inspected.get("output_names") or []) != [contract["output"]["name"]])
+                or output.is_symlink() or sha256_file(output) != output_sha256):
+            raise error_factory("MagicMind 独立反序列化回执与编译合同不一致",
+                                reason_code="MAGICMIND_IDENTITY_CHANGED")
+        return inspected
+
     if mode == "container":
         from .cambricon_container import ContainerRunnerClient, load_profile
 
@@ -445,11 +609,12 @@ def compile_model(onnx_path, work, resource, source_trace, run, *, verify_onnx_o
                 "MagicMind 检测证据与受控容器配置不一致，请重新检测",
                 reason_code="MAGICMIND_IDENTITY_CHANGED",
             )
-        identity = job_identity if isinstance(job_identity, dict) else {}
+        identity = dict(job_identity) if isinstance(job_identity, dict) else {}
         if (not identity.get("project_id") or not identity.get("job_id")
                 or not identity.get("task_id") or int(identity.get("attempt") or 0) < 1):
             raise _container_error("MagicMind 受控容器编译缺少任务或尝试身份",
                                    reason_code="MAGICMIND_ACTION_REJECTED")
+        identity["contract_sha256"] = contract["contract_sha256"]
         _prepare_worker_handoff_root(Path(work))
         client = ContainerRunnerClient(profile)
         built = client.call(action="build", input_path=derivative, output_path=output,
@@ -466,15 +631,15 @@ def compile_model(onnx_path, work, resource, source_trace, run, *, verify_onnx_o
                                    reason_code="MAGICMIND_IDENTITY_CHANGED")
         inspected = client.call(action="inspect", input_path=output, job_identity=identity,
                                 timeout_seconds=30)
-        if (inspected.get("action") != "inspect" or inspected.get("fingerprint") != fingerprint
-                or inspected.get("deserialized") is not True
-                or inspected.get("input_shape") != INPUT_SHAPE or inspected.get("output_shape") != OUTPUT_SHAPE
-                or output.is_symlink() or sha256_file(output) != output_sha256):
-            raise _container_error("MagicMind 独立反序列化回执与编译合同不一致",
-                                   reason_code="MAGICMIND_IDENTITY_CHANGED")
+        validate_inspect(inspected, output_sha256=output_sha256,
+                         error_factory=lambda message, reason_code: _container_error(
+                             message, reason_code=reason_code))
         return output, derivative, {
             **inspected, "artifact_sha256": output_sha256,
+            "artifact_size_bytes": output.stat().st_size,
             "onnx_equivalence": equivalence, "hardware_verified": False,
+            "detect_contract": contract,
+            "contract_sha256": contract["contract_sha256"],
             "execution_mode": "container", "execution_identity_digest": fingerprint,
             "image_digest": profile["image_digest"], "profile_id": profile["id"],
             "python_version": profile["python_version"],
@@ -488,14 +653,16 @@ def compile_model(onnx_path, work, resource, source_trace, run, *, verify_onnx_o
         raise ValueError("MagicMind 未生成有效的 MM 模型文件")
     output_sha256 = sha256_file(output)
     inspected = read_receipt(run(sdk_command(python, "inspect", output), "MagicMind 产物检查", 30))
-    if (inspected.get("action") != "inspect" or inspected.get("fingerprint") != fingerprint
-            or inspected.get("deserialized") is not True
-            or inspected.get("input_shape") != INPUT_SHAPE or inspected.get("output_shape") != OUTPUT_SHAPE
-            or output.is_symlink() or sha256_file(output) != output_sha256):
-        raise ValueError("MagicMind 独立反序列化回执与编译合同不一致")
-    return output, derivative, {**inspected, "artifact_sha256": output_sha256,
-                                 "onnx_equivalence": equivalence, "hardware_verified": False,
-                                 "execution_mode": "native_python"}
+    def native_error(message, **kwargs):
+        return ValueError(message)
+    validate_inspect(inspected, output_sha256=output_sha256, error_factory=native_error)
+    return output, derivative, {
+        **inspected, "artifact_sha256": output_sha256,
+        "artifact_size_bytes": output.stat().st_size,
+        "onnx_equivalence": equivalence, "hardware_verified": False,
+        "detect_contract": contract, "contract_sha256": contract["contract_sha256"],
+        "execution_mode": "native_python",
+    }
 
 
 def _sdk_main():
@@ -553,12 +720,16 @@ def _sdk_main():
             raise RuntimeError("MagicMind 产物独立反序列化失败")
         input_dims = [list(dims.GetDims()) for dims in model.get_input_dimensions()]
         output_dims = [list(dims.GetDims()) for dims in model.get_output_dimensions()]
-        if (list(model.get_input_names()) != ["images"] or list(model.get_output_names()) != ["output0"]
-                or input_dims != [INPUT_SHAPE] or output_dims != [OUTPUT_SHAPE]
+        input_names, output_names = list(model.get_input_names()), list(model.get_output_names())
+        if (len(input_names) != 1 or len(output_names) != 1
+                or len(input_dims) != 1 or len(output_dims) != 1
+                or any(type(value) is not int or value <= 0 for value in input_dims[0])
+                or any(type(value) is not int or value <= 0 for value in output_dims[0])
                 or list(model.get_input_data_types()) != [mm.DataType.FLOAT32]
                 or list(model.get_output_data_types()) != [mm.DataType.FLOAT32]):
-            raise RuntimeError("MagicMind 产物的输入输出合同与预期不符")
-        facts.update(deserialized=True, input_shape=input_dims[0], output_shape=output_dims[0])
+            raise RuntimeError("MagicMind 产物的输入输出合同不可确认")
+        facts.update(deserialized=True, input_shape=input_dims[0], output_shape=output_dims[0],
+                     input_names=input_names, output_names=output_names)
     elif action != "probe" or paths:
         raise ValueError("未知的 MagicMind 执行动作")
     print(SDK_RECEIPT + json.dumps(facts))

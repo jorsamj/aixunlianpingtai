@@ -394,8 +394,8 @@ def export_pt_to_onnx(source: Path, out_dir: Path, resource: Dict[str, Any], par
         *([
             "model_layers = {type(layer).__name__ for layer in m.model.model}",
             "model_scale = (getattr(m.model, 'yaml', {}) or {}).get('scale')",
-            "if not is_detect or model_scale != 's' or not {'C3k2', 'C2PSA'} <= model_layers or len(m.names) != 1:",
-            "    raise ValueError('MLU370-S4 requires ordinary single-class YOLO11s Detect')",
+            "if not is_detect or model_scale not in {'n', 's', 'm', 'l', 'x'} or not {'C3k2', 'C2PSA'} <= model_layers:",
+            "    raise ValueError('MLU370-S4 requires ordinary YOLO11 Detect n/s/m/l/x')",
         ] if params.get('kind') == 'cambricon' else []),
         "print('__CONVERSION_PT_NAMES__=' + json.dumps(m.names, ensure_ascii=False))",
         "print('__CONVERSION_TOOLCHAIN__=' + json.dumps(versions, ensure_ascii=False, sort_keys=True))",
@@ -2036,6 +2036,7 @@ def main():
     params = job.get('params') or {}
     source = Path(job.get('source_path') or '')
     calibration_dir = Path(job.get('calibration_dir') or '') if job.get('calibration_dir') else None
+    numeric_quality_warning = None
     try:
         update(job_file, status='running', progress=3, stage='准备源模型', message='转换任务已启动', started_at=now())
         append_log(log_file, f"转换目标：{job.get('target')} / 资源：{resource.get('name','')}")
@@ -2200,10 +2201,37 @@ def main():
                         'task_id': job.get('task_id') or job.get('id'),
                         'attempt': int(args.conversion_attempt or 0) or 1,
                     },
+                    params=params,
                 )
             except ValueError as error:
                 raise ConversionError('MAGICMIND_CONTRACT_REJECTED', str(error),
-                                      solution='请核对 YOLO11s 单类源模型、640 输入和 MagicMind 产物回执。') from error
+                                      solution='请核对 YOLO11 Detect n/s/m/l/x 源模型、640/800 静态输入、标签绑定和 MagicMind 产物回执。') from error
+            equivalence = magicmind_facts.get('onnx_equivalence') or {}
+            equivalence_differences = equivalence.get('numeric_differences') or []
+            if equivalence_differences:
+                from platform_core.deployment import sophon_warning
+                numeric_quality_warning = sophon_warning.build_numeric_warning(
+                    differences=equivalence_differences,
+                    samples=[],
+                    official={
+                        "transform_status": "PASSED",
+                        "exit_code": 0,
+                        "tolerance": "atol=0.001,rtol=0.0001",
+                        "failed_tensors": [],
+                        "original_compared": 0,
+                        "sdk_version": str(toolchain.get('version') or ''),
+                    },
+                    contract=magicmind_facts.get('detect_contract'),
+                    source_identity={
+                        "job_id": job.get('id'), "project_id": job.get('project_id'),
+                        "algorithm_id": source_trace.get('algorithm_id'),
+                        "version_id": source_trace.get('version_id'),
+                        "source_sha256": computed_source_sha,
+                    },
+                    attempt=int(args.conversion_attempt or 0) or 1,
+                    unfinished_verifications=["MagicMind 真机数值对照与 MLU370-S4 板端推理未验证"],
+                )
+                update(job_file, numeric_quality_warning=numeric_quality_warning)
             outputs.extend(copy_artifact(path, artifacts) for path in (onnx, compiler_input, mm_model))
             magicmind_facts['compiler_input'] = file_record(artifacts / compiler_input.name, relative_to=artifacts)
         elif target == 'ascend':
@@ -2385,16 +2413,19 @@ def main():
                     row['sha256'] = verified_digests.get(p.relative_to(artifacts).as_posix()) or sha256_file(p)
                 output_rows.append(row)
         runtime_verified = target == 'onnx'
-        update(job_file, status='done', progress=100, stage='转换完成', message='ONNX Runtime 已真实加载验证' if runtime_verified else '部署模型已生成（尚未实机验证）', finished_at=completed_at, conversion_finished_at=completed_at, outputs=output_rows, params=params, execution_evidence=evidence, validation_status='runtime_verified' if runtime_verified else 'converted_unverified', runtime_verified=runtime_verified, manifest_path=str(artifacts/'manifest.json'), manifest_digest=manifest['manifest_digest'], manifest_integrity=manifest['manifest_integrity'], source_sha256_recheck=source_sha_recheck)
+        update(job_file, status='done', progress=100, stage='转换完成', message='ONNX Runtime 已真实加载验证' if runtime_verified else '部署模型已生成（尚未实机验证）', finished_at=completed_at, conversion_finished_at=completed_at, outputs=output_rows, params=params, execution_evidence=evidence, validation_status='runtime_verified' if runtime_verified else 'converted_unverified', runtime_verified=runtime_verified, manifest_path=str(artifacts/'manifest.json'), manifest_digest=manifest['manifest_digest'], manifest_integrity=manifest['manifest_integrity'], source_sha256_recheck=source_sha_recheck, **({'numeric_quality_warning': numeric_quality_warning} if numeric_quality_warning else {}))
         append_log(log_file, '转换完成。')
     except Exception as e:
         append_log(log_file, '转换失败：' + str(e))
         evidence = getattr(e, 'evidence', None)
         extra = {}
         if isinstance(evidence, dict):
-            for key in ("quality_exception", "quality_exception_accepted", "sophon_quality_warning"):
+            for key in ("quality_exception", "quality_exception_accepted", "sophon_quality_warning",
+                        "numeric_quality_warning"):
                 if isinstance(evidence.get(key), dict):
                     extra[key] = evidence[key]
+        if numeric_quality_warning and isinstance(numeric_quality_warning, dict):
+            extra.setdefault("numeric_quality_warning", numeric_quality_warning)
         update(
             job_file,
             status='failed',

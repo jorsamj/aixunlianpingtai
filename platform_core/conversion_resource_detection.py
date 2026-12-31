@@ -30,7 +30,7 @@ _registry_lock = threading.Lock()
 _OBSERVATIONS = {'status', 'targets', 'supported_chips', 'supported_precisions',
     'chip_capabilities', 'precision_capabilities', 'supported_precisions_evidence',
     'message', 'solution', 'version', 'last_checked_at', 'remote_health', 'sophon_probe',
-    'cambricon_probe', 'execution_identity',
+    'cambricon_probe', 'execution_identity', 'compatibility_matrix',
     'agent_nodes', 'detection', 'detection_error', 'error_code', 'api_key', 'has_api_key', 'api_key_masked',
     'detection_run', 'detection_config_key', 'detection_environment_fingerprint',
     'detection_timings_ms',

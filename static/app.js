@@ -4261,14 +4261,14 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
   const conversionProgress428=job=>Math.max(0,Math.min(100,Number(job?.progress??job?.progress_percent??0)));
   const conversionPhase428=job=>String(job?.error||job?.message||job?.stage||job?.phase||'等待任务状态').trim();
   function sophonWarningSummary428(job){
-    const warning=job?.sophon_quality_warning;
+    const warning=job?.sophon_quality_warning||job?.numeric_quality_warning;
     if(!warning||warning.schema!=='sophon-numeric-quality-warning-v1')return '';
     const candidate=String(job?.status||'').toLowerCase()==='candidate_ready'||job?.sophon_candidate?.terminal_status==='candidate_ready';
     const title=candidate?'候选已生成 · 数值对照有差异':(warning.summary||'数值对照有差异，转换继续');
     return `<div class="alert warn convert428-quality-warning" data-sophon-quality-warning><b>${esc(title)}</b><span>数值对照结果保留为未通过（有差异）；编译、产物完整性、数值验证与硬件验证状态独立展示，不代表验证通过或正式准入。${candidate?' 100% 仅表示本次转换执行结束，未完成验证见下方。':''}</span></div>`;
   }
   function sophonWarningDetails428(job){
-    const warning=job?.sophon_quality_warning;
+    const warning=job?.sophon_quality_warning||job?.numeric_quality_warning;
     if(!warning||warning.schema!=='sophon-numeric-quality-warning-v1')return '';
     const names={coordinates:'坐标误差',scores:'类别概率',thresholds:'检测阈值',nms:'NMS 比较',official_comparison:'官方输出对照'};
     const states={passed:'已通过',failed:'未通过',not_run:'未执行'};

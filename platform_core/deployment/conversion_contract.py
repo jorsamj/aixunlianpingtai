@@ -4,23 +4,23 @@ from functools import lru_cache
 from pathlib import Path
 
 
-def _onnx_input_shapes(path, *, magicmind):
+def _onnx_input_shapes(path, *, magicmind, expected_shape=None):
     import onnx
 
     model = onnx.load(str(path), load_external_data=False)
     if magicmind:
         from ..cambricon_runtime import validate_onnx_profile
 
-        validate_onnx_profile(model, imported=True)
+        validate_onnx_profile(model, imported=True, input_shape=expected_shape)
     initializers = {value.name for value in model.graph.initializer}
     return tuple(tuple(d.dim_value for d in item.type.tensor_type.shape.dim)
         for item in model.graph.input if item.name not in initializers)
 
 
 @lru_cache(maxsize=64)
-def _conversion_onnx_shape_preview(path, file_signature, magicmind):
+def _conversion_onnx_shape_preview(path, file_signature, magicmind, expected_shape=None):
     # Preview only: admission passes preview=False and always reopens the source.
-    return _onnx_input_shapes(path, magicmind=magicmind)
+    return _onnx_input_shapes(path, magicmind=magicmind, expected_shape=expected_shape)
 
 
 def resolve_source_contract(
@@ -53,13 +53,26 @@ def resolve_source_contract(
     if path.suffix.lower()==".onnx" and path.is_file():
         try:
             magicmind = target == "cambricon"
+            expected_shape = None
+            if magicmind:
+                def _intent(key):
+                    raw = params.get(key)
+                    return raw if type(raw) is int and raw in (640, 800) else None
+                height = _intent("input_height")
+                width = _intent("input_width")
+                size = _intent("input_size")
+                if height is None and width is None and size is not None:
+                    height = width = size
+                if height is not None and width is not None:
+                    expected_shape = (1, 3, height, width)
             if preview:
                 stat=path.stat()
                 shapes = _conversion_onnx_shape_preview(
-                    str(path.resolve()), (stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_ino), magicmind,
+                    str(path.resolve()), (stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_ino),
+                    magicmind, expected_shape,
                 )
             else:
-                shapes = _onnx_input_shapes(path, magicmind=magicmind)
+                shapes = _onnx_input_shapes(path, magicmind=magicmind, expected_shape=expected_shape)
             onnx_shapes = [list(shape) for shape in shapes]
             if not any(k in params for k in ("input_height","input_width","input_size")) and len(onnx_shapes)==1 and len(onnx_shapes[0])==4:
                 params={**params,"input_height":onnx_shapes[0][2],"input_width":onnx_shapes[0][3]}
