@@ -1,5 +1,16 @@
 # AI 开发接续入口
 
+## 2026-12-31 · 算能纯数值对照差异转质量告警并继续候选（候选终态表达待确认）
+
+- **实现提交** `78e2da0e7`；基线 `48e144490aed73cbc1ad5325c44a760bebb987c6`；分支 `feature/external-algorithm-publishing`；VERSION `42.24.615` 与四份受保护文档未改。未改 Task 安全核心、数据库 Schema、正式启用/外发准入、PR/CI workflow。
+- **已落地（LOCALLY_VERIFIED）**：
+  - `platform_core/deployment/sophon_numeric.py`：`compare_detector_outputs` 对坐标/低值概率/常规类别概率容差超限不再提前抛错，保留原预算与原始测量值，记录结构化 `differences`（actual/reference_threshold/details）并继续阈值/NMS/其余样本；`checks` 明确 `passed/failed/not_run`，`not_executed` 独立列出。检测语义变化（阈值候选增删、类别变化、NMS 不一致）与非法输入仍按原 `NumericToleranceError`/`ValueError` 阻断。`verify_top_samples` 为差异绑定阶段/样本/输出/输入输出文件身份，并汇总 `comparison_differences`。
+  - 新增 `platform_core/deployment/sophon_warning.py`：`sophon-numeric-quality-warning-v1` 结构化告警（`status=failed`、`numeric_verification=failed`、`conversion_continues=true`、`summary=数值对照有差异，转换继续`、官方原始对照状态/容差/失败张量、SDK/attempt/source_identity/checkpoint 摘要绑定、差异列表、未执行检查、样本汇总），列表/详情使用有界公开投影并隐藏宿主路径。
+  - `deployment_worker.py`：TOP 官方对照失败经既有 SDK/文件/结构/身份复核后，若仅有纯数值差异则写入 `sophon_top_supplemental.json` 告警并继续 `model_deploy`/检查/独立验证，不进入人工确认、不创建 `quality_exception`/决策记录；候选 `compiler_numeric_status` 记为 `NUMERIC_DIFFERENCES_RECORDED` 而非 PASS，`sophon_candidate.json` 保留 `official_transform_status=FAILED` 与告警。编译/结构/证据/身份/超时错误仍按原合同终止。旧 `quality_continuation` 兼容分支保留且未进入新任务路径。
+  - `conversion_tasks.py`、`conversion_management_service.py`、`model_asset_views.py`：告警随失败候选回执/job 记录投影到列表、详情与版本转换历史；反复刷新不创建任务/决策。Vue `ConversionDetailPanel.vue`/`ConversionHistory.vue` 与 Legacy `static/app.js` 共用后端告警：行/主界面显示摘要，展开显示阶段、实际误差、对照参考阈值、检查状态与未执行验证，不新增阈值配置或例行确认弹窗；数值一致性显示未通过（有差异），编译/产物/数值/硬件仍独立展示。
+- **待确认的终态冲突（未擅自实施）**：新告警路径完成编译后仍停在既有候选边界 `SOPHON_SUPPLEMENTAL_CANDIDATE`（job `status=failed`），因为 `done` 在 `conversion_tasks.conversion_outcome` 会变为 `blocked_by_hardware`，而 `model_artifacts.SUCCESSFUL_CONVERSION_STATUSES` 包含 `blocked_by_hardware/partial_success`，会触发 `refresh_conversion_artifact_registration` 与 `request_external_auto_publish_for_conversion_if_enabled`；仅删除 `SOPHON_QUALITY_EXCEPTION_CANDIDATE` 或改抛失败无法满足“不因此失败且不进入正式启用/外发”。**最小候选结果表达提案（待用户确认）**：新增明确候选 job 状态（如 `candidate_ready`），在 `conversion_outcome` 映射到既有终态 `TaskStatus.PARTIAL_SUCCESS`，但不加入 `SUCCESSFUL_CONVERSION_STATUSES`、不触发产物登记/自动外发；保持 `sophon_candidate.json`、候选 Owner/资格、`formal_activation_eligible=false`、`hardware_verified=false` 与告警未通过语义不变，并在转换历史展示候选状态。确认前不改状态机/API 终态。
+- **验证**：后端定向 `pytest`（sophon 数值低概率/补充/质量续转/转换/输出映射/数值完整性/产物保留/远程持久/API）**238 passed, 2 skipped**；前端 `vue-tsc --noEmit` 0、`npm run build` 双离线构建通过（Catalog 41 文件、SPA 137 资源）、`node --test tests/frontend/conversion-governance-ui-contract.test.mjs` **1 passed**、`node --check static/app.js` 通过、Chrome `native-sophon-quality-continuation.spec.ts` **3 passed**（新增告警展示/无例行确认用例）。真实 MagicMind/Sophon SDK、真实 BMODEL/板端、A800、生产转换与正式外发仍 `NOT_VERIFIED`/`HARDWARE_PENDING`；CI 待推送后按最终 SHA 单次查询。
+
 ## 2026-12-31 · Chrome 150% 转换记录行内详情溢出修复
 
 - **实现提交** `1cfc4f3ce`；基线 `ec4b0891485fc238b59f2538ee331a331caf6ff8`；VERSION `42.24.615`、保护文件未变。
