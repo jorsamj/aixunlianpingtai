@@ -708,9 +708,12 @@ function warningDifferenceFacts(diff:SophonNumericDifference):[string,unknown][]
  const details=diff.details||{};
  const checks=Object.entries(diff.checks||{}).map(([key,value])=>`${warningCheckLabels[key]||key}：${warningCheckStatuses[value]||value}`).join('；')||'未提供';
  const thresholdState=(value:unknown)=>value===true?'已执行':value===false?'未执行（不能据此认定检测结果未变化）':'未提供';
+ const compared=details.comparisons_executed;
+ const comparisonState=details.comparison_status==='not_executed'||compared===0?'未执行（优化件结构/合同核验失败）':typeof compared==='number'?`已执行 ${compared} / ${typeof details.planned_sample_count==='number'?details.planned_sample_count:compared} 个样本`:'未提供';
  return [
   ['阶段',diff.stage||'未提供'],['样本',diff.sample_id||'未提供'],['输出张量',diff.output_name||'未提供'],
   ['差异指标',diff.metric||'未提供'],['实际误差',diff.actual??'未提供'],['对照参考阈值',diff.reference_threshold??'未提供'],
+  ['对照样本',comparisonState],
   ['阈值比较',thresholdState(details.thresholds_checked)],['NMS 比较',thresholdState(details.nms_checked)],
   ['检查状态',checks],['差异结果','未通过（有差异）'],
  ];

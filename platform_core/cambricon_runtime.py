@@ -364,11 +364,13 @@ def prepare_compiler_input(source, destination, *, source_trace, verify_onnx_ori
     import onnxruntime as ort
     from .detect_contract import build_detect_contract, contract_digest
 
+    planned_samples = 3
     params = validate_parameters(params) if params is not None else None
     expected_shape = ([1, 3, params["input_height"], params["input_width"]]
                       if params is not None else None)
     source_trace = source_trace if isinstance(source_trace, dict) else {}
     has_labels = bool(source_trace.get("label_codes"))
+    identity_checked = verify_onnx_origin or has_labels
 
     def inspect(path, *, imported=False, runtime_derivative=False, require_contract=False):
         model = onnx.load(str(path), load_external_data=False)
@@ -399,7 +401,7 @@ def prepare_compiler_input(source, destination, *, source_trace, verify_onnx_ori
         return value
 
     original, contract = inspect(source, imported=verify_onnx_origin, require_contract=True)
-    if verify_onnx_origin or has_labels:
+    if identity_checked:
         require_label_identity(source_trace, contract["labels"])
     providers = ["CPUExecutionProvider"]
     disabled = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
@@ -411,111 +413,157 @@ def prepare_compiler_input(source, destination, *, source_trace, verify_onnx_ori
     shape_of = lambda items: [(item.name, item.type, list(item.shape)) for item in items]
     if shape_of(reference.get_inputs()) != expected_input or shape_of(reference.get_outputs()) != expected_output:
         raise ValueError("ONNX Runtime 实际输入输出与 Detect 合同不一致")
+    random = np.random.default_rng(42)
+    input_feed_shape = contract["input"]["shape"]
+    sample_feeds = []
+    reference_outputs = []
+    for index in range(planned_samples):
+        feeds = {input_name: random.random(input_feed_shape, dtype=np.float32)}
+        before, = reference.run(None, feeds)
+        if not np.isfinite(before).all():
+            destination.unlink(missing_ok=True)
+            raise ValueError(
+                f"原始 ONNX 第 {index + 1} 个实际采样输出包含 NaN/Inf，禁止作为编译输入")
+        sample_feeds.append(feeds)
+        reference_outputs.append(before)
+
+    def fallback_to_original(error):
+        """Only a verified original ONNX with finite sampled outputs may be used."""
+        if not identity_checked:
+            destination.unlink(missing_ok=True)
+            raise ValueError("优化件异常且原始 ONNX 缺少可核验的来源与标签绑定，禁止回退") from error
+        try:
+            fallback_contract = build_detect_contract(
+                original, source_trace=source_trace, labels=None,
+                observed_labels=None, input_shape=expected_shape,
+                imported=verify_onnx_origin, runtime_derivative=True,
+                require_labels=True,
+            )
+            require_label_identity(source_trace, fallback_contract["labels"])
+            if not all(np.isfinite(row).all() for row in reference_outputs):
+                raise ValueError("原始 ONNX 实际采样输出包含非有限数值")
+            destination.unlink(missing_ok=True)
+            onnx.save_model(original, str(destination))
+            inspect(destination, runtime_derivative=True, require_contract=True)
+            return fallback_contract
+        except Exception as fallback_error:
+            destination.unlink(missing_ok=True)
+            raise ValueError(
+                "优化件异常且原始 ONNX 结构合同、来源或实际采样输出未通过核验，禁止回退"
+            ) from fallback_error
+
     ort.InferenceSession(str(source), sess_options=options(ort.GraphOptimizationLevel.ORT_ENABLE_BASIC, destination),
                          providers=providers)
-    optimization_contract_differences = []
+    derivative_error = None
+    optimized = None
     try:
         derivative, derivative_contract = inspect(destination, runtime_derivative=True, require_contract=True)
+        if (original.ir_version != derivative.ir_version
+                or {item.key: item.value for item in original.metadata_props}
+                != {item.key: item.value for item in derivative.metadata_props}):
+            raise ValueError("ONNX 优化改变了 IR 或原始模型元数据")
+        if (derivative_contract.get("input") != contract.get("input")
+                or derivative_contract.get("output") != contract.get("output")
+                or derivative_contract.get("labels") != contract.get("labels")):
+            raise ValueError("ONNX 优化改变了输入输出或标签合同")
+        optimized = ort.InferenceSession(str(destination), sess_options=options(disabled), providers=providers)
+        if shape_of(optimized.get_inputs()) != expected_input or shape_of(optimized.get_outputs()) != expected_output:
+            raise ValueError("ONNX 优化改变了输入输出合同")
     except Exception as error:
-        # The optimization artifact cannot be trusted; fall back to the
-        # already-verified original only when it satisfies the compile contract.
+        derivative_error = error
+        optimized = None
         destination.unlink(missing_ok=True)
-        onnx.save_model(original, str(destination))
-        try:
-            derivative, derivative_contract = inspect(destination, runtime_derivative=True, require_contract=True)
-        except Exception as fallback_error:
-            raise ValueError("ONNX BASIC 优化件未通过合同核验且原始 ONNX 不满足编译合同") from fallback_error
-        optimization_contract_differences.append({
+
+    errors = []
+    differences = []
+    executed_samples = 0
+    selected_input = "optimized_basic_derivative"
+    fallback_reason = ""
+    comparison_status = "passed"
+    if derivative_error is not None:
+        contract = fallback_to_original(derivative_error)
+        comparison_status = "not_executed"
+        differences.append({
             "schema": "sophon-numeric-difference-v1",
             "category": "numeric_tolerance",
             "status": "failed",
             "metric": "onnx_optimization_contract_rejected",
-            "message": f"ONNX BASIC 优化件未通过结构/合同核验，已阻止采用并回退原始 ONNX：{error}",
+            "message": f"ONNX BASIC 优化件未通过结构与合同核验，未执行样本数值对照，已阻止采用并回退原始 ONNX：{derivative_error}",
             "stage": "ONNX_BASIC_OPTIMIZATION",
             "sample_id": "",
-            "output_name": contract["output"]["name"],
+            "output_name": output_name,
             "actual": None,
             "reference_threshold": None,
-            "details": {"reason": str(error)[:300], "atol": 0.001, "rtol": 0.0001},
+            "details": {
+                "reason": str(derivative_error)[:300], "atol": 0.001, "rtol": 0.0001,
+                "planned_sample_count": planned_samples, "comparisons_executed": 0,
+                "comparison_status": "not_executed",
+            },
             "checks": {"onnx_equivalence": "failed"},
         })
-    if (original.ir_version != derivative.ir_version
-            or {item.key: item.value for item in original.metadata_props}
-            != {item.key: item.value for item in derivative.metadata_props}):
-        raise ValueError("ONNX 优化改变了 IR 或原始模型元数据")
-    if (derivative_contract.get("input") != contract.get("input")
-            or derivative_contract.get("output") != contract.get("output")
-            or derivative_contract.get("labels") != contract.get("labels")):
-        raise ValueError("ONNX 优化改变了输入输出或标签合同")
-    optimized = ort.InferenceSession(str(destination), sess_options=options(disabled), providers=providers)
-    if shape_of(optimized.get_inputs()) != expected_input or shape_of(optimized.get_outputs()) != expected_output:
-        raise ValueError("ONNX 优化改变了输入输出合同")
-    random = np.random.default_rng(42)
-    errors = []
-    differences = list(optimization_contract_differences)
-    selected_input = "optimized_basic_derivative"
-    fallback_reason = ""
-    input_feed_shape = contract["input"]["shape"]
-    for index in range(0 if optimization_contract_differences else 3):
-        feeds = {input_name: random.random(input_feed_shape, dtype=np.float32)}
-        before, = reference.run(None, feeds)
-        after, = optimized.run(None, feeds)
-        if np.isfinite(before).all() and np.isfinite(after).all():
-            delta = np.abs(before.astype(np.float64) - after.astype(np.float64))
-            max_abs = float(delta.max()) if delta.size else 0.0
-            mean_abs = float(delta.mean()) if delta.size else 0.0
-            tolerated = bool(np.allclose(before, after, rtol=1e-4, atol=1e-3))
-            if tolerated:
-                errors.append(max_abs)
-                continue
-            differences.append({
-                "schema": "sophon-numeric-difference-v1",
-                "category": "numeric_tolerance",
-                "status": "failed",
-                "metric": "onnx_optimization_max_abs_error",
-                "message": (f"ONNX BASIC 优化前后输出存在纯数值差异：sample={index + 1}, "
-                            f"max_abs_error={max_abs:.12g}, atol=0.001, rtol=0.0001"),
-                "stage": "ONNX_BASIC_OPTIMIZATION",
-                "sample_id": f"optimization-{index + 1}",
-                "output_name": output_name,
-                "actual": max_abs,
-                "reference_threshold": 0.001,
-                "details": {
-                    "max_abs_error": max_abs, "mean_abs_error": mean_abs,
-                    "atol": 0.001, "rtol": 0.0001,
-                    "thresholds_checked": False, "nms_checked": False,
-                },
-                "checks": {"onnx_equivalence": "failed"},
-            })
-        else:
-            differences.append({
-                "schema": "sophon-numeric-difference-v1",
-                "category": "numeric_tolerance",
-                "status": "failed",
-                "metric": "onnx_optimization_non_finite",
-                "message": "ONNX BASIC 优化前后输出包含非有限数值",
-                "stage": "ONNX_BASIC_OPTIMIZATION",
-                "sample_id": f"optimization-{index + 1}",
-                "output_name": output_name,
-                "actual": None,
-                "reference_threshold": None,
-                "details": {"atol": 0.001, "rtol": 0.0001},
-                "checks": {"onnx_equivalence": "failed"},
-            })
-    if differences:
-        # The derivative must never be used once equivalence is unproven. Revert
-        # to the original source only after revalidating it as compiler input.
-        destination.unlink(missing_ok=True)
-        onnx.save_model(original, str(destination))
-        contract = build_detect_contract(
-            original, source_trace=source_trace, labels=None,
-            input_shape=expected_shape, imported=verify_onnx_origin,
-            runtime_derivative=True, require_labels=has_labels or verify_onnx_origin,
-        )
         selected_input = "original_onnx_fallback"
-        fallback_reason = "ONNX BASIC 优化件前后输出不一致，已阻止采用优化件并回退已核验原始 ONNX"
+        fallback_reason = "ONNX BASIC 优化件未通过结构与合同核验，未执行样本对照，已回退已核验原始 ONNX"
+    else:
+        for index, feeds in enumerate(sample_feeds):
+            after, = optimized.run(None, feeds)
+            executed_samples += 1
+            before = reference_outputs[index]
+            if np.isfinite(after).all():
+                delta = np.abs(before.astype(np.float64) - after.astype(np.float64))
+                max_abs = float(delta.max()) if delta.size else 0.0
+                mean_abs = float(delta.mean()) if delta.size else 0.0
+                tolerated = bool(np.allclose(before, after, rtol=1e-4, atol=1e-3))
+                if tolerated:
+                    errors.append(max_abs)
+                    continue
+                differences.append({
+                    "schema": "sophon-numeric-difference-v1",
+                    "category": "numeric_tolerance",
+                    "status": "failed",
+                    "metric": "onnx_optimization_max_abs_error",
+                    "message": (f"ONNX BASIC 优化前后输出存在纯数值差异：sample={index + 1}, "
+                                f"max_abs_error={max_abs:.12g}, atol=0.001, rtol=0.0001"),
+                    "stage": "ONNX_BASIC_OPTIMIZATION",
+                    "sample_id": f"optimization-{index + 1}",
+                    "output_name": output_name,
+                    "actual": max_abs,
+                    "reference_threshold": 0.001,
+                    "details": {
+                        "max_abs_error": max_abs, "mean_abs_error": mean_abs,
+                        "atol": 0.001, "rtol": 0.0001,
+                        "thresholds_checked": False, "nms_checked": False,
+                    },
+                    "checks": {"onnx_equivalence": "failed"},
+                })
+            else:
+                differences.append({
+                    "schema": "sophon-numeric-difference-v1",
+                    "category": "numeric_tolerance",
+                    "status": "failed",
+                    "metric": "onnx_optimization_non_finite",
+                    "message": f"ONNX BASIC 优化件第 {index + 1} 个采样输出包含非有限数值，已阻止采用并回退原始 ONNX",
+                    "stage": "ONNX_BASIC_OPTIMIZATION",
+                    "sample_id": f"optimization-{index + 1}",
+                    "output_name": output_name,
+                    "actual": None,
+                    "reference_threshold": None,
+                    "details": {"atol": 0.001, "rtol": 0.0001},
+                    "checks": {"onnx_equivalence": "failed"},
+                })
+        if differences:
+            contract = fallback_to_original(ValueError("ONNX BASIC 优化件输出异常"))
+            selected_input = "original_onnx_fallback"
+            comparison_status = "completed_with_differences"
+            fallback_reason = "ONNX BASIC 优化件前后输出不一致，已阻止采用优化件并回退已核验原始 ONNX"
+    for entry in differences:
+        details = entry.setdefault("details", {})
+        details["planned_sample_count"] = planned_samples
+        details["comparisons_executed"] = executed_samples
+        details["comparison_status"] = comparison_status
     return {
-        "policy": "ort-basic-v1", "runtime_version": ort.__version__, "sample_count": 3,
+        "policy": "ort-basic-v1", "runtime_version": ort.__version__,
+        "sample_count": executed_samples, "planned_sample_count": planned_samples,
+        "comparisons_executed": executed_samples, "comparison_status": comparison_status,
         "max_abs_error": max(errors) if errors else None,
         "input_shape": contract["input"]["shape"], "output_shape": contract["output"]["shape"],
         "input_name": contract["input"]["name"], "output_name": contract["output"]["name"],

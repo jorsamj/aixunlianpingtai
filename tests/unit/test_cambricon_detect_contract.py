@@ -64,6 +64,23 @@ def _detect_model(path, *, classes=1, shape=(640, 640), output_shape=None, descr
     return path
 
 
+def _nonfinite_detect_model(path):
+    output_shape = [1, 5, 8400]
+    graph = helper.make_graph(
+        [helper.make_node("ConstantOfShape", ["shape"], ["zeros"]),
+         helper.make_node("Div", ["zeros", "zeros"], ["output0"])],
+        "detect_non_finite",
+        [helper.make_tensor_value_info("images", TensorProto.FLOAT, [1, 3, 640, 640])],
+        [helper.make_tensor_value_info("output0", TensorProto.FLOAT, output_shape)],
+        [helper.make_tensor("shape", TensorProto.INT64, [3], output_shape)],
+    )
+    model = helper.make_model(graph, ir_version=7, opset_imports=[helper.make_opsetid("", 12)])
+    helper.set_model_props(model, {"task": "detect", "description": "YOLO11s Detect",
+                                   "names": "{0: 'class0'}"})
+    onnx.save_model(model, str(path))
+    return path
+
+
 def _ort_model(path, *, classes=3, extent=800, input_name="input", output_name="predictions"):
     output_shape = [1, 4 + classes, 13125 if extent == 800 else 8400]
     graph = helper.make_graph(
@@ -193,11 +210,110 @@ def test_onnx_optimization_numeric_difference_falls_back_to_original_with_warnin
     assert facts["selected_input"] == "original_onnx_fallback"
     assert facts["fallback_reason"]
     assert facts["numeric_differences"]
+    assert facts["sample_count"] == 3 and facts["planned_sample_count"] == 3
+    assert facts["comparisons_executed"] == 3
+    assert facts["comparison_status"] == "completed_with_differences"
     first = facts["numeric_differences"][0]
     assert first["status"] == "failed"
     assert first["metric"] == "onnx_optimization_max_abs_error"
     assert first["actual"] >= 0
     assert first["reference_threshold"] == 0.001
+    assert first["details"]["comparisons_executed"] == 3
+    assert first["details"]["comparison_status"] == "completed_with_differences"
+    assert destination.read_bytes() == original_bytes
+
+
+def test_original_non_finite_output_blocks_compilation_without_fallback(tmp_path):
+    codes, schema = _labels(1)
+    trace = _trace("a" * 64, codes, schema)
+    path = _nonfinite_detect_model(tmp_path / "nan.onnx")
+    destination = tmp_path / "work" / "magicmind-input.onnx"
+    destination.parent.mkdir()
+    with pytest.raises(ValueError, match="原始 ONNX.*非有限|NaN/Inf"):
+        mm.prepare_compiler_input(
+            path, destination, source_trace=trace, verify_onnx_origin=True,
+            params={"input_size": 640},
+        )
+    assert not destination.exists()
+
+
+def test_only_optimized_non_finite_falls_back_to_verified_original(tmp_path, monkeypatch):
+    import onnxruntime as ort
+    codes, schema = _labels(1)
+    trace = _trace("a" * 64, codes, schema)
+    path = _detect_model(tmp_path / "detect.onnx", classes=1)
+    destination = tmp_path / "work" / "magicmind-input.onnx"
+    destination.parent.mkdir()
+    original_bytes = path.read_bytes()
+    real_session = ort.InferenceSession
+
+    class NonFiniteOptimizedSession:
+        def __init__(self, model, sess_options=None, providers=None):
+            self._inner = real_session(model, sess_options=sess_options, providers=providers)
+            self._path = str(model)
+            self._optimized = bool(getattr(sess_options, "optimized_model_filepath", ""))
+
+        def get_inputs(self):
+            return self._inner.get_inputs()
+
+        def get_outputs(self):
+            return self._inner.get_outputs()
+
+        def run(self, output_names, feeds):
+            result = self._inner.run(output_names, feeds)
+            if self._path == str(destination):
+                return [np.full_like(result[0], np.nan)]
+            return result
+
+    monkeypatch.setattr(ort, "InferenceSession", NonFiniteOptimizedSession)
+    facts = mm.prepare_compiler_input(
+        path, destination, source_trace=trace, verify_onnx_origin=True,
+        params={"input_size": 640},
+    )
+    assert facts["selected_input"] == "original_onnx_fallback"
+    assert facts["optimization_status"] == "failed_fallback_original"
+    assert facts["sample_count"] == 3 and facts["comparisons_executed"] == 3
+    assert facts["comparison_status"] == "completed_with_differences"
+    first = facts["numeric_differences"][0]
+    assert first["metric"] == "onnx_optimization_non_finite"
+    assert first["details"]["comparisons_executed"] == 3
+    assert destination.read_bytes() == original_bytes
+
+
+def test_optimization_structure_failure_skips_comparison_and_reports_not_executed(tmp_path, monkeypatch):
+    codes, schema = _labels(1)
+    trace = _trace("a" * 64, codes, schema)
+    path = _detect_model(tmp_path / "detect.onnx", classes=1)
+    destination = tmp_path / "work" / "magicmind-input.onnx"
+    destination.parent.mkdir()
+    original_bytes = path.read_bytes()
+    real_build = detect_contract.build_detect_contract
+    calls = {"derivative": 0}
+
+    def reject_derivative_structure(model, **kwargs):
+        if kwargs.get("runtime_derivative") is True:
+            calls["derivative"] += 1
+            if calls["derivative"] == 1:
+                raise ValueError("结构合同损坏")
+        return real_build(model, **kwargs)
+
+    monkeypatch.setattr(detect_contract, "build_detect_contract", reject_derivative_structure)
+    facts = mm.prepare_compiler_input(
+        path, destination, source_trace=trace, verify_onnx_origin=True,
+        params={"input_size": 640},
+    )
+    assert facts["selected_input"] == "original_onnx_fallback"
+    assert facts["optimization_status"] == "failed_fallback_original"
+    assert facts["sample_count"] == 0 and facts["planned_sample_count"] == 3
+    assert facts["comparisons_executed"] == 0
+    assert facts["comparison_status"] == "not_executed"
+    assert "未执行" in facts["fallback_reason"]
+    first = facts["numeric_differences"][0]
+    assert first["metric"] == "onnx_optimization_contract_rejected"
+    assert first["details"]["comparisons_executed"] == 0
+    assert first["details"]["planned_sample_count"] == 3
+    assert first["details"]["comparison_status"] == "not_executed"
+    assert "未执行" in first["message"]
     assert destination.read_bytes() == original_bytes
 
 
