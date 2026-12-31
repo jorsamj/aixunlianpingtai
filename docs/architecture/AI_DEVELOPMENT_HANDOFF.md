@@ -4235,3 +4235,10 @@ C/最终见本节所在提交及交付消息：推理/模型 6、数据集导出
 - `cambricon_permissions.attempt_access_lock(work_dir)` 复用现有 `filelock`（`thread_local=False`）对每 job 的 `.magicmind-acl.lock` 串行化：`prepare_attempt_access`、`prepare_input_access`、`revoke_attempt_access` 及 `conversion_tasks._release_magicmind_access` 中的撤销+请求目录清理均在同一锁内；新增回归「旧 attempt 检查之后、新 attempt 开始准备、旧 attempt 再撤销」证明新 attempt 准备在旧 attempt 撤销完成前阻塞，最终重新获得完整 ACL 并可正常回收。
 - Runner 预期摘要来源修正：`--print-expected-digest` 支持 `--candidate-entry`（经过核验的候选副本入口）或 `--trusted-entry-sha256`（独立可信清单哈希），不再用已安装 `/opt` 入口生成预期值；README 同步从候选目录安装模块、预检工具与入口脚本，安装后由预检比对实际安装文件与入口摘要。修复 `BACKUP_DIR` 为 root 0700 时服务状态备份/回滚读取的 shell 重定向权限问题（`sudo sh -c` 写入、`sudo cat` 读取），并备份/恢复旧入口脚本与原 enabled/active 状态。
 - 真实 Linux 验收继续单列：本机 Windows 无法执行；现有 CI 无脚本入口且未获授权修改工作流。README 已提交最小验证方案（GitHub-hosted ubuntu-24.04 单 job：checkout 精确 SHA、安装 acl、`sudo python3 tools/verify_cambricon_linux_handoff.py --provision-test-accounts --with-preflight --report ...`），状态 `BLOCKED/NOT_VERIFIED`。本地寒武纪定向套件 **126 passed, 2 skipped**。
+
+## 2026-12-31 · 算能归属未确认产物禁止 candidate_ready/下载与终态→下载入口回归（任务 B 再续）
+
+- `deployment_worker.py`：当 `tpu_mapping_unconfirmed` 存在时，即使独立 FP16 源 ONNX 对照实际执行并记录数值差异，也只写 `sophon_quality_warning.json` 与不具 `sophon-candidate-result-v1`/`terminal_status` 的诊断 `sophon_candidate.json`（`compiler_numeric_status=DIAGNOSTIC_NUMERIC_DIFFERENCES_UNCONFIRMED`，保留已执行/未执行项和 `tpu_ir_mapping`），随后以 `SOPHON_OUTPUT_BINDING_FAILED` 失败；禁止进入 `candidate_ready`、候选投影或候选下载。项目负责人明确同意扩大候选下载资格前不大开此门。
+- 原有纯数值告警候选路径（归属确认/既有补充候选）保持：`NUMERIC_DIFFERENCES_RECORDED` 仍按原 `sophon_candidate.validate_candidate_record` 与下载边界工作（既有 `test_sophon_candidate_ready.py`、`test_deployment_artifact_visibility.py` 回归通过）。
+- 新增终态→实际下载入口回归 `test_unconfirmed_tpu_ir_mapping_diagnostic_candidate_is_not_downloadable_from_terminal_job`：failed 终态诊断产物不出现在 `/api/v39/.../deploy/artifacts`，`/artifact` 404、`/package` 400，`_business_file_records` 为空，`public_candidate_projection` 为 None，`candidate_download_records` 拒绝；`conversion_outcome` 为 FAILED。现场真实映射证据仍需用户提供同 job/attempt 脱敏日志、MLIR 返回关系与实际归档键后再决定接入。
+- 本地验证：算能+api 定向 **196 passed, 2 skipped**；真实 TPU-MLIR 1.30.2/BM1688 仍 `SDK_REAL_NOT_VERIFIED` / `HARDWARE_PENDING`。

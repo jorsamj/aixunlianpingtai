@@ -2,6 +2,8 @@ import json
 import uuid
 from pathlib import Path
 
+import pytest
+
 import app as platform_app
 
 
@@ -108,6 +110,75 @@ def test_sophon_timeout_candidate_cannot_be_downloaded_or_packaged(client, seede
     assert client.get(f"{base}/artifact", params={"rel": "work/model.bmodel"}).status_code == 404
     assert client.get(f"{base}/package").status_code == 400
 
+
+
+def test_unconfirmed_tpu_ir_mapping_diagnostic_candidate_is_not_downloadable_from_terminal_job(client, seeded_project):
+    from platform_core.deployment import sophon_candidate
+
+    project_id, _image = seeded_project
+    job_id = f"diagnostic-{uuid.uuid4().hex[:8]}"
+    job_dir = platform_app.deploy_root(project_id) / "jobs" / job_id
+    work = job_dir / "work"
+    work.mkdir(parents=True)
+    bmodel = work / "model_bm1688_f16.bmodel"
+    bmodel.write_bytes(b"diagnostic-bmodel")
+    (job_dir / "artifacts").mkdir()
+    warning = {
+        "schema": "sophon-numeric-quality-warning-v1", "status": "failed",
+        "summary": "数值对照有差异，转换继续", "conversion_continues": True,
+        "numeric_verification": "failed", "hardware_verified": False,
+        "formal_activation_eligible": False,
+        "differences": [{
+            "schema": "sophon-numeric-difference-v1", "category": "numeric_tolerance",
+            "status": "failed", "metric": "coordinate_max_abs_error",
+            "message": "独立源对照数值差异（诊断）", "stage": "FP16_SOURCE_ONNX_COMPARISON",
+            "sample_id": "rgb-gradient", "output_name": "output_Concat",
+            "actual": 0.5, "reference_threshold": 0.25,
+            "details": {"max_abs_error": 0.5, "thresholds_checked": True, "nms_checked": True},
+            "checks": {"coordinates": "failed"},
+        }],
+        "unexecuted_checks": ["nms"], "unfinished_verifications": [
+            "compare_sophon_outputs 未执行", "compare_sophon_simulation_vs_tpu_npz 未执行"],
+        "samples": [],
+    }
+    candidate = {
+        "schema_version": 1, "status": "CANDIDATE",
+        "compiler_numeric_status": "DIAGNOSTIC_NUMERIC_DIFFERENCES_UNCONFIRMED",
+        "official_deploy_status": "UNCONFIRMED_TPU_IR_MAPPING",
+        "hardware_verified": False, "formal_activation_eligible": False,
+        "chip": "bm1688", "precision": "fp16", "inspection": "BMODEL chip: bm1688",
+        "quality_warning": warning, "sophon_quality_warning": warning,
+        "tpu_ir_mapping": {"schema": "sophon-output-binding-status-v1",
+                           "status": "UNCONFIRMED", "cause": "competing_sdk_alias_candidates",
+                           "selection": None, "mapping_source": "none"},
+        "not_executed": [{"check": "compare_sophon_outputs", "executed": False},
+                         {"check": "compare_sophon_simulation_vs_tpu_npz", "executed": False}],
+    }
+    (work / "sophon_candidate.json").write_text(json.dumps(candidate), encoding="utf-8")
+    (work / "sophon_quality_warning.json").write_text(json.dumps(warning), encoding="utf-8")
+    (job_dir / "job.json").write_text(json.dumps({
+        "id": job_id, "project_id": project_id, "status": "failed", "target": "sophon",
+        "error_code": "SOPHON_OUTPUT_BINDING_FAILED",
+        "outputs": [{"name": bmodel.name, "path": str(bmodel), "rel": "work/model_bm1688_f16.bmodel"}],
+    }, ensure_ascii=False), encoding="utf-8")
+
+    # Task terminal state -> actual download entry: no listing, download,
+    # package, or candidate projection for the unconfirmed diagnostic product.
+    listed = client.get(f"/api/v39/projects/{project_id}/deploy/artifacts").json()["items"]
+    assert all(item["job_id"] != job_id for item in listed)
+    base = f"/api/v39/projects/{project_id}/deploy/jobs/{job_id}"
+    detail = client.get(base)
+    assert detail.status_code == 200
+    assert detail.json().get("status") == "failed"
+    assert detail.json().get("sophon_candidate") is None
+    assert client.get(f"{base}/artifact", params={"rel": "work/model_bm1688_f16.bmodel"}).status_code == 404
+    assert client.get(f"{base}/package").status_code == 400
+    assert list(platform_app._business_file_records(
+        project_id, "deployment", f"jobs/{job_id}/work/model_bm1688_f16.bmodel")) == []
+    assert sophon_candidate.public_candidate_projection(candidate) is None
+    with pytest.raises(ValueError):
+        sophon_candidate.candidate_download_records(job_dir, {
+            "id": job_id, "status": "failed", "sophon_candidate": candidate})
 
 
 def test_candidate_ready_archive_download_checks_project_permission_and_digest(client, seeded_project):

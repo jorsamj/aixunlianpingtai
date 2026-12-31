@@ -1721,6 +1721,25 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
             f"{item.get('stage')}/{item.get('sample_id') or '-'} {item.get('metric')}="
             f"{item.get('actual')} > {item.get('reference_threshold')}"
             for item in quality_warning.get("differences", [])[:4]))
+    if quality_warning and tpu_mapping_unconfirmed is not None:
+        # Independent source differences are real diagnostic evidence, but
+        # without confirmed TPU IR output ownership the project owner has not
+        # approved expanding candidate download eligibility.  Keep the
+        # evidence and fail; never enter candidate_ready or candidate download.
+        record_candidate("DIAGNOSTIC_NUMERIC_DIFFERENCES_UNCONFIRMED", artifact, info,
+                         tpu_reference=(split_evidence or {}).get("tpu_reference"),
+                         official_deploy_status="UNCONFIRMED_TPU_IR_MAPPING")
+        append_log(
+            log_file,
+            "TPU IR 输出归属未确认：独立源对照数值差异仅保留为诊断证据；"
+            "在项目负责人明确同意扩大候选下载资格前，禁止进入 candidate_ready 与候选下载")
+        raise ConversionError(
+            "SOPHON_OUTPUT_BINDING_FAILED",
+            "TPU IR 输出归属未确认；独立源 ONNX 对照已执行并记录数值差异，"
+            "但缺少同 attempt 可信编译器输出映射，产物仅保留诊断证据，禁止进入 candidate_ready 与候选下载。",
+            solution="保留本次 BMODEL、质量告警与未执行检查报告；如需交付，请项目负责人基于现场同 job/attempt 的脱敏日志、"
+                     "MLIR 返回关系与实际归档键明确决定是否接入真实映射证据或批准扩大候选资格；不得自行合成映射。",
+        )
     if accepted_quality_exception is not None:
         from platform_core.deployment import sophon_numeric as numeric
         expected = accepted_quality_exception.get("identity") or {}
