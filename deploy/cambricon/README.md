@@ -63,23 +63,67 @@ modify a production service or Docker daemon.
    The systemd unit sets `User=magicmind-runner`, `Group=magicmind-callers`
    and `SupplementaryGroups=magicmind-docker`, and creates
    `/run/magicmind-runner` with owner `magicmind-runner:magicmind-callers` and
-   mode `0750`. The runner socket is `0660` with the same owner/group. Ensure
-   `/var/lib/magicmind-platform/data` is owned `vipuser:magicmind-callers`
-   with mode `2770` so Worker-created directories inherit the shared
-   caller/receiver group. Before calling the runner, the Worker conversion path
-   creates/verifies `work/.magicmind-runner` with mode `2770` (same inherited
-   group); the runner verifies this shared handoff root without chowning it,
+   mode `0750`. The runner socket is `0660` with the same owner/group. The
+   Worker account must be a member of `magicmind-callers` only (never
+   `magicmind-docker`).
+
+   **Public data root (admin, one-time):** the profile `work_root` is a
+   Worker-owned directory (for example mode `0750`). It is *not* required to
+   carry the caller group or set-group mode. The Worker runtime never modifies
+   it. Audit and, after review, apply only the minimal named-group traverse ACL
+   once with the administrator tool:
+
+   ```sh
+   # read-only audit by default
+   /opt/magicmind-runner/venv/bin/python -s \
+     /opt/magicmind-runner/app/tools/cambricon_prepare_public_root.py \
+     --profile /etc/magicmind-runner/profile.json
+   # explicit one-time apply: only adds group:<runner_socket_gid>:--x on work_root
+   /opt/magicmind-runner/venv/bin/python -s \
+     /opt/magicmind-runner/app/tools/cambricon_prepare_public_root.py \
+     --profile /etc/magicmind-runner/profile.json --apply
+   ```
+
+   The tool refuses symlinks, non-directories and any mask change that would
+   alter another named ACL entry; it never grants read/write on the root.
+
+   **Per-task access (Worker runtime):** before spawning the conversion worker
+   for the current attempt, the trusted TaskRuntime handler publishes the
+   existing attempt anchor and then prepares only named-group POSIX ACL entries
+   through `setfacl`/`getfacl`:
+   - shared project/task-runtime ancestors get `--x` traverse only (kept across
+     attempts because sibling tasks in the same project may still need them);
+   - job/attempt-exclusive paths get traverse/read only: `jobs/<job_id>`,
+     `work`, the current `job.json`, `task_runtime/artifacts/<task_id>/...` and
+     the current `attempt-N.json` anchor;
+   - `work/magicmind-input.onnx` is exposed read-only to the mapped runner group
+     right before the runner build request;
+   - `work/.magicmind-runner` is created/verified Worker-owned with
+     `runner_socket_gid` and mode `2770` (read back before use).
+   `job.json` atomic replacements receive the same group-read ACL on the
+   temporary file before `os.replace`, so progress/finalization never drops
+   Runner read access; terminal jobs never regain the grant. When the attempt
+   ends (success, failure or cancel) only the exclusive entries recorded by
+   that attempt are revoked and only leftover per-request temp directories are
+   removed; shared project traverse stays. Missing `setfacl`/`getfacl`,
+   unsupported filesystems, wrong ownership, missing shared-group membership,
+   symlinks and out-of-root paths fail closed with Chinese diagnostics — no
+   runtime install, privilege escalation or wider-mode fallback.
+
+   The runner verifies the Worker-owned handoff root without chowning it,
    creates only its per-request child directory (`0770`, mapped
-   `runner_uid:caller_gid`), and normalizes the artifact to `0640`. The task
-   work directory itself remains Worker-owned and is not widened. The runner
+   `runner_uid:caller_gid`), and normalizes the artifact to `0640`. The runner
    refuses with `MAGICMIND_OUTPUT_PERMISSION_REJECTED` before the Docker
    executor if the mapped UID/GID, shared handoff root, or `0770`/`0640`
    policy cannot be established; there is no `0777` fallback.
 4. Install `magicmind-runner.service` as an administrator-owned systemd unit.
-   Replace `--allowed-uid 1001` with the explicit non-empty caller UID allowlist
-   (`vipuser` UID; repeat `--allowed-uid` as needed). The service grants only
-   `magicmind-docker` daemon access and uses `NoNewPrivileges=yes` with
-   AF_UNIX-only networking.
+   The repository unit is a template only: replace `--allowed-uid` with the
+   actual Worker UID(s), `ReadWritePaths=` with the actual profile `work_root`
+   (and drop-ins if present), and keep `RuntimeDirectory`/socket paths aligned
+   with `profile.runner_socket`. The Worker UID, `work_root` and group GIDs
+   must be taken from the host's actual accounts, profile and unit — do not
+   assume the example values. The service grants only `magicmind-docker`
+   daemon access and uses `NoNewPrivileges=yes` with AF_UNIX-only networking.
 5. Protect the independent Docker Socket as an administrator-managed socket:
    owner `root`, group `magicmind-docker` (GID equals `docker_socket_gid`) and
    mode `0660`; verify with `stat -c '%u:%g %a' /run/magicmind-docker/docker.sock`.
@@ -91,14 +135,29 @@ modify a production service or Docker daemon.
 6. Run the read-only preflight before starting the service:
 
    ```sh
+   # Provenance: write the deployed candidate SHA into the root-owned install
+   # tree once, from the platform checkout that was actually pushed/deployed.
+   sudo install -o root -g root -m 0644 /dev/stdin \
+     /opt/magicmind-runner/app/DEPLOYMENT_CANDIDATE_SHA <<<"$(git rev-parse HEAD)"
+
    /opt/magicmind-runner/venv/bin/python -s \
      /opt/magicmind-runner/app/tools/cambricon_runner_preflight.py \
      --profile /etc/magicmind-runner/profile.json \
      --runner-script /opt/magicmind-runner/app/platform_core/cambricon_runner.py \
      --runner-python /opt/magicmind-runner/venv/bin/python \
      --unit-file /etc/systemd/system/magicmind-runner.service \
-     --runner-user magicmind-runner --worker-user vipuser
+     --runner-user magicmind-runner --worker-user vipuser \
+     --expected-deployment-sha "$(git rev-parse HEAD)"
    ```
+
+   The preflight also checks that `setfacl`/`getfacl` exist, that the filesystem
+   backing `work_root` is a mounted read-write ACL-capable filesystem (known
+   types: ext2/3/4, xfs, btrfs, tmpfs, overlay, f2fs, zfs, jfs, reiserfs; unknown
+   types fail closed with the concrete path), that the installed
+   `cambricon_*.py` modules and `entry_script` digest manifest matches when
+   `--expected-files-digest` is supplied, the installed `RUNNER_PROTOCOL`, and
+   that the unit's `ReadWritePaths` covers `work_root`. `DEPLOYMENT_CANDIDATE_SHA`
+   missing or different from `--expected-deployment-sha` fails the check.
 
    The preflight only reads files and reports JSON; it does not modify the
    profile, socket, Docker daemon or service. It distinguishes and validates:
@@ -147,6 +206,93 @@ UID/GID, normalizes the mapped-identity artifact to `0640`, and the Worker
 reads/receives it. Missing or insufficient permissions are rejected with
 `MAGICMIND_OUTPUT_PERMISSION_REJECTED` before the executor with no `0777`
 creation.
+
+## A800 version check, independent runner sync, preflight and rollback
+
+These are commands for the administrator to run on the A800 host after review.
+They are not executed by the platform or CI; the actual host state (checkout,
+running service, installed runner identity and profile/unit contents) must be
+verified on site — only actual unit/drop-in, profile, process and UID/GID
+evidence can establish a configuration mismatch. The repository examples and
+the example unit values are only references.
+
+```sh
+# 1) Read-only identity check (platform checkout, running worker, runner install)
+cd /data/platform/aixunlianpingtai
+git rev-parse HEAD; git status --short --branch
+systemctl cat magicmind-runner.service            # actual unit + drop-ins
+systemctl show -p User,Group,SupplementaryGroups,ExecStart,Environment magicmind-runner.service
+ps -o pid,user,group,args -C python3 | grep -E 'cambricon_runner|deployment_worker' || true
+stat -c '%U:%G %a %n' /data/platform-data /opt/magicmind-runner/app
+cat /etc/magicmind-runner/profile.json
+
+# 2) Sync the independent runner install from the reviewed candidate (root-owned)
+#    Use the repository's normal copy/sync step; never point ExecStart at a
+#    vipuser-writable checkout. After sync, rewrite the provenance marker.
+sudo install -o root -g root -m 0644 /dev/stdin \
+  /opt/magicmind-runner/app/DEPLOYMENT_CANDIDATE_SHA <<<"$(git rev-parse HEAD)"
+
+# 3) One-time permission initialization (only if not already present)
+#    a. shared group membership for the actual Worker account (chain A only;
+#       never add the Worker to the Docker group):
+#       id vipuser ; verify the runner_socket_gid group is listed.
+#    b. public root traverse ACL (read-only audit first, then explicit apply):
+/opt/magicmind-runner/venv/bin/python -s \
+  /opt/magicmind-runner/app/tools/cambricon_prepare_public_root.py \
+  --profile /etc/magicmind-runner/profile.json
+/opt/magicmind-runner/venv/bin/python -s \
+  /opt/magicmind-runner/app/tools/cambricon_prepare_public_root.py \
+  --profile /etc/magicmind-runner/profile.json --apply
+
+# 4) Read-only preflight (must be ok before restarting anything)
+/opt/magicmind-runner/venv/bin/python -s \
+  /opt/magicmind-runner/app/tools/cambricon_runner_preflight.py \
+  --profile /etc/magicmind-runner/profile.json \
+  --runner-script /opt/magicmind-runner/app/platform_core/cambricon_runner.py \
+  --runner-python /opt/magicmind-runner/venv/bin/python \
+  --unit-file /etc/systemd/system/magicmind-runner.service \
+  --runner-user magicmind-runner --worker-user vipuser \
+  --expected-deployment-sha "$(git rev-parse HEAD)"
+
+# 5) Service change (only after preflight ok; back up unit/profile first)
+sudo systemctl daemon-reload
+sudo systemctl restart magicmind-runner.service
+systemctl status magicmind-runner.service --no-pager
+
+# 6) Rollback of this change / service
+#    a. stop and disable only magicmind-runner.service (never the shared Docker daemon)
+sudo systemctl stop magicmind-runner.service
+sudo systemctl disable magicmind-runner.service
+#    b. restore the previous unit/profile backup if one existed; otherwise leave disabled
+#    c. revoke the one-time public-root ACL entry added by the tool (optional,
+#       only if no runner will use the root again):
+#       setfacl -x group:<runner_socket_gid> /data/platform-data
+#    d. per-task ACLs granted by the Worker runtime are revoked by the attempt
+#       itself; any stale entry on a terminal job does not authorize execution
+#       (terminal status and anchor/attempt checks still reject).
+```
+
+One-time initialization scope and migration: only the public root traverse ACL
+and Worker membership in `runner_socket_gid` are administrator-managed. New
+projects, new tasks and valid new attempts are prepared automatically by the
+existing conversion preparation entry. Existing terminal/historical jobs need
+no migration and must not be re-authorized; in-flight jobs from before this
+change should be restarted as a new attempt through the normal entry. No
+database schema or profile schema change is required; existing profile fields
+(`runner_socket_gid`, `docker_socket_gid`, `container_user`, `work_root`) are
+reused. Prod permission changes, installs, image pulls and real conversions
+are outside this repository change and must be arranged separately.
+
+Diagnostics (Chinese stage/reason and admin action, credentials never shown):
+- `MAGICMIND_ACL_TOOL_UNAVAILABLE` / `MAGICMIND_ACL_UNSUPPORTED`: install/repair
+  the ACL tool package or filesystem options; runtime never installs or widens.
+- `MAGICMIND_PUBLIC_ROOT_NOT_PREPARED`: run the public-root audit above.
+- `MAGICMIND_SHARED_GROUP_UNAVAILABLE`: Worker is not in `runner_socket_gid`.
+- `MAGICMIND_PATH_REJECTED` / `MAGICMIND_TASK_AUTHORIZATION_REJECTED` from the
+  runner now distinguish path traverse, job.json, attempt anchor and ONNX
+  permission failures in the task log.
+- `MAGICMIND_OUTPUT_PERMISSION_REJECTED`: handoff root owner/group/mode or
+  mapped UID/GID mismatch; fix handoff root/profile before retrying.
 
 ## Rollback / revocation
 

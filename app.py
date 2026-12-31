@@ -1565,6 +1565,20 @@ def _write_job_json(job_file: Path, payload: Mapping[str, Any]) -> Dict[str, Any
                 temporary.write_text(
                     json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8"
                 )
+                # A cambricon job record under the registered container profile
+                # must keep its group-read ACL across the atomic replacement; the
+                # temporary file receives it before os.replace. Terminal jobs and
+                # other targets are left untouched.
+                from platform_core.cambricon_container import CambriconContainerError
+                from platform_core.cambricon_permissions import apply_job_record_permissions
+
+                try:
+                    apply_job_record_permissions(temporary, value, target=job_file)
+                except CambriconContainerError as error:
+                    raise PlatformError(
+                        str(error.reason_code or "MAGICMIND_PERMISSION_PREPARATION_FAILED"),
+                        str(error), str(job_file), str(error.solution or ""), 500,
+                    ) from error
                 # Windows can transiently deny the atomic replace when another
                 # process/thread holds a read handle; retry with backoff within a
                 # bounded deadline instead of failing the task update spuriously.

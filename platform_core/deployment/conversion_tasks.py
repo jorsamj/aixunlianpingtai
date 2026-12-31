@@ -56,6 +56,10 @@ def _write(path: Path, value: dict) -> None:
         try:
             temporary.write_text(
                 json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
+            if path.name == "job.json" and isinstance(value, dict):
+                from platform_core.cambricon_permissions import apply_job_record_permissions
+
+                apply_job_record_permissions(temporary, value, target=path)
             os.replace(temporary, path)
         finally:
             temporary.unlink(missing_ok=True)
@@ -243,12 +247,17 @@ def _finalize_conversion_job(
     return status, result_ref
 
 
-def write_magicmind_execution_authorization(context, job_dir: Path, job_file: Path) -> str:
+def write_magicmind_execution_authorization(context, job_dir: Path, job_file: Path,
+                                            *, access_receipt: dict | None = None) -> str:
     """Publish the immutable Worker-owned authorization for this exact attempt.
 
     Called only by the trusted TaskRuntime conversion handler before spawning
     the conversion worker.  The runner reads this record and job.json; request
     fields in the socket payload never establish authority by themselves.
+    Under a registered container profile this also prepares the minimal POSIX
+    ACL access for the current attempt and records the exclusive grants so the
+    same attempt can revoke them afterwards.  The anchor keeps its existing
+    owner; no parallel authorization file is created.
     """
     from platform_core.cambricon_container import EXECUTION_AUTHORIZATION_SCHEMA
 
@@ -285,7 +294,43 @@ def write_magicmind_execution_authorization(context, job_dir: Path, job_file: Pa
     }
     ref = context.artifacts.write_execution_anchor(task_id, attempt, anchor)
     context.assert_current_execution()
+    from platform_core.cambricon_permissions import (
+        container_profile_configured,
+        prepare_attempt_access,
+    )
+
+    profile = container_profile_configured()
+    if profile is not None:
+        anchor_path = (Path(context.artifacts.root) / task_id / "execution-inputs" / "v1"
+                       / f"attempt-{attempt}.json")
+        receipt = prepare_attempt_access(
+            profile, work_root=Path(profile["work_root"]), project_id=project_id,
+            job_id=job_id, task_id=task_id, attempt=attempt, anchor_path=anchor_path,
+        )
+        context.assert_current_execution()
+        if access_receipt is not None:
+            access_receipt.update(receipt)
     return ref
+
+
+def _release_magicmind_access(target: str, access_receipt: dict | None, job_dir: Path) -> None:
+    """Revoke only this attempt's exclusive ACL grants and request temp dirs."""
+    if target != "cambricon" or not access_receipt:
+        return
+    from platform_core.cambricon_permissions import (
+        container_profile_configured,
+        remove_stale_request_dirs,
+        revoke_attempt_access,
+    )
+
+    profile = container_profile_configured()
+    if profile is None:
+        return
+    revoke_attempt_access(
+        profile, exclusive=access_receipt.get("exclusive") or [],
+        work_dir=Path(job_dir) / "work",
+    )
+    remove_stale_request_dirs(Path(job_dir) / "work", profile)
 
 
 def run_conversion(context, *, data_dir: Path | None = None) -> tuple[TaskStatus, str]:
@@ -300,8 +345,10 @@ def run_conversion(context, *, data_dir: Path | None = None) -> tuple[TaskStatus
     if not job_file.is_file() or not worker.is_file():
         raise FileNotFoundError("转换任务或转换执行器不存在")
     target = str(request.get("target") or "").strip().lower()
+    access_receipt: dict = {}
     if target == "cambricon":
-        write_magicmind_execution_authorization(context, job_dir, job_file)
+        write_magicmind_execution_authorization(
+            context, job_dir, job_file, access_receipt=access_receipt)
     stdout_path = job_dir / "worker.stdout.log"
     command = [str(request.get("python_path") or sys.executable), str(worker), "--job-dir", str(job_dir)]
     if target in {"sophon", "cambricon"}:
@@ -312,57 +359,67 @@ def run_conversion(context, *, data_dir: Path | None = None) -> tuple[TaskStatus
         command.extend(["--sophon-onnx-resume", json.dumps(request["sophon_onnx_resume"], separators=(",", ":"))])
     started = time.perf_counter()
     controller = ProcessController()
-    with stdout_path.open("ab") as stdout:
-        launched = launch_process(
-            command,
-            cwd=worker.parent,
-            stdout=stdout,
-            stderr=subprocess.STDOUT,
-        )
-        try:
-            context.bind_process(launched.identity)
-            while launched.process.poll() is None:
-                job = _read(job_file)
-                context.heartbeat(
-                    progress=float(job.get("progress") or 0),
-                    stage=str(job.get("stage") or "CONVERTING"),
-                    current_item=str(job.get("source_name") or ""),
-                )
-                if context.cancel_requested():
-                    controller.terminate_tree(launched.identity)
-                    job.update({
-                        "status": "stopped",
-                        "stage": "已停止",
-                        "message": "用户取消",
-                        "cancel_requested": True,
-                    })
-                    context.assert_current_execution()
-                    _write(job_file, job)
-                    raise InterruptedError("conversion cancelled")
-                time.sleep(0.25)
-        except ExecutionFencedError:
-            controller.terminate_tree(launched.identity)
-            raise
-        except Exception:
-            if context.lease_lost:
+    try:
+        with stdout_path.open("ab") as stdout:
+            launched = launch_process(
+                command,
+                cwd=worker.parent,
+                stdout=stdout,
+                stderr=subprocess.STDOUT,
+            )
+            try:
+                context.bind_process(launched.identity)
+                while launched.process.poll() is None:
+                    job = _read(job_file)
+                    context.heartbeat(
+                        progress=float(job.get("progress") or 0),
+                        stage=str(job.get("stage") or "CONVERTING"),
+                        current_item=str(job.get("source_name") or ""),
+                    )
+                    if context.cancel_requested():
+                        controller.terminate_tree(launched.identity)
+                        job.update({
+                            "status": "stopped",
+                            "stage": "已停止",
+                            "message": "用户取消",
+                            "cancel_requested": True,
+                        })
+                        context.assert_current_execution()
+                        _write(job_file, job)
+                        raise InterruptedError("conversion cancelled")
+                    time.sleep(0.25)
+            except ExecutionFencedError:
                 controller.terminate_tree(launched.identity)
-            raise
+                raise
+            except Exception:
+                if context.lease_lost:
+                    controller.terminate_tree(launched.identity)
+                raise
 
-    context.assert_current_execution()
-    job = _read(job_file)
-    job.update({
-        "exit_code": launched.process.returncode,
-        "duration_seconds": round(time.perf_counter() - started, 3),
-        "worker_command": command,
-        "stdout_path": str(stdout_path),
-    })
-    return _finalize_conversion_job(
-        context,
-        job_file,
-        job,
-        recovered_from_completed_work=False,
-        data_dir=data_dir,
-    )
+        context.assert_current_execution()
+        job = _read(job_file)
+        job.update({
+            "exit_code": launched.process.returncode,
+            "duration_seconds": round(time.perf_counter() - started, 3),
+            "worker_command": command,
+            "stdout_path": str(stdout_path),
+        })
+        return _finalize_conversion_job(
+            context,
+            job_file,
+            job,
+            recovered_from_completed_work=False,
+            data_dir=data_dir,
+        )
+    finally:
+        if target == "cambricon" and access_receipt:
+            try:
+                _release_magicmind_access(target, access_receipt, job_dir)
+            except Exception as cleanup_error:  # noqa: BLE001 - visible, never hides original error
+                if sys.exc_info()[0] is not None:
+                    print(f"MagicMind 独占权限回收失败：{cleanup_error}", file=sys.stderr)
+                else:
+                    raise
 
 
 class ConversionHandler:

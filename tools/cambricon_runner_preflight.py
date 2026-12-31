@@ -214,12 +214,17 @@ def _work_root_check(profile: dict, *, worker_uid: int | None) -> dict:
         result["actual"] = {"uid": info.st_uid, "gid": info.st_gid, "mode": f"{actual_mode:04o}"}
         if worker_uid is not None and info.st_uid != worker_uid:
             result["reasons"].append(f"WORK_ROOT_OWNER_UID_MISMATCH:{info.st_uid}")
-        if info.st_gid != profile["container_gid"]:
-            result["reasons"].append(f"WORK_ROOT_GROUP_GID_MISMATCH:{info.st_gid}")
-        # Set-group and group-writable so Worker-created handoff roots inherit
-        # the shared caller/receiver group; never world-writable.
-        if actual_mode != 0o2770:
+        # The public data root stays Worker-owned and is not required to carry
+        # the set-group caller group: per-task traverse is granted through a
+        # named-group POSIX ACL.  When the legacy set-group group-writable mode
+        # is used its group must still be the caller/receiver group.
+        if actual_mode & 0o002:
             result["reasons"].append(f"WORK_ROOT_MODE_INVALID:{actual_mode:04o}")
+        if actual_mode & 0o020:
+            if not actual_mode & 0o2000:
+                result["reasons"].append(f"WORK_ROOT_MODE_INVALID:{actual_mode:04o}")
+            elif info.st_gid != profile["container_gid"]:
+                result["reasons"].append(f"WORK_ROOT_GROUP_GID_MISMATCH:{info.st_gid}")
         try:
             import shutil
             required = int(profile["limits"]["disk_mb"]) * 1024 * 1024
@@ -233,6 +238,56 @@ def _work_root_check(profile: dict, *, worker_uid: int | None) -> dict:
             result["reasons"].append(f"WORK_ROOT_DISK_UNREADABLE:{error}")
     else:
         result["posix_owner_check"] = "NOT_APPLICABLE"
+    result["ok"] = not result["reasons"]
+    return result
+
+
+_ACL_CAPABLE_FILESYSTEMS = {
+    "ext2", "ext3", "ext4", "xfs", "btrfs", "tmpfs", "overlay", "f2fs", "zfs", "jfs", "reiserfs",
+}
+
+
+def _acl_capability_check(profile: dict) -> dict:
+    """Read-only check that the configured work root has POSIX ACL support."""
+    path = Path(profile["work_root"])
+    result = {"kind": "acl_capability", "path": str(path), "ok": False, "reasons": []}
+    if os.name != "posix" or not _posix_preflight_enabled():
+        result.update(ok=True, status="NOT_APPLICABLE_NON_POSIX")
+        return result
+    import shutil
+
+    missing = [tool for tool in ("setfacl", "getfacl") if not shutil.which(tool)]
+    if missing:
+        for tool in missing:
+            result["reasons"].append(f"ACL_TOOL_MISSING:{tool}")
+        return result
+    result["tools"] = {tool: shutil.which(tool) for tool in ("setfacl", "getfacl")}
+    resolved = str(path.resolve())
+    mount_point, fstype, options = "", "", ""
+    try:
+        with open("/proc/self/mountinfo", encoding="utf-8") as stream:
+            for line in stream:
+                left, _, right = line.partition(" - ")
+                fields = left.split()
+                if len(fields) < 5 or not right:
+                    continue
+                point = fields[4]
+                if resolved == point or resolved.startswith(point.rstrip("/") + "/"):
+                    if len(point) >= len(mount_point):
+                        mount_point = point
+                        parts = right.split()
+                        fstype = parts[0] if parts else ""
+                        options = fields[5] if len(fields) > 5 else ""
+    except OSError as error:
+        result["reasons"].append(f"ACL_MOUNTINFO_UNREADABLE:{error}")
+        return result
+    result.update(mount_point=mount_point, fstype=fstype)
+    if not mount_point:
+        result["reasons"].append(f"ACL_FILESYSTEM_UNKNOWN:{resolved}")
+    elif fstype not in _ACL_CAPABLE_FILESYSTEMS:
+        result["reasons"].append(f"ACL_FILESYSTEM_UNSUPPORTED:{fstype}:{mount_point}")
+    elif "ro" in options.split(","):
+        result["reasons"].append(f"ACL_FILESYSTEM_READ_ONLY:{mount_point}")
     result["ok"] = not result["reasons"]
     return result
 
@@ -313,6 +368,80 @@ def _unit_check(path_value: str | None, profile: dict, *, runner_user: str,
         result["reasons"].append("UNIT_ALLOWED_UID_MISSING")
     elif worker_uid is not None and worker_uid not in allowed:
         result["reasons"].append(f"WORKER_UID_NOT_ALLOWED_BY_UNIT:{worker_uid}")
+    # ProtectSystem=strict makes the filesystem read-only for the runner; the
+    # configured work root (which owns the .magicmind-runner handoff tree)
+    # must be explicitly covered by ReadWritePaths.
+    work_root = str(profile["work_root"]).rstrip("/")
+    writable = [token.lstrip("-+") for token in (values.get("ReadWritePaths") or "").split()]
+    covered = any(entry.rstrip("/") == work_root
+                  or work_root.startswith(entry.rstrip("/") + "/") for entry in writable if entry)
+    if not covered:
+        result["reasons"].append(f"UNIT_READWRITE_PATHS_MISSING_WORK_ROOT:{work_root}")
+    result["read_write_paths"] = writable
+    result["ok"] = not result["reasons"]
+    return result
+
+
+def _sha256_file(path: Path) -> str:
+    import hashlib
+
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _installation_identity(profile: dict, *, runner_script: str,
+                           expected_deployment_sha: str | None,
+                           expected_files_digest: str | None) -> dict:
+    """Bind installed runner modules, entry script, protocol and candidate SHA."""
+    import hashlib
+
+    result = {"kind": "installation_identity", "ok": False, "reasons": []}
+    script = Path(runner_script).resolve()
+    installed_root = script.parent.parent
+    files = {}
+    for name in ("cambricon_runner.py", "cambricon_container.py", "cambricon_runtime.py",
+                 "cambricon_permissions.py"):
+        candidate = script.parent / name
+        if not candidate.is_file() or candidate.is_symlink():
+            result["reasons"].append(f"INSTALLED_MODULE_MISSING:{name}")
+            continue
+        files[f"platform_core/{name}"] = _sha256_file(candidate)
+    for label, raw in (("entry_script", profile.get("entry_script")),):
+        path = Path(str(raw or ""))
+        if not path.is_file() or path.is_symlink():
+            result["reasons"].append(f"INSTALLED_{label.upper()}_MISSING:{path}")
+        else:
+            files[label] = _sha256_file(path)
+    try:
+        from platform_core.cambricon_container import RUNNER_PROTOCOL
+        result["runner_protocol"] = RUNNER_PROTOCOL
+    except Exception as error:  # noqa: BLE001
+        result["reasons"].append(f"INSTALLED_PROTOCOL_UNREADABLE:{type(error).__name__}")
+    manifest = hashlib.sha256(
+        json.dumps(files, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    result.update(files=files, files_digest=manifest,
+                  expected_files_digest=expected_files_digest or "",
+                  installed_root=str(installed_root))
+    if expected_files_digest and manifest != expected_files_digest:
+        result["reasons"].append(f"INSTALLED_FILES_DIGEST_MISMATCH:{manifest}")
+    if expected_deployment_sha:
+        marker = installed_root / "DEPLOYMENT_CANDIDATE_SHA"
+        try:
+            installed_sha = marker.read_text(encoding="utf-8").strip()
+        except OSError as error:
+            result["reasons"].append(f"INSTALLED_DEPLOYMENT_SHA_MISSING:{marker}:{type(error).__name__}")
+        else:
+            result["installed_deployment_sha"] = installed_sha
+            if installed_sha != expected_deployment_sha.strip():
+                result["reasons"].append(
+                    f"INSTALLED_DEPLOYMENT_SHA_MISMATCH:{installed_sha}:expected={expected_deployment_sha.strip()}")
+        result["expected_deployment_sha"] = expected_deployment_sha.strip()
+    else:
+        result["deployment_binding"] = "UNPROVIDED"
     result["ok"] = not result["reasons"]
     return result
 
@@ -403,7 +532,9 @@ def _fixed_image_check(profile: dict, *, skip: bool) -> dict:
 def preflight(profile_path: str, *, runner_script: str, runner_python: str,
               expected_uid: int = 0, runner_user: str = "magicmind-runner",
               worker_user: str = "vipuser", unit_file: str | None = None,
-              skip_image_inspect: bool = False) -> dict:
+              skip_image_inspect: bool = False,
+              expected_deployment_sha: str | None = None,
+              expected_files_digest: str | None = None) -> dict:
     checks = []
     profile_file = Path(profile_path)
     checks.append(_admin_path_check(str(profile_file), expected_uid=expected_uid, kind="file"))
@@ -430,6 +561,7 @@ def preflight(profile_path: str, *, runner_script: str, runner_python: str,
             checks.extend(_posix_authorization_checks(profile, runner_user=runner_user,
                                                       worker_user=worker_user,
                                                       unit_file=unit_file))
+            checks.append(_acl_capability_check(profile))
         else:
             checks.append({"kind": "posix_authorization_chains", "ok": True,
                            "status": "NOT_APPLICABLE_WINDOWS", "reasons": []})
@@ -437,8 +569,12 @@ def preflight(profile_path: str, *, runner_script: str, runner_python: str,
                                         expected_uid=0, expected_gid=profile["docker_socket_gid"],
                                         expected_mode=0o660))
         checks.append(_fixed_image_check(profile, skip=skip_image_inspect))
+        checks.append(_installation_identity(
+            profile, runner_script=runner_script,
+            expected_deployment_sha=expected_deployment_sha,
+            expected_files_digest=expected_files_digest))
         for module in ("platform_core.cambricon_runner", "platform_core.cambricon_container",
-                       "platform_core.cambricon_runtime"):
+                       "platform_core.cambricon_runtime", "platform_core.cambricon_permissions"):
             checks.append({"kind": "module", "module": module,
                            "ok": importlib.util.find_spec(module) is not None,
                            "reasons": [] if importlib.util.find_spec(module) is not None
@@ -461,11 +597,15 @@ def main(argv=None) -> int:
     parser.add_argument("--worker-user", default="vipuser")
     parser.add_argument("--unit-file", default=None)
     parser.add_argument("--skip-image-inspect", action="store_true")
+    parser.add_argument("--expected-deployment-sha", default=None)
+    parser.add_argument("--expected-files-digest", default=None)
     args = parser.parse_args(argv)
     report = preflight(args.profile, runner_script=args.runner_script,
                        runner_python=args.runner_python, expected_uid=args.expected_owner_uid,
                        runner_user=args.runner_user, worker_user=args.worker_user,
-                       unit_file=args.unit_file, skip_image_inspect=args.skip_image_inspect)
+                       unit_file=args.unit_file, skip_image_inspect=args.skip_image_inspect,
+                       expected_deployment_sha=args.expected_deployment_sha,
+                       expected_files_digest=args.expected_files_digest)
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0 if report["ok"] else 1
 

@@ -755,6 +755,10 @@ def test_cambricon_runtime_keeps_native_and_binds_container_probe_build_inspect_
                     "output_shape": mm.OUTPUT_SHAPE, "runner_protocol": cc.RUNNER_PROTOCOL}
 
     monkeypatch.setattr(cc, "ContainerRunnerClient", FakeClient)
+    from platform_core import cambricon_permissions as cp
+    monkeypatch.setattr(cp, "prepare_input_access", lambda *a, **k: {"status": "fixture"})
+    monkeypatch.setattr(cp, "prepare_handoff_root",
+                        lambda work, profile=None: work / ".magicmind-runner")
     work = tmp_path / "work"
     work.mkdir()
     source = tmp_path / "source.onnx"
@@ -1211,6 +1215,8 @@ def _preflight_fixture(tmp_path):
     for path in (entry, docker, runner_python):
         path.write_text("# fixture\n", encoding="utf-8")
     script.write_text("# fixture\n", encoding="utf-8")
+    for name in ("cambricon_container.py", "cambricon_runtime.py", "cambricon_permissions.py"):
+        (script.parent / name).write_text("# fixture\n", encoding="utf-8")
     work_root.mkdir()
     profile = {
         "schema": cc.PROFILE_SCHEMA, "id": "mlu370-fixed",
@@ -1230,6 +1236,7 @@ def _preflight_fixture(tmp_path):
         "[Service]\nUser=magicmind-runner\nGroup=magicmind-callers\n"
         "SupplementaryGroups=magicmind-docker\nRuntimeDirectory=magicmind-runner\n"
         "RuntimeDirectoryMode=0750\n"
+        f"ReadWritePaths={work_root}\n"
         "ExecStart=/opt/magicmind-runner/venv/bin/python -m platform_core.cambricon_runner "
         "--profile /etc/magicmind-runner/profile.json --allowed-uid 5000\n",
         encoding="utf-8",
@@ -1281,6 +1288,8 @@ def test_preflight_validates_two_authorization_chains_and_reports_specific_failu
                             execution_reference=profile["image_digest"],
                             repo_digests=(), repo_tags=(profile["image"],))
     monkeypatch.setattr(cr, "resolve_image", lambda prof, **kwargs: image)
+    monkeypatch.setattr(pf, "_acl_capability_check", lambda prof: {
+        "kind": "acl_capability", "ok": True, "reasons": [], "tools": {}})
     report = pf.preflight(
         str(fixture["profile_file"]), runner_script=str(fixture["script"]),
         runner_python=str(fixture["runner_python"]), unit_file=str(fixture["unit"]),
@@ -1316,7 +1325,7 @@ def test_preflight_validates_two_authorization_chains_and_reports_specific_failu
     stats[str(fixture["docker_socket"])] = SimpleNamespace(
         st_mode=stat.S_IFSOCK | 0o666, st_uid=0, st_gid=1002)
     stats[str(fixture["work_root"])] = SimpleNamespace(
-        st_mode=stat.S_IFDIR | 0o777, st_uid=5000, st_gid=1003)
+        st_mode=stat.S_IFDIR | 0o2777, st_uid=5000, st_gid=1003)
     monkeypatch.setattr(cr, "resolve_image", lambda prof, **kwargs: (_ for _ in ()).throw(
         cr.RunnerRejected("identity mismatch", reason_code="MAGICMIND_IMAGE_IDENTITY_MISMATCH")))
     broken = pf.preflight(
@@ -1327,7 +1336,7 @@ def test_preflight_validates_two_authorization_chains_and_reports_specific_failu
     assert "SYSTEMD_UNIT_NOT_PROVIDED" in reasons
     assert "DOCKER_SOCKET_GROUP_GID_MISMATCH:1002" in reasons
     assert "DOCKER_SOCKET_MODE_INVALID:0666" in reasons
-    assert "WORK_ROOT_MODE_INVALID:0777" in reasons
+    assert "WORK_ROOT_MODE_INVALID:2777" in reasons
     assert "WORK_ROOT_GROUP_GID_MISMATCH:1003" in reasons
     assert "MAGICMIND_IMAGE_IDENTITY_MISMATCH" in reasons
     assert broken["ok"] is False

@@ -55,6 +55,9 @@ def write_json_atomic(path: Path, data: Any):
     temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     try:
         temporary.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
+        if path.name == 'job.json' and isinstance(data, dict):
+            from platform_core.cambricon_permissions import apply_job_record_permissions
+            apply_job_record_permissions(temporary, data, target=path)
         os.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
@@ -2204,6 +2207,12 @@ def main():
                     params=params,
                 )
             except ValueError as error:
+                from platform_core.cambricon_container import CambriconContainerError
+                if isinstance(error, CambriconContainerError):
+                    raise ConversionError(
+                        error.reason_code or 'MAGICMIND_CONTAINER_UNAVAILABLE', str(error),
+                        solution=error.solution or '请核对受控 MagicMind 权限准备、Runner 状态、任务路径和固定镜像身份。',
+                    ) from error
                 raise ConversionError('MAGICMIND_CONTRACT_REJECTED', str(error),
                                       solution='请核对 YOLO11 Detect n/s/m/l/x 源模型、640/800 静态输入、标签绑定和 MagicMind 产物回执。') from error
             equivalence = magicmind_facts.get('onnx_equivalence') or {}

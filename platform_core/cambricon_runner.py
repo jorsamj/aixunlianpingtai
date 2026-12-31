@@ -57,7 +57,8 @@ def _safe_relative(value: str) -> tuple[str, ...]:
     return parts
 
 
-def _inside_without_symlinks(root: Path, parts: tuple[str, ...], *, must_exist: bool = False) -> Path:
+def _inside_without_symlinks(root: Path, parts: tuple[str, ...], *, must_exist: bool = False,
+                             stage: str = "任务路径") -> Path:
     root = root.resolve()
     current = root
     for part in parts:
@@ -67,6 +68,10 @@ def _inside_without_symlinks(root: Path, parts: tuple[str, ...], *, must_exist: 
     try:
         resolved = current.resolve(strict=must_exist)
         resolved.relative_to(root)
+    except PermissionError as error:
+        raise RunnerRejected(
+            f"受控 runner 无法穿越或读取{stage}（权限不足）：{error}",
+            reason_code="MAGICMIND_PATH_REJECTED") from error
     except (OSError, ValueError) as error:
         raise RunnerRejected("受控 runner 拒绝越界任务路径", reason_code="MAGICMIND_PATH_REJECTED") from error
     return resolved
@@ -92,27 +97,32 @@ def _authorized_caller(caller_uid, allowed_uids) -> set[int]:
     return allowed
 
 
-def _read_regular_json(path: Path, *, max_bytes: int = 131_072):
-    if path.is_symlink() or not path.is_file():
-        raise RunnerRejected("受控 runner 缺少可读的权威执行记录", reason_code="MAGICMIND_TASK_AUTHORIZATION_REJECTED")
+def _read_regular_json(path: Path, *, max_bytes: int = 131_072, label: str = "权威执行记录"):
     try:
-        if path.stat().st_size <= 0 or path.stat().st_size > max_bytes:
-            raise RunnerRejected("受控 runner 权威执行记录大小无效", reason_code="MAGICMIND_TASK_AUTHORIZATION_REJECTED")
+        if path.is_symlink() or not path.is_file():
+            raise RunnerRejected(f"受控 runner 缺少可读的{label}", reason_code="MAGICMIND_TASK_AUTHORIZATION_REJECTED")
+        size = path.stat().st_size
+        if size <= 0 or size > max_bytes:
+            raise RunnerRejected(f"受控 runner {label}大小无效", reason_code="MAGICMIND_TASK_AUTHORIZATION_REJECTED")
         raw = path.read_text(encoding="utf-8")
         value = json.loads(raw)
     except RunnerRejected:
         raise
+    except PermissionError as error:
+        raise RunnerRejected(
+            f"受控 runner 无法读取{label}（权限不足）：{error}",
+            reason_code="MAGICMIND_TASK_AUTHORIZATION_REJECTED") from error
     except (OSError, UnicodeError, json.JSONDecodeError) as error:
-        raise RunnerRejected("受控 runner 权威执行记录不可读", reason_code="MAGICMIND_TASK_AUTHORIZATION_REJECTED") from error
+        raise RunnerRejected(f"受控 runner {label}不可读", reason_code="MAGICMIND_TASK_AUTHORIZATION_REJECTED") from error
     if not isinstance(value, dict):
-        raise RunnerRejected("受控 runner 权威执行记录格式无效", reason_code="MAGICMIND_TASK_AUTHORIZATION_REJECTED")
+        raise RunnerRejected(f"受控 runner {label}格式无效", reason_code="MAGICMIND_TASK_AUTHORIZATION_REJECTED")
     return value
 
 
 def _authorize_task_execution(profile: dict, *, project_id: str, job_id: str, task_id: str,
                               attempt: int, work_root: Path, work_dir: Path, job_dir: Path) -> dict:
     job_file = job_dir / "job.json"
-    job = _read_regular_json(job_file)
+    job = _read_regular_json(job_file, label="转换 job 回执 job.json")
     job_target = str(job.get("target") or "").strip().lower()
     if (str(job.get("project_id") or "") != project_id
             or str(job.get("id") or "") != job_id
@@ -134,19 +144,33 @@ def _authorize_task_execution(profile: dict, *, project_id: str, job_id: str, ta
     try:
         artifacts_root = _inside_without_symlinks(
             work_root, TASK_ARTIFACTS_RELATIVE, must_exist=False,
+            stage="执行授权根目录 task_runtime/artifacts",
         )
         version_dir = _inside_without_symlinks(
             artifacts_root, (task_id, "execution-inputs", "v1"), must_exist=False,
+            stage="当前任务执行授权目录",
         )
         anchor_path = _inside_without_symlinks(
             artifacts_root,
             (task_id, "execution-inputs", "v1", f"attempt-{attempt}.json"),
             must_exist=False,
+            stage="当前尝试的权威执行锚点",
         )
     except RunnerRejected as error:
+        if error.reason_code == "MAGICMIND_PATH_REJECTED" and "权限不足" in str(error):
+            raise RunnerRejected(
+                f"受控 runner 无法读取 job 回执或 attempt 证明：{error}",
+                reason_code="MAGICMIND_TASK_AUTHORIZATION_REJECTED") from error
         raise RunnerRejected("受控 runner 执行授权路径包含符号链接或越界",
                              reason_code="MAGICMIND_TASK_AUTHORIZATION_REJECTED") from error
-    if not anchor_path.exists() or not version_dir.exists():
+    try:
+        anchor_exists = anchor_path.exists()
+        version_exists = version_dir.exists()
+    except PermissionError as error:
+        raise RunnerRejected(
+            f"受控 runner 无法读取 job 回执或 attempt 证明（权限不足）：{error}",
+            reason_code="MAGICMIND_TASK_AUTHORIZATION_REJECTED") from error
+    if not anchor_exists or not version_exists:
         raise RunnerRejected("受控 runner 缺少当前任务与尝试的权威执行授权记录",
                              reason_code="MAGICMIND_TASK_AUTHORIZATION_REJECTED")
     if not version_dir.is_dir() or version_dir.is_symlink():
@@ -170,7 +194,7 @@ def _authorize_task_execution(profile: dict, *, project_id: str, job_id: str, ta
     if not attempts or max(attempts) != attempt:
         raise RunnerRejected("受控 runner 拒绝过期或尚未授权的转换尝试",
                              reason_code="MAGICMIND_TASK_AUTHORIZATION_REJECTED")
-    anchor = _read_regular_json(anchor_path, max_bytes=65_536)
+    anchor = _read_regular_json(anchor_path, max_bytes=65_536, label="当前尝试的权威执行锚点 attempt 文件")
     required = {
         "schema": EXECUTION_AUTHORIZATION_SCHEMA,
         "task_id": task_id,
@@ -242,8 +266,12 @@ def validate_request(request: dict, profile: dict, *, caller_uid: int | None = N
         raise RunnerRejected("受控 runner 输入文件名不在白名单内", reason_code="MAGICMIND_PATH_REJECTED")
     work_root = Path(profile["work_root"]).resolve()
     try:
-        work_dir = _inside_without_symlinks(work_root, required_prefix, must_exist=True)
+        work_dir = _inside_without_symlinks(work_root, required_prefix, must_exist=True,
+                                            stage="任务工作目录路径")
     except RunnerRejected as error:
+        if "权限不足" in str(error):
+            raise RunnerRejected(f"受控 runner 无法穿越任务工作目录路径：{error}",
+                                 reason_code="MAGICMIND_PATH_REJECTED") from error
         raise RunnerRejected("受控 runner 授权任务工作目录缺失或包含符号链接",
                              reason_code="MAGICMIND_PATH_REJECTED") from error
     if not work_dir.is_dir():
@@ -253,8 +281,17 @@ def validate_request(request: dict, profile: dict, *, caller_uid: int | None = N
         profile, project_id=project_id, job_id=job_id, task_id=task_id,
         attempt=attempt, work_root=work_root, work_dir=work_dir, job_dir=job_dir,
     )
-    input_path = _inside_without_symlinks(work_root, input_parts, must_exist=True)
-    if not input_path.is_file() or input_path.stat().st_size <= 0:
+    try:
+        input_path = _inside_without_symlinks(work_root, input_parts, must_exist=True,
+                                              stage="任务输入 ONNX 文件路径")
+        input_stat = input_path.stat()
+    except PermissionError as error:
+        raise RunnerRejected(
+            f"受控 runner 无法读取任务输入 ONNX 文件（权限不足）：{error}",
+            reason_code="MAGICMIND_PATH_REJECTED") from error
+    except OSError as error:
+        raise RunnerRejected("受控 runner 输入文件缺失或为空", reason_code="MAGICMIND_PATH_REJECTED") from error
+    if not input_path.is_file() or input_stat.st_size <= 0:
         raise RunnerRejected("受控 runner 输入文件缺失或为空", reason_code="MAGICMIND_PATH_REJECTED")
     result = {
         "action": action, "timeout": timeout, "project_id": project_id, "job_id": job_id,

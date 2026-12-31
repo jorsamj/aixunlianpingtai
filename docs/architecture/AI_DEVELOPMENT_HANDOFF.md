@@ -4200,3 +4200,12 @@ C/最终见本节所在提交及交付消息：推理/模型 6、数据集导出
 - **验证**：`npm run build --prefix frontend` 通过；定向轻量测试（素材库合同、转换详情交付准入、训练报告单关闭入口、训练任务分层弹窗、素材卡片等高/详情 Token、上传项目切换与完成批次动作）通过；训练墙与真实训练链未在本机重跑，交 hosted CI。
 - **证据**：`docs/architecture/ui-evidence/vue-final/manifest.md` 同段刷新 4 张主图（素材库网格、素材详情、训练报告 Tabs、转换详情）；其余 23 张与旧 98 张保持。视觉仍为 `VISUAL_NOT_VERIFIED`，真实硬件/生产验收独立授权。
 - **边界**：无新业务模块、菜单或设计系统；原上传身份/确认 Owner、正式 GT、转换证据与远端回退不支持登记均保持。后续仅等待精确 SHA 的 hosted CI，不因剩余轮次制造新优化。
+
+## 2026-12-31 · 寒武纪 MagicMind 权限准备与 Runner 预检收口（任务 A）
+
+- 基线 `78844b7a6`；VERSION 保持 `42.24.615`；未改 TaskRepository/Scheduler/安全核心与执行锚点 Owner。
+- 新增 `platform_core/cambricon_permissions.py`：Worker 侧对受控容器 profile 的寒武纪任务准备最小 POSIX ACL（共享祖先仅 `--x` 穿越；job/attempt 专属 `job.json`、锚点、ONNX 只读；`.magicmind-runner` 归属 Worker、组为 `runner_socket_gid`、`2770` 并回读校验）；终态 job/过期 attempt/越界/符号链接/缺失 ACL 工具或文件系统不支持一律 fail-closed，不回退宽权限。清理仅撤销本次 attempt 记录且位宽未被他方扩展的独占条目，并仅清理本任务匹配的请求临时目录。
+- `conversion_tasks.py` 在当前 attempt 有效时完成授权后发送 Runner 请求，并在 worker 退出后回收独占授权；`app.py`、`deployment_worker.py`、`conversion_tasks.py` 的 job.json 原子替换统一在临时文件替换前应用同组只读 ACL；终态不重新发放。
+- Runner 权限诊断区分路径穿越、job.json、attempt 锚点与 ONNX 不可读（reason code 与既有 HTTP/错误语义不变）。
+- 新增 `tools/cambricon_prepare_public_root.py`（只读审计默认，显式 `--apply` 仅给公共根加组穿越 ACL）；预检新增 ACL 工具/文件系统能力、`ReadWritePaths` 覆盖 work_root、安装模块/入口脚本摘要与 `DEPLOYMENT_CANDIDATE_SHA` 绑定；登记工具绑定部署候选 SHA、协议与文件摘要。
+- 本地验证：`tests/unit/test_cambricon_permissions.py` 新用例与寒武纪定向套件（container/register/detect/api）**120 passed, 2 skipped**（Windows 环境；ACL 采用内存替身证明决策合同）。真实 Linux UID/GID 权限用例已扩充 `tools/verify_cambricon_linux_handoff.py`，本机 Windows 未执行，标记 `NOT_VERIFIED`；真实 MagicMind 镜像编译保持 `SDK_REAL_NOT_VERIFIED`，MLU370-S4 板端保持 `HARDWARE_PENDING`。生产 unit/profile/UID 证据未取得，现场配置失配只做只读诊断，记为待现场核对。

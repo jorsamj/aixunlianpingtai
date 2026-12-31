@@ -24,7 +24,27 @@ def _sha256(value: dict) -> str:
     return hashlib.sha256(canonical_json(value).encode("utf-8")).hexdigest()
 
 
-def plan_registration(source_profile: Path, target_profile: Path) -> dict:
+def _installation_binding(deployment_sha: str | None) -> dict:
+    files = {}
+    for name in ("cambricon_runner.py", "cambricon_container.py", "cambricon_runtime.py",
+                 "cambricon_permissions.py"):
+        path = ROOT / "platform_core" / name
+        files[f"platform_core/{name}"] = hashlib.sha256(path.read_bytes()).hexdigest()
+    manifests = hashlib.sha256(
+        json.dumps(files, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    from platform_core.cambricon_container import RUNNER_PROTOCOL
+    return {
+        "runner_protocol": RUNNER_PROTOCOL,
+        "runner_files": files,
+        "runner_files_digest": manifests,
+        "deployment_candidate_sha": str(deployment_sha or "").strip(),
+        "deployment_binding": "BOUND" if str(deployment_sha or "").strip() else "UNPROVIDED",
+    }
+
+
+def plan_registration(source_profile: Path, target_profile: Path,
+                      *, deployment_sha: str | None = None) -> dict:
     raw = json.loads(Path(source_profile).read_text(encoding="utf-8"))
     normalized = validate_profile(raw)
     source_digest = _sha256(normalized)
@@ -38,6 +58,7 @@ def plan_registration(source_profile: Path, target_profile: Path) -> dict:
         "apply_requested": False,
         "writes_performed": False,
         "requires_reprobe_after_change": False,
+        **_installation_binding(deployment_sha),
     }
     if not target.is_absolute() or ".." in target.parts:
         raise ValueError("target profile 必须是绝对路径且不能包含 ..")
@@ -99,9 +120,11 @@ def main(argv=None) -> int:
     parser.add_argument("--source-profile", required=True)
     parser.add_argument("--target-profile", required=True)
     parser.add_argument("--apply", action="store_true")
+    parser.add_argument("--deployment-sha", default=None)
     args = parser.parse_args(argv)
     try:
-        plan = plan_registration(Path(args.source_profile), Path(args.target_profile))
+        plan = plan_registration(Path(args.source_profile), Path(args.target_profile),
+                                 deployment_sha=args.deployment_sha)
         result = apply_registration(plan) if args.apply else plan
     except Exception as error:  # noqa: BLE001 - CLI reports bounded refusal
         print(json.dumps({"schema": "magicmind-profile-registration-plan-v1",
