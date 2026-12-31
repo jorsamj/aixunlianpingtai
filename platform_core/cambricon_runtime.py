@@ -12,10 +12,34 @@ import subprocess
 import sys
 import uuid
 
-BOARD = "mlu370-s4"
+TARGET_CHIP = "mlu370"
+MLU370_CHIP_ALIASES = frozenset({
+    "mlu370", "mlu370-s4", "mlu370-s8", "mlu370-x4", "mlu370-x8",
+})
+BOARD = "mlu370-s4"  # Legacy profile board identity; historical resources keep this value.
 ARCH = "mtp_372"
 VERSION = "1.14.2"
 PROFILE = "magicmind-mlu370-s4-fp16-v1"
+
+
+def normalize_mlu370_chip(value):
+    """Map the supported MLU370 family codes to the canonical target chip.
+
+    Unknown/other Cambricon families return an empty string so callers fail
+    closed instead of silently treating them as MLU370.
+    """
+    text = re.sub(r"[\s_]+", "-", str(value or "").strip().lower())
+    return TARGET_CHIP if text in MLU370_CHIP_ALIASES else ""
+
+
+def require_mlu370_chip(value):
+    chip = normalize_mlu370_chip(value)
+    if not chip:
+        raise ValueError(
+            "MagicMind 仅支持 MLU370 系列（mlu370 / mlu370-s4 / mlu370-s8 / mlu370-x4 / mlu370-x8）"
+            "并使用 mtp_372 离线编译架构"
+        )
+    return chip
 CONFIG_ENV = "MC_MAGICMIND_PYTHON"
 CONTAINER_PROFILE_ENV = "MC_MAGICMIND_CONTAINER_PROFILE"
 INPUT_SHAPE = [1, 3, 640, 640]
@@ -32,20 +56,24 @@ BUILD_CONFIG = {
 def validate_parameters(params):
     from .detect_contract import SUPPORTED_EXTENTS
     values = dict(params)
+    chip = require_mlu370_chip(values.get("chip", TARGET_CHIP))
+    if "sdk_chip_code" in values:
+        require_mlu370_chip(values["sdk_chip_code"])
+    values["chip"] = values["sdk_chip_code"] = chip
     for name, permitted in {
-        "chip": BOARD, "precision": "fp16", "batch": 1, "opset": 12, "dynamic": False,
+        "precision": "fp16", "batch": 1, "opset": 12, "dynamic": False,
         "simplify": False, "nms": False, "end2end": False, "calibration": False,
         "profile_id": PROFILE, "mlu_arch": ARCH, "cluster_num": 1,
     }.items():
         if name in values and (type(values[name]) is not type(permitted) or values[name] != permitted):
-            raise ValueError(f"MLU370-S4 固定转换配置不支持修改 {name}")
+            raise ValueError(f"MLU370 固定转换配置不支持修改 {name}")
         values[name] = permitted
     raw_size = values.get("input_size")
     raw_height, raw_width = values.get("input_height"), values.get("input_width")
     if raw_size is not None and not (type(raw_size) is int and raw_size in SUPPORTED_EXTENTS):
         if not (isinstance(raw_size, (list, tuple)) and len(raw_size) == 2
                 and all(type(value) is int and value in SUPPORTED_EXTENTS for value in raw_size)):
-            raise ValueError("MLU370-S4 仅支持 640 或 800 静态输入")
+            raise ValueError("MLU370 仅支持 640 或 800 静态输入")
     if isinstance(raw_size, (list, tuple)):
         size_height, size_width = int(raw_size[0]), int(raw_size[1])
     elif type(raw_size) is int:
@@ -54,18 +82,18 @@ def validate_parameters(params):
         size_height = size_width = 640
     if raw_height is not None:
         if type(raw_height) is not int or raw_height not in SUPPORTED_EXTENTS:
-            raise ValueError("MLU370-S4 仅支持 640 或 800 静态输入")
+            raise ValueError("MLU370 仅支持 640 或 800 静态输入")
         size_height = raw_height
     if raw_width is not None:
         if type(raw_width) is not int or raw_width not in SUPPORTED_EXTENTS:
-            raise ValueError("MLU370-S4 仅支持 640 或 800 静态输入")
+            raise ValueError("MLU370 仅支持 640 或 800 静态输入")
         size_width = raw_width
     if raw_size is None and raw_height is None and raw_width is None:
         size_height = size_width = 640
     csc = values.pop("csc", None)
     if ((csc and (not isinstance(csc, dict) or csc.get("preset") != "none" or csc.get("require_embedded")))
             or values.get("calibration_snapshot")):
-        raise ValueError("MLU370-S4 FP16 首版不支持自定义色彩转换或量化校准")
+        raise ValueError("MLU370 FP16 首版不支持自定义色彩转换或量化校准")
     values.update(kind="cambricon", input_size=(size_height if size_height == size_width else [size_height, size_width]),
                   input_height=size_height, input_width=size_width)
     return values
@@ -83,14 +111,14 @@ def require_label_identity(source_trace, observed):
 
 
 def compatibility_matrix():
-    """Declared platform vs real SDK/board evidence for MLU370-S4 Detect."""
+    """Declared platform vs real SDK/board evidence for MLU370 series Detect."""
     rows = []
     for scale in ("n", "s", "m", "l", "x"):
         for extent in (640, 800):
             rows.append({
                 "family": "yolo11", "scale": scale, "task": "detect", "classes": "1..1000",
                 "input_shape": [1, 3, extent, extent], "precision": "fp16",
-                "board": BOARD, "arch": ARCH, "sdk_version": VERSION,
+                "board": TARGET_CHIP, "arch": ARCH, "sdk_version": VERSION,
                 "platform_contract": "VERIFIED_LOCAL_CONTRACT",
                 "real_sdk_compile": "SDK_REAL_NOT_VERIFIED",
                 "independent_deserialization": "SDK_REAL_NOT_VERIFIED",
@@ -100,7 +128,7 @@ def compatibility_matrix():
     for family, reason in (("yolo26", "YOLO26_COMBINATION_NOT_VERIFIED"),):
         rows.append({
             "family": family, "scale": "n/s/m/l/x", "task": "detect", "classes": "1..1000",
-            "input_shape": [1, 3, 640, 640], "precision": "fp16", "board": BOARD,
+            "input_shape": [1, 3, 640, 640], "precision": "fp16", "board": TARGET_CHIP,
             "arch": ARCH, "sdk_version": VERSION, "supported": False,
             "platform_contract": reason, "real_sdk_compile": "SDK_REAL_NOT_VERIFIED",
             "independent_deserialization": "SDK_REAL_NOT_VERIFIED",
@@ -274,13 +302,14 @@ def probe_local_resource(resource, now_iso):
     result = {
         **resource, "status": "ready" if available else "missing",
         "targets": ["cambricon"] if available else [],
-        "supported_chips": [BOARD] if available else [],
+        "supported_chips": [TARGET_CHIP] if available else [],
         "supported_precisions": ["fp16"] if available else [],
-        "chip_capabilities": {BOARD: {"precisions": ["fp16"]}} if available else {},
+        "chip_capabilities": {TARGET_CHIP: {"precisions": ["fp16"]}} if available else {},
         "version": probe.get("version", ""), "cambricon_probe": probe,
         "compatibility_matrix": compatibility_matrix(),
         "last_checked_at": now_iso(), "message": (
-            "MagicMind 离线编译环境已核验，MLU370-S4 实机待验证" if available else probe["error"]),
+            "MagicMind 离线编译环境已核验，MLU370 系列离线可用，具体型号板端待验证"
+            if available else probe["error"]),
         "solution": "" if available else probe.get("solution", ""),
         "error_code": "" if available else probe.get("reason_code", ""),
     }
@@ -298,13 +327,24 @@ def probe_local_resource(resource, now_iso):
 def has_compatible_evidence(resource):
     probe = resource.get("cambricon_probe")
     matrix = resource.get("chip_capabilities")
-    chip = matrix.get(BOARD) if isinstance(matrix, dict) else None
+    supported = resource.get("supported_chips")
+    supported_family = [normalize_mlu370_chip(value) for value in supported] if isinstance(supported, list) else []
+    matrix_family = [
+        (normalize_mlu370_chip(key), entry)
+        for key, entry in (matrix.items() if isinstance(matrix, dict) else ())
+    ]
+    chip = next(
+        (entry for key, entry in matrix_family
+         if key == TARGET_CHIP and isinstance(entry, dict) and entry.get("precisions") == ["fp16"]),
+        None,
+    )
     if not (resource.get("mode") == "local" and isinstance(probe, dict) and probe.get("available") is True
             and probe.get("profile") == PROFILE and probe.get("version") == VERSION
             and re.fullmatch(r"[0-9a-f]{64}", str(probe.get("fingerprint") or "")) is not None
-            and isinstance(resource.get("supported_chips"), list) and BOARD in resource["supported_chips"]
+            and supported_family and all(value == TARGET_CHIP for value in supported_family)
+            and matrix_family and all(key == TARGET_CHIP for key, _ in matrix_family)
             and isinstance(resource.get("supported_precisions"), list) and "fp16" in resource["supported_precisions"]
-            and isinstance(chip, dict) and chip.get("precisions") == ["fp16"]):
+            and chip is not None):
         return False
     if probe.get("mode") == "container":
         if (not isinstance(probe.get("image_digest"), str)
@@ -318,7 +358,7 @@ def has_compatible_evidence(resource):
 
 def verify_probe(resource):
     if not has_compatible_evidence(resource):
-        raise ValueError("MagicMind 缺少与 MLU370-S4 编译策略匹配的检测证据")
+        raise ValueError("MagicMind 缺少与 MLU370 / mtp_372 编译策略匹配的检测证据")
     saved = resource["cambricon_probe"]
     live = probe_toolchain()
     if not live["available"]:
@@ -739,7 +779,7 @@ def _sdk_main():
         raise ValueError(f"此转换策略需要 MagicMind {VERSION}")
     config = mm.BuilderConfig()
     if not config.parse_from_string(json.dumps(BUILD_CONFIG)).ok():
-        raise RuntimeError("MagicMind 拒绝 MLU370-S4 固定编译策略")
+        raise RuntimeError("MagicMind 拒绝 MLU370 系列固定编译策略")
     container_mode = os.environ.get(CONTAINER_MODE_ENV) == "1"
     if container_mode:
         identity = []
@@ -773,7 +813,7 @@ def _sdk_main():
         if not network.get_output(0).set_data_type(mm.DataType.FLOAT32).ok():
             raise RuntimeError("无法设置 FP32 输出")
         builder = mm.Builder()
-        model = builder.build_model("mlu370_s4_det640", network, config)
+        model = builder.build_model("mlu370_det640", network, config)
         if model is None or not model.serialize_to_file(output).ok():
             raise RuntimeError("MagicMind 模型构建或序列化失败")
     elif action == "inspect":

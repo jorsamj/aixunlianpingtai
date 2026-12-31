@@ -263,7 +263,8 @@ def build_detect_contract(model, *, source_trace=None, labels=None, observed_lab
         "class_count": class_count,
         "metadata": {key: props[key] for key in ("task", "description", "names") if key in props},
         "allowed_combinations": {
-            "board": "mlu370-s4", "arch": "mtp_372", "sdk_version": "1.14.2",
+            "board": "mlu370", "arch": "mtp_372", "sdk_version": "1.14.2",
+            "compatible_boards": ["mlu370-s4", "mlu370-s8", "mlu370-x4", "mlu370-x8"],
             "precision": "fp16", "input_extents": list(SUPPORTED_EXTENTS),
         },
     }

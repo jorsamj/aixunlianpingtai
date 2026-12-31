@@ -104,7 +104,7 @@ test('MagicMind resource uses the registered local interpreter and drops previou
  await expect(dialog.getByRole('textbox',{name:'工具目录'})).toHaveCount(0);
  const profile=dialog.locator('.resource-profile');
  await expect(profile).toBeVisible();
- await expect(profile.locator('strong')).toHaveText('MLU370-S4 离线编译');
+ await expect(profile.locator('strong')).toHaveText('MLU370 离线编译');
  const guidance=profile.locator('p');
  await expect(guidance).toContainText(/管理员登记的 MagicMind 1\.14\.2/);
  await expect(guidance).toContainText(/宿主 Python/);

@@ -35,8 +35,18 @@ def resolve_source_contract(
     if not vendor_id and not chip_id:
         template_ids={t["id"] for t in conversion_templates() if t.get("adapter")==target}
         vendors={v["id"] for v in catalog["vendors"] if v.get("enabled",True) and v.get("template_id") in template_ids}
-        candidates=[c for c in catalog["chips"] if c["vendor_id"] in vendors and c.get("enabled",True)
-                    and c["sdk_code"].lower()==str(params.get("chip") or params.get("soc_version") or "").lower()]
+        requested=str(params.get("chip") or params.get("soc_version") or "").lower()
+        if target == "cambricon":
+            from platform_core.cambricon_runtime import ARCH, TARGET_CHIP, normalize_mlu370_chip
+            requested_family = normalize_mlu370_chip(requested)
+            def _chip_family(row):
+                return (normalize_mlu370_chip(row.get("sdk_code") or row.get("code"))
+                        or (TARGET_CHIP if str(row.get("sdk_code") or "").lower() == ARCH else ""))
+            candidates=[c for c in catalog["chips"] if c["vendor_id"] in vendors and c.get("enabled",True)
+                        and requested_family and _chip_family(c) == requested_family]
+        else:
+            candidates=[c for c in catalog["chips"] if c["vendor_id"] in vendors and c.get("enabled",True)
+                        and c["sdk_code"].lower()==requested]
         if len(candidates)==1: vendor_id,chip_id=candidates[0]["vendor_id"],candidates[0]["id"]
     version=source.get("_resolved_version") or {}
     if not version and source.get("algorithm_id") and source.get("version_id"):

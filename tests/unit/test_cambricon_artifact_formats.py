@@ -47,7 +47,7 @@ def test_magicmind_format_evidence_and_legacy_suffix_publish_refusal():
     invalid_cases = []
     missing = {**good, "metadata": {}}
     invalid_cases.append(missing)
-    invalid_cases.append({**good, "chip_code": "mlu370-x8"})
+    invalid_cases.append({**good, "chip_code": "mlu590"})
     invalid_cases.append({**good, "sha256": "b" * 64})
     invalid_cases.append({
         **good, "metadata": {"execution_evidence": {"magicmind": _evidence(MAGICMIND_OUTPUT_NAME, payload, version="1.14.1")}},
@@ -84,6 +84,7 @@ def test_discovery_keeps_legacy_names_and_rejects_unevidenced_suffixes(tmp_path)
     algorithm = algorithms[0]; version = algorithms[0]["versions"][0]
     jobs = [
         ("job-new", "model.magicmind", b"new-bytes", True),
+        ("job-mlu370", "mlu370-new.magicmind", b"mlu370-bytes", True),
         ("job-model", "model.mm_model", b"legacy-model-bytes", True),
         ("job-mm", "model.mm", b"legacy-mm-bytes", True),
         ("job-bad", "model.mm", b"arbitrary-mm", False),
@@ -99,7 +100,8 @@ def test_discovery_keeps_legacy_names_and_rejects_unevidenced_suffixes(tmp_path)
         job = {
             "id": job_id, "target": "cambricon", "status": "blocked_by_hardware",
             "source_id": "version::a1::v1", "source_meta": {"algorithm_id": "a1", "version_id": "v1"},
-            "params": {"chip": "mlu370-s4", "precision": "fp16"},
+            "params": {"chip": "mlu370" if job_id == "job-mlu370" else "mlu370-s4",
+                       "precision": "fp16"},
             "execution_evidence": execution,
             "outputs": [{"name": name, "path": str(output), "rel": f"artifacts/{name}",
                          "sha256": rec["sha256"], "size_bytes": rec["size_bytes"], "size_mb": 0.01}],
@@ -107,10 +109,14 @@ def test_discovery_keeps_legacy_names_and_rejects_unevidenced_suffixes(tmp_path)
         (job_dir / "job.json").write_text(json.dumps(job), encoding="utf-8")
     discovered = service.discover_version_artifacts("p1", algorithm, version)
     by_name = {row["file_name"]: row for row in discovered}
-    assert set(by_name) == {"model.magicmind", "model.mm_model", "model.mm"}
+    assert set(by_name) == {"model.magicmind", "mlu370-new.magicmind", "model.mm_model", "model.mm"}
     assert by_name["model.magicmind"]["artifact_id"] == hashlib.sha256(
         f"p1:a1:v1:cambricon:mlu370-s4:{hashlib.sha256(b'new-bytes').hexdigest()}".encode()
     ).hexdigest()[:32]
+    assert by_name["mlu370-new.magicmind"]["artifact_id"] == hashlib.sha256(
+        f"p1:a1:v1:cambricon:mlu370:{hashlib.sha256(b'mlu370-bytes').hexdigest()}".encode()
+    ).hexdigest()[:32]
+    assert by_name["mlu370-new.magicmind"]["metadata"]["magicmind_format"]["valid"] is True
     assert by_name["model.mm_model"]["source_path"].endswith("model.mm_model")
     assert by_name["model.mm_model"]["sha256"] == hashlib.sha256(b"legacy-model-bytes").hexdigest()
     for row in discovered:
@@ -148,7 +154,7 @@ def test_business_file_records_gate_unevidenced_magicmind_and_keep_legacy_downlo
     bad_rec = file_record(artifacts / "model.mm")
     job = {
         "id": "job-cam", "project_id": "p1", "target": "cambricon", "status": "blocked_by_hardware",
-        "params": {"chip": "mlu370-s4", "precision": "fp16"},
+        "params": {"chip": "mlu370", "precision": "fp16"},
         "execution_evidence": {"magicmind": _evidence("model.magicmind", good_bytes)},
         "outputs": [
             {"name": "model.magicmind", "path": str(artifacts / "model.magicmind"), "rel": "artifacts/model.magicmind",

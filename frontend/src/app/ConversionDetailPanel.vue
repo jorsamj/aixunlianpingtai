@@ -177,8 +177,12 @@ const canStartNumeric=computed(()=>['done','blocked_by_hardware'].includes(Strin
   job.value?.outputs?.some(output=>/\.onnx$/i.test(output.rel||output.name||''))&&!reads.errors.job);
 const magicmindCompiled=computed(()=>job.value?.target==='cambricon'&&
   (job.value.execution_evidence?.magicmind as {deserialized?:boolean}|undefined)?.deserialized===true);
-const targetLabel=computed(()=>job.value?.target==='cambricon'?'寒武纪 MagicMind · MLU370-S4':
-  job.value?.target_name||job.value?.target||'未提供');
+const targetLabel=computed(()=>{
+  if(job.value?.target!=='cambricon')return job.value?.target_name||job.value?.target||'未提供';
+  const chip=String(job.value?.params?.chip||'').trim().toLowerCase().replace(/[\s_]+/g,'-');
+  return ['mlu370-s4','mlu370-s8','mlu370-x4','mlu370-x8'].includes(chip)
+    ?`寒武纪 MagicMind · ${chip.toUpperCase()}`:'寒武纪 MagicMind · MLU370';
+});
 const validNumericInput=computed(()=>numericFiles.value.length>=1&&numericFiles.value.length<=12&&
   numericFiles.value.every(file=>file.size>0&&file.size<=10*1024*1024&&/\.(jpe?g|png|webp|bmp)$/i.test(file.name))&&
   numericFiles.value.reduce((size,file)=>size+file.size,0)<=60*1024*1024&&
@@ -883,7 +887,7 @@ function downloadUrl(output:ConversionJobOutput){
     <div class="status-line"><strong>{{ conversionStageLabel(job.stage) }}</strong><span v-if="job.task_status&&conversionStatusLabel(job.task_status)!==conversionStatusLabel(job.status)">任务状态 {{ conversionStatusLabel(job.task_status) }}</span></div>
     <el-progress v-if="hasProgress" :percentage="progress" :stroke-width="10" :show-text="false" aria-label="完成百分比"/>
     <el-alert v-if="magicmindCompiled" title="MagicMind 模型已编译并完成独立加载" type="info" :closable="false">
-     MLU370-S4 尚待板端推理和精度验证。可下载离线产物供授权测试使用。
+     MLU370 系列具体型号尚待板端推理和精度验证。可下载离线产物供授权测试使用。
     </el-alert>
     <div class="overview-grid" aria-label="转换进度摘要">
      <div v-for="[label,value] in progressFacts" :key="label" class="overview-fact">

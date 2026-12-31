@@ -156,14 +156,20 @@ def resolve_chip_capability(catalog, *, vendor_id, chip_id, resource):
     if target == "rockchip":
         supported, _ = rknn_supported_chips(supported)
     if target == "cambricon":
-        from .cambricon_runtime import ARCH, BOARD, PROFILE, VERSION, has_compatible_evidence
-        if local_chip_key(chip.get("code")) != local_chip_key(BOARD) or sdk not in {BOARD, ARCH}:
-            return reject("not_adapted", "此 MagicMind 编译策略仅支持 MLU370-S4")
+        from .cambricon_runtime import (
+            ARCH, PROFILE, TARGET_CHIP, VERSION, has_compatible_evidence,
+            normalize_mlu370_chip,
+        )
+        code_chip = normalize_mlu370_chip(chip.get("code"))
+        sdk_chip = normalize_mlu370_chip(sdk) or (TARGET_CHIP if sdk == ARCH else "")
+        if not code_chip or not sdk_chip or code_chip != sdk_chip:
+            return reject("not_adapted", "此 MagicMind 编译策略仅支持 MLU370 系列（mtp_372）")
         if not has_compatible_evidence(resource):
             return reject("pending_detection", "请检测已登记的 MagicMind 1.14.2 环境")
         from .cambricon_runtime import compatibility_matrix
         result.update(ready=True, status="convertible", sdk_version=VERSION,
                       constraint_id=PROFILE, allowed_precisions=["fp16"],
+                      target_chip=TARGET_CHIP,
                       compatibility_matrix=compatibility_matrix())
         return result
     if sdk not in supported:
@@ -249,8 +255,8 @@ def resolve_conversion_contract(catalog, *, vendor_id, chip_id, resource, versio
                   sdk_version=result.get("sdk_version",str(resource.get("version") or "")),source_training_precision=defaults.get("training_precision"))
     if target=="ascend": values["soc_version"]=sdk
     if target=="cambricon":
-        from .cambricon_runtime import BOARD
-        values["chip"] = values["sdk_chip_code"] = BOARD
+        from .cambricon_runtime import TARGET_CHIP
+        values["chip"] = values["sdk_chip_code"] = TARGET_CHIP
     try: values=validate_target(target,values,require_calibration=False)
     except ValueError as error: return reject("not_convertible",str(error))
     result.update(ready=True,status="convertible",params=values,
@@ -272,7 +278,7 @@ _CONVERSION_CHIP_SUGGESTIONS=(
     ("rknn","RK3576","rk3576","rknn-verified"),
     ("rknn","RK3588","rk3588","rknn-verified"),
     ("rknn","RK3588S","rk3588s","rknn-verified"),
-    ("cambricon","MLU370-S4","mlu370-s4","magicmind-mlu370-s4-fp16-v1"),
+    ("cambricon","MLU370","mlu370","magicmind-mlu370-s4-fp16-v1"),
 )
 
 
@@ -341,6 +347,10 @@ def new_conversion_catalog_record(catalog, entity, values):
         vendor=next((v for v in catalog["vendors"] if v["id"]==values.get("vendor_id")),{})
         key=lambda n:re.sub(r"[\s_-]","",str(n or "").strip()).casefold()
         suggestion=next((s for s in _CONVERSION_CHIP_SUGGESTIONS if s[0]==vendor.get("template_id") and key(s[1])==key(values.get("name"))),None)
+        if suggestion is None and vendor.get("template_id") == "cambricon":
+            from .cambricon_runtime import normalize_mlu370_chip
+            if normalize_mlu370_chip(values.get("name") or values.get("code")):
+                suggestion=next(s for s in _CONVERSION_CHIP_SUGGESTIONS if s[0]=="cambricon")
         row["code"]=row.get("code") or (suggestion[2] if suggestion else identity)
         row["sdk_code"]=row.get("sdk_code") or (suggestion[2] if suggestion else "")
         row["constraint_id"]=row.get("constraint_id") or (suggestion[3] if suggestion else "")

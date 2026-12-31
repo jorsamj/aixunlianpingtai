@@ -153,9 +153,12 @@ def _from_resource(row: dict[str, Any], now: datetime) -> dict[str, Any]:
         for chip, precisions in matrix.items():
             capabilities.append(_capability(chip, precisions, evidence_source))
     elif kind == "cambricon":
-        from .cambricon_runtime import BOARD, has_compatible_evidence
+        from .cambricon_runtime import TARGET_CHIP, has_compatible_evidence, normalize_mlu370_chip
         if has_compatible_evidence(row):
-            capabilities.append(_capability(BOARD, ["fp16"], "sdk_probe"))
+            chips = [chip for chip in (row.get("supported_chips") or [])
+                     if normalize_mlu370_chip(chip)]
+            for chip in dict.fromkeys(chips or [TARGET_CHIP]):
+                capabilities.append(_capability(chip, ["fp16"], "sdk_probe"))
     else:
         chips = list(row.get("supported_chips") or [])
         matrix = row.get("chip_capabilities") if isinstance(row.get("chip_capabilities"), dict) else (

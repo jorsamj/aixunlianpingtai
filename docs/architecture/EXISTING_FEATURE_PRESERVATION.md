@@ -1,5 +1,10 @@
 # 既有功能保护与 Vue 试点边界
 
+## 2026-12-31 · MLU370 系列转换入口与芯片归一化（基线 `9445815b9`）
+- **保持一致**：现有 `force_float16`、FP32 模型输入输出、YOLO11 n/s/m/l/x 普通 Detect 与 640/800 静态尺寸、`.magicmind` 文件名 `mlu370-s4-fp16.magicmind`、历史 `.mm_model`/`.mm` 原名只下载、`.magicmind` 外发审核边界、独立 SDK 脚本入口、Runner 授权/受控容器固定镜像与无固定编译超时、旧 `magicmind-mlu370-s4-fp16-v1` profile 登记、Task 安全核心、SQLite Owner、VERSION、PR #18 Draft、CI workflow 与保护文档未改。
+- **发现差异（已修复）**：此前平台只接受 `mlu370-s4`，其他 MLU370 型号在目录、参数、容器 profile、产物校验被拒绝，且新转换页未在旧 S4 字典下合并系列入口；现以 `cambricon_runtime.py` 单一系列映射将 `mlu370`/`mlu370-s4`/`mlu370-s8`/`mlu370-x4`/`mlu370-x8` 归一为 `mlu370` + `mtp_372`，目录默认建议、能力解析、合同保存、Worker/Runner profile、检测目标字段与产物身份贯通；未知/其他系列拒绝。Vue/Legacy 创建页对旧 S4 字典环境只显示一个 MLU370 入口，保留 `local_chip_id=s4` 提交兼容；资源/硬件信息与历史记录保留真实 S4 型号；新任务保存 `chip=mlu370`。相关定向测试与两端真实 Chrome 隔离用例通过。
+- **尚未核实 / 仅记录**：真实 MagicMind SDK 编译/反序列化与 S4/S8/X4/X8 板端验证分别保持 `SDK_REAL_NOT_VERIFIED`/`HARDWARE_PENDING`（系列级离线转换不等于具体板卡通过）；未操作 A800/生产/真实新畅联发送；最终 SHA CI 待推送后单次查询。
+
 ## 2026-12-31 · ConversionHistory 懒加载入口修复（基线 `c867a4880`）
 - **保持一致**：转换记录页面正常懒加载（Catalog `src/views/ConversionHistory.vue` 与独立 SPA `src/app/ConversionHistory.vue` 均为 `isDynamicEntry`）、Vue/Legacy 两端「确认风险并继续」/「核对发送结果」/下载与既有行操作链路、详情子块懒加载；寒武纪仅 `.magicmind` 可进入外发审核、旧格式仅下载边界未改；未改构建断言、CI workflow、ZIP 业务、后端、VERSION、保护文档。
 - **发现差异（已修复）**：风险 API 位于被转换记录视图和详情子块共同静态导入的 `api/conversion-jobs.ts`，导致 Vite manifest 将转换记录动态页登记为共享 `_ConversionHistory-*.js`，离线校验报 `Page is not dynamically loaded: ConversionHistory.vue`（与 `5b34f36` 历史故障同类）；现拆出仅由转换记录视图使用的 `api/sophon-risk-continuation.ts`，恢复两个 manifest 的源路径动态入口登记。

@@ -167,7 +167,7 @@ const capability = computed<CapabilityAssessment>(() => {
    <ul v-if="capability.combos.length" class="environment-combos" aria-label="服务端确认的转换组合">
     <li v-for="combo in capability.combos" :key="combo.chip"><code>{{ combo.chip }}</code><span>{{ combo.precisions.map(p=>p.toUpperCase()).join(' / ') }}</span></li>
    </ul>
-   <p v-if="row.kind==='cambricon'&&capability.qualified" class="environment-capability-next">离线编译环境已核验，MLU370-S4 实机待验证。</p>
+   <p v-if="row.kind==='cambricon'&&capability.qualified" class="environment-capability-next">离线编译环境已核验，MLU370 系列离线可用；具体型号板端待验证。</p>
    <p v-if="capability.gap" class="environment-capability-gap">缺证据原因：{{ capability.gap }}</p>
    <p v-if="capability.next" class="environment-capability-next">下一步：{{ capability.next }}</p>
   </section>

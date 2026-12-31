@@ -36,7 +36,9 @@ def status(ok):
 
 class BuilderConfig:
     def parse_from_string(self, config):
-        return status(json.loads(config)['precision_config']['precision_mode'] == 'force_float16')
+        payload = json.loads(config)
+        return status(payload['precision_config']['precision_mode'] == 'force_float16'
+                      and list(payload['archs'][0]) == ['mtp_372'])
 
 class Network:
     get_input_count = get_output_count = lambda self: 1

@@ -143,6 +143,12 @@ def test_container_profile_requires_immutable_digest_fixed_sdk_and_unprivileged(
     with pytest.raises(cc.CambriconContainerError) as version:
         _profile(tmp_path, sdk_version="1.13.0")
     assert version.value.reason_code == "MAGICMIND_VERSION_MISMATCH"
+    for board in ("mlu370", "mlu370-s8", "mlu370-x4", "mlu370-x8"):
+        assert _profile(tmp_path, board=board)["board"] == board
+        assert _profile(tmp_path, board=board)["arch"] == "mtp_372"
+    with pytest.raises(cc.CambriconContainerError) as other_board:
+        _profile(tmp_path, board="mlu590")
+    assert other_board.value.reason_code == "MAGICMIND_VERSION_MISMATCH"
     with pytest.raises(cc.CambriconContainerError):
         _profile(tmp_path, device_policy={"mode": "privileged"})
     with pytest.raises(cc.CambriconContainerError):

@@ -20,7 +20,8 @@ SDK_VERSION = "1.14.2"
 
 
 def _normalized_chip(value: Any) -> str:
-    return str(value or "").strip().lower().replace("_", "-")
+    from .cambricon_runtime import normalize_mlu370_chip
+    return normalize_mlu370_chip(value)
 
 
 def verify_magicmind_artifact(
@@ -44,16 +45,16 @@ def verify_magicmind_artifact(
         reasons.append("产物后缀不是 MagicMind 合法候选 (.magicmind/.mm_model/.mm)")
     params = metadata.get("conversion_parameters") if isinstance(metadata.get("conversion_parameters"), Mapping) else {}
     job_params = (job or {}).get("params") if isinstance((job or {}).get("params"), Mapping) else {}
-    chips = {
-        _normalized_chip(value)
-        for value in (artifact.get("chip_code"), metadata.get("chip_code"),
-                      params.get("chip"), job_params.get("chip"), (job or {}).get("chip"))
+    raw_chips = [
+        value for value in (artifact.get("chip_code"), metadata.get("chip_code"),
+                            params.get("chip"), job_params.get("chip"), (job or {}).get("chip"))
         if value not in (None, "")
-    }
-    if chips and chips != {BOARD}:
-        reasons.append("MagicMind 芯片身份不是 MLU370-S4 或存在冲突")
-    elif not chips and suffix == MAGICMIND_PUBLISHABLE_SUFFIX:
-        reasons.append("MagicMind 芯片身份不是 MLU370-S4 或未提供")
+    ]
+    chips = {_normalized_chip(value) for value in raw_chips}
+    if raw_chips and ("" in chips or len(chips) != 1):
+        reasons.append("MagicMind 芯片身份不是 MLU370 系列或存在冲突")
+    elif not raw_chips and suffix == MAGICMIND_PUBLISHABLE_SUFFIX:
+        reasons.append("MagicMind 芯片身份不是 MLU370 系列或未提供")
     evidence_candidates = [
         metadata.get("execution_evidence"),
         metadata.get("magicmind_job_evidence"),
@@ -95,7 +96,7 @@ def verify_magicmind_artifact(
         "file_name": name,
         "legacy": suffix in MAGICMIND_LEGACY_SUFFIXES,
         "format": "magicmind" if suffix in MAGICMIND_SUFFIXES else "",
-        "chip": next(iter(chips)) if len(chips) == 1 else "",
+        "chip": next(iter(chips)) if len(chips) == 1 and "" not in chips else "",
     }
 
 

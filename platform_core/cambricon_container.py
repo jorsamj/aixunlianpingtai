@@ -17,6 +17,7 @@ import uuid
 from pathlib import Path
 
 from .cambricon_artifact import MAGICMIND_OUTPUT_NAME
+from .cambricon_runtime import normalize_mlu370_chip
 
 PROFILE_ENV = "MC_MAGICMIND_CONTAINER_PROFILE"
 PROFILE_SCHEMA = "magicmind-container-profile-v1"
@@ -113,8 +114,8 @@ def validate_profile(raw) -> dict:
         raise CambriconContainerError(f"受控容器仅支持 MagicMind {SDK_VERSION}",
                                       reason_code="MAGICMIND_VERSION_MISMATCH")
     board, arch, precision = raw.get("board"), raw.get("arch"), raw.get("precision")
-    if board != BOARD or arch != ARCH or precision != PRECISION:
-        raise CambriconContainerError("受控容器仅支持 MLU370-S4 / mtp_372 / FP16 固定合同",
+    if not normalize_mlu370_chip(board) or arch != ARCH or precision != PRECISION:
+        raise CambriconContainerError("受控容器仅支持 MLU370 系列（含历史 mlu370-s4 profile）/ mtp_372 / FP16 固定合同",
                                       reason_code="MAGICMIND_VERSION_MISMATCH")
     runner_socket = _require_abs_host_path(raw.get("runner_socket"), "runner_socket")
     entry_script = _require_abs_host_path(raw.get("entry_script"), "entry_script")

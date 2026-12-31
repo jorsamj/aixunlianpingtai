@@ -62,7 +62,7 @@ function submit(){
      :placeholder="resource?.has_api_key?'已配置，留空继续使用原密钥':'请输入 API Key'"/></label>
    </template>
    <div v-if="form.kind==='cambricon'" class="resource-profile">
-    <strong>MLU370-S4 离线编译</strong>
+    <strong>MLU370 离线编译</strong>
     <p>使用管理员登记的 MagicMind 1.14.2（宿主 Python 或固定镜像受控容器入口）。保存后在资源卡片上执行检测；业务请求不填写镜像或容器路径。</p>
    </div>
    <template v-if="form.mode==='local'&&form.kind!=='cambricon'">

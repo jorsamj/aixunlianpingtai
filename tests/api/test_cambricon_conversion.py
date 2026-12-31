@@ -55,7 +55,9 @@ def test_mlu370_uses_the_same_evidence_for_detection_preview_and_durable_admissi
                "params": {"local_vendor_id": "cam", "local_chip_id": "s4"}}
     preview = api.v39_resolve_conversion("p1", api.DeployJobReq(**request))
     assert preview["ready"] and preview["allowed_precisions"] == ["fp16"]
-    assert preview["params"]["chip"] == mm.BOARD and preview["params"]["mlu_arch"] == mm.ARCH
+    assert preview["params"]["chip"] == mm.TARGET_CHIP and preview["params"]["sdk_chip_code"] == mm.TARGET_CHIP
+    assert preview["params"]["mlu_arch"] == mm.ARCH
+    assert preview["params"]["local_chip_id"] == "s4"
     assert preview["params"]["input_width"] == 640 and preview["params"]["batch"] == 1
     bad = api.DeployJobReq(**{**request, "params": {**request["params"], "input_size": 1280}})
     with pytest.raises(api.HTTPException) as invalid:
@@ -125,6 +127,10 @@ def test_mlu370_uses_the_same_evidence_for_detection_preview_and_durable_admissi
     response = api.v39_create_deploy_job("p1", api.DeployJobReq(**request))
     assert response["ok"] and len(repository.created) == 1
     assert repository.created[0].resource_key == "conversion:magicmind-local"
+    assert response["job"]["params"]["chip"] == mm.TARGET_CHIP
+    assert response["job"]["params"]["sdk_chip_code"] == mm.TARGET_CHIP
+    assert response["job"]["params"]["mlu_arch"] == mm.ARCH
+    assert response["job"]["params"]["local_chip_id"] == "s4"
     assert response["job"]["params"]["profile_id"] == mm.PROFILE
 
 
@@ -186,6 +192,10 @@ def test_magicmind_worker_records_reloaded_model_and_keeps_board_gate(tmp_path, 
     worker.main()
     job = json.loads(job_file.read_text(encoding="utf-8"))
     assert commands == ["build", "inspect"]
+    assert job["params"]["chip"] == mm.TARGET_CHIP
+    assert job["params"]["sdk_chip_code"] == mm.TARGET_CHIP
+    assert job["params"]["mlu_arch"] == mm.ARCH
+    assert job["params"]["profile_id"] == mm.PROFILE
     assert job["execution_evidence"]["magicmind"]["deserialized"] is True
     assert job["runtime_verified"] is False
     assert conversion_outcome(job).value == "BLOCKED_BY_HARDWARE"

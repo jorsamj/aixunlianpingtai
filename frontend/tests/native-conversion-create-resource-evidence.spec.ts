@@ -94,7 +94,7 @@ test('conversion create disables resources with stale/conflicting/chip/precision
   if(path===root+'/resolve'){
    const body=request.postDataJSON();resolved.push(body);
    if(body.target==='cambricon')return route.fulfill({json:{ready:true,status:'convertible',allowed_precisions:['fp16'],
-    params:{precision:'fp16',input_width:640,input_height:640,chip:'mlu370-s4'}}});
+    params:{precision:'fp16',input_width:640,input_height:640,chip:'mlu370',sdk_chip_code:'mlu370',mlu_arch:'mtp_372'}}});
    return route.fulfill({json:{ready:true,status:'convertible',allowed_precisions:['fp16','int8'],params:{}}});
   }
   if(path===root+'/jobs'&&request.method()==='POST'){
@@ -166,11 +166,15 @@ test('conversion create disables resources with stale/conflicting/chip/precision
  await choose('目标格式','寒武纪 MagicMind');
  await expect.poll(()=>resolved.at(-1)).toMatchObject({source_id:sourceId,target:'cambricon',resource_id:'mlu-sdk',
   params:{local_vendor_id:'cam',local_chip_id:'s4'}});
+ await trigger('目标芯片').click();
+ await expect(options('目标芯片').getByRole('option')).toHaveCount(1);
+ await expect(options('目标芯片').getByRole('option')).toContainText('MLU370');
+ await page.keyboard.press('Escape');
  await expect(dialog.getByRole('combobox',{name:'转换精度'})).toBeDisabled();
  await expect(dialog.getByText('FP16 编译 · FP32 输入与输出 · 生成 .magicmind')).toBeVisible();
  await expect(dialog.getByRole('textbox',{name:'输入尺寸'})).toHaveCount(0);
  await page.setViewportSize({width:390,height:844});
- await expect(dialog.getByText('MLU370-S4 离线编译')).toBeInViewport();
+ await expect(dialog.getByText('MLU370 离线编译')).toBeInViewport();
  expect(creates).toHaveLength(0);
  await page.screenshot({path:info.outputPath('magicmind-create-390x844.png'),animations:'disabled'});
  await dialog.getByText('我已核对源模型、转换资源和解析参数。',{exact:true}).click();

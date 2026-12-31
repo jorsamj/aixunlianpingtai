@@ -61,14 +61,14 @@ test('legacy MagicMind submission requires ready evidence and sends the selected
  await context.submitConvert428('a','v');
  assert.deepEqual(posts,[]);
  assert.match(messages.at(-1),/等待后端参数核验/);
- state.conv428Resolved={ready:true,params:{chip:'mlu370-s4'}};
+ state.conv428Resolved={ready:true,params:{chip:'mlu370'}};
  await context.submitConvert428('a','v');
  assert.equal(posts.length,1);
  assert.equal(posts[0][0],'/api/v39/projects/p/deploy/jobs');
  assert.equal(posts[0][1].target,'cambricon');
  assert.equal(posts[0][1].params.local_vendor_id,'cam');
  assert.equal(posts[0][1].params.local_chip_id,'s4');
- assert.equal(posts[0][1].params.chip,'mlu370-s4');
+ assert.equal(posts[0][1].params.chip,'mlu370');
  assert.equal('input_size' in posts[0][1].params,false);
  assert.match(messages.at(-1),/已受理/);
 });

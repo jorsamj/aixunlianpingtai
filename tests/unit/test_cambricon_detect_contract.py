@@ -106,6 +106,11 @@ def test_yolo11_all_scales_are_supported_by_contract(tmp_path, scale):
     assert contract["family"] == "yolo11" and contract["scale"] == scale
     assert contract["input"]["shape"] == [1, 3, 640, 640]
     assert contract["output"]["shape"] == [1, 5, 8400]
+    assert contract["allowed_combinations"]["board"] == "mlu370"
+    assert contract["allowed_combinations"]["arch"] == "mtp_372"
+    assert contract["allowed_combinations"]["compatible_boards"] == [
+        "mlu370-s4", "mlu370-s8", "mlu370-x4", "mlu370-x8",
+    ]
 
 
 def test_multi_class_800_and_custom_tensor_names_are_bound_to_labels(tmp_path):

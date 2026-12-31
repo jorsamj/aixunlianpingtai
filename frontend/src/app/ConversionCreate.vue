@@ -112,7 +112,16 @@ const vendorOptions=computed(()=>{
     return !adapter||item?.adapter===adapter;
   });
 });
-const chipOptions=computed(()=>(catalog.value?.chips||[]).filter(row=>row.vendor_id===vendorId.value));
+const chipOptions=computed(()=>{
+  const rows=(catalog.value?.chips||[]).filter(row=>row.vendor_id===vendorId.value);
+  if(target.value!=='cambricon')return rows;
+  const selected=rows.find(row=>row.id===chipId.value&&isMlu370ChipRow(row));
+  if(selected)return [selected];
+  const preferred=rows.find(row=>isMlu370ChipRow(row)&&String(row.code||'').trim().toLowerCase()==='mlu370'&&String(row.sdk_code||'').trim().toLowerCase()==='mlu370')||
+    rows.find(row=>isMlu370ChipRow(row)&&String(row.name||'').trim().toLowerCase()==='mlu370')||
+    rows.find(row=>isMlu370ChipRow(row));
+  return preferred?[preferred]:[];
+});
 const resourceOptions=computed(()=>resources.value.filter(row=>target.value&&((row.targets||[]).includes(target.value)||String(row.kind||'')===target.value)));
 const precisionOptions=computed(()=>{
   if(target.value==='sophon'&&resource.value){
@@ -124,14 +133,20 @@ const precisionOptions=computed(()=>{
 });
 const cambriconChoices=computed(()=>{
   if(target.value!=='cambricon'||!catalog.value)return [];
-  return catalog.value.chips.flatMap(candidate=>{
-    if(candidate.enabled===false||String(candidate.sdk_code||candidate.id).toLowerCase()!=='mlu370-s4'||
-      !vendorOptions.value.some(vendor=>vendor.id===candidate.vendor_id))return [];
+  const candidates=catalog.value.chips.filter(candidate=>
+    candidate.enabled!==false&&isMlu370ChipRow(candidate)&&
+    vendorOptions.value.some(vendor=>vendor.id===candidate.vendor_id)).map(candidate=>{
     const available=catalog.value?.chip_capabilities?.[candidate.id]?.resources||[];
     const matches=resourceOptions.value.filter(row=>row.detection?.state==='available'&&row.status==='ready'&&
       available.some(evidence=>evidence.resource_id===row.id&&evidence.ready===true&&evidence.allowed_precisions?.includes('fp16')));
-    return matches.length?[{chip:candidate,resources:matches}]:[];
+    return {chip:candidate,resources:matches};
   });
+  const usable=candidates.filter(item=>item.resources.length);
+  if(!usable.length)return [];
+  const preferred=usable.find(item=>String(item.chip.code||'').trim().toLowerCase()==='mlu370'&&String(item.chip.sdk_code||'').trim().toLowerCase()==='mlu370')||
+    usable.find(item=>String(item.chip.name||'').trim().toLowerCase()==='mlu370')||usable[0];
+  const resources=[...new Map(usable.flatMap(item=>item.resources).map(row=>[row.id,row])).values()];
+  return [{chip:preferred.chip,resources}];
 });
 const cscCapability=computed(()=>contract.value?.csc_capabilities||(target.value?catalog.value?.csc_capabilities_by_target?.[target.value]:undefined));
 const inputSizeError=computed(()=>{
@@ -272,7 +287,17 @@ function resourceBlockReason(row:DeployResource){
 function resourceOptionLabel(row:DeployResource){
   return [row.name||row.id,resourceOptionDetail(row)].filter(Boolean).join(' · ');
 }
+function mlu370Family(value:unknown){
+  const text=String(value||'').trim().toLowerCase().replace(/[\s_]+/g,'-');
+  return ['mlu370','mlu370-s4','mlu370-s8','mlu370-x4','mlu370-x8'].includes(text)?'mlu370':'';
+}
+function isMlu370ChipRow(row:{name?:string;code?:string;sdk_code?:string;id?:string}){
+  const code=mlu370Family(row.code)||mlu370Family(row.name);
+  const sdk=mlu370Family(row.sdk_code)||(String(row.sdk_code||'').trim().toLowerCase()==='mtp_372'?'mlu370':'');
+  return code==='mlu370'&&sdk==='mlu370';
+}
 function chipDisplayName(row:{id:string;name?:string;code?:string;sdk_code?:string;vendor_id?:string}){
+  if(isMlu370ChipRow(row))return 'MLU370';
   const name=String(row.name||row.code||row.id||'');
   if(/^[0-9a-f]{8}-[0-9a-f-]{20,}$/i.test(name)||/^[0-9a-f]{16,}$/i.test(name)){
     const code=String(row.code||row.sdk_code||'').trim();
@@ -601,8 +626,8 @@ watch(formSignature,scheduleResolve);
      <section aria-label="输出配置">
       <h3><el-icon><Setting/></el-icon>输出配置</h3>
       <div v-if="target==='cambricon'" class="magicmind-profile">
-       <strong>MLU370-S4 离线编译</strong>
-       <span>YOLO11s 单类检测 · 640 × 640 · 批量 1</span>
+       <strong>MLU370 离线编译</strong>
+       <span>MLU370 系列 · mtp_372 · 640 / 800 静态输入 · 批量 1</span>
        <span>FP16 编译 · FP32 输入与输出 · 生成 .magicmind</span>
        <small>产物可归档下载，板端推理与正式交付仍需验证。</small>
        <router-link v-if="!cambriconChoices.length" :to="{name:'conversion-environment',params:{projectId}}">
@@ -619,7 +644,7 @@ watch(formSignature,scheduleResolve);
         <el-select v-model="vendorId" aria-label="目标厂商" placeholder="选择厂商" popper-class="conversion-options">
          <el-option v-for="row in vendorOptions" :key="row.id" :label="row.name" :value="row.id" :disabled="!catalog?.templates.find(item=>item.id===row.template_id)?.implemented"/>
         </el-select>
-        <small v-if="target==='cambricon'&&!vendorOptions.length">请先在「厂商与芯片字典」登记寒武纪及 MLU370-S4。</small>
+        <small v-if="target==='cambricon'&&!vendorOptions.length">请先在「厂商与芯片字典」登记寒武纪及 MLU370。</small>
        </label>
        <label v-if="requiresSilicon">芯片
         <el-select v-model="chipId" filterable :disabled="!vendorId" aria-label="目标芯片" placeholder="搜索芯片" popper-class="conversion-options">
