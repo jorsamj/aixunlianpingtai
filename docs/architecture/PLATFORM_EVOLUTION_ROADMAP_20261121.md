@@ -10,7 +10,11 @@
 
 ---
 
-## 0. 最新更新（2026-12-30 转换记录弹窗收口）
+## 0. 最新更新（2026-12-31 算能候选终态与寒武纪 Detect 通用化）
+
+- **算能候选终态（`63aa43549`，LOCALLY_VERIFIED）**：新增 `candidate_ready`（映射 `TaskStatus.PARTIAL_SUCCESS`），不进入成功集合、不登记正式产物、不自动外发；远程同步/恢复保留候选终态与证据且不重复提交；候选下载复用既有 artifact 通道并校验候选回执/摘要/项目隔离；Vue/Legacy 显示「候选已生成 · 数值对照有差异」且 100% 仅表示本次转换执行结束。
+- **寒武纪 Detect 通用合同与数值告警（`d89dd4b39`，LOCALLY_VERIFIED）**：共享合同支持 YOLO11 n/s/m/l/x、单/多类、640/800 静态输入，拒绝动态轴/歧义布局/错误标签/未验证 end2end/NMS/YOLO26/INT8/非 Detect；合同摘要绑定编译/检查/产物证据，优化件纯数值差异回退原 ONNX 并生成 `numeric_quality_warning`（保留测量/阈值/未执行检查、不标数值通过、不人工确认）；资源卡/catalog 展示平台合同与 SDK/反序列化/板端分离兼容矩阵。
+- **部署交付收口（`ef0528ef0`，LOCALLY_VERIFIED）**：新增默认只读的 `cambricon_register_profile.py`（显式 `--apply` 才创建、幂等、冲突不覆盖）与预检磁盘空间核验 `WORK_ROOT_DISK_INSUFFICIENT`；保持 UID/SO_PEERCRED、两条 Socket 权限链、固定镜像/独立 Docker Socket/`--pull=never`、每请求目录权限与 `0640` 产物策略。单权重外发需新增 artifact_id 绑定/风险确认/幂等/权限/准入合同并待确认，未伪装整版本接口；真实 MagicMind SDK/镜像/板端保持 `SDK_REAL_NOT_VERIFIED`/`HARDWARE_PENDING`。
 
 - **Chrome 150% 转换记录行内详情溢出修复（`1cfc4f3ce`，LOCALLY_VERIFIED）**：真实 Chrome 150% 下行操作横向滚动使 Element Plus 表格内展开面板左移至 `dialog.left-82px`；将行内 `ConversionDetailPanel` 移为同一转换记录弹窗内表格下方同级区域，保持单弹窗/行内详情/旧深链/Esc/回焦；`vue-tsc`、`npm run build` 双离线校验、真实 Chrome 125%/150% 2 项及 `native-conversion-history.spec.ts` 定向 6 项通过；修复后 150% 面板 `49.33..804px`、弹窗 `0..853.33px`、body/document overflow 0。
 - **Catalog 懒加载修复、算能首次受理门禁与寒武纪真实 Linux 交接（`5b34f36` / `3e6c523` / `4a60dab`，LOCALLY_VERIFIED）**：删除 ConversionHistory/Detail 间共享静态模块，恢复 Catalog 源路径动态入口，`npm run build` 双套离线校验通过；算能首次确认强制必要证据存在与内容复核、列表零解压资格提示、已有决策离线只读回查；寒武纪真实 Linux WSL2 发现并修复 Worker 交接根 `2770` 共享授权，runner 仅创建映射 UID/GID `0770` 请求目录、产物 `0640`，权限不足 executor 前拒绝且无 `0777`；真实 Linux 预检验证通过。真实 Docker daemon/MagicMind SDK/板端仍 `NOT_VERIFIED`/`HARDWARE_PENDING`，A3/A4 待批准，A800 未操作。

@@ -1,5 +1,10 @@
 # 既有功能保护与 Vue 试点边界
 
+## 2026-12-31 · 算能候选终态与寒武纪 Detect 合同/部署预检（`63aa43549` / `d89dd4b39` / `ef0528ef0`）
+- **保持一致**：菜单名称/分组/顺序、算法库卡片、转换记录弹窗/行内详情/旧深链、既有算能续转与诊断入口、寒武纪原生解释器入口、转换资源页检测编辑与兼容矩阵展示；既有 Artifact 下载/项目隔离/摘要校验、正式交付/附件门禁、`--pull=never`、UID 白名单/SO_PEERCRED、两条 Socket 权限链、Worker 锚点、每请求 `.magicmind-runner` 权限和 `0640` 策略；未改 Task 安全核心、数据库 Schema、正式启用/外发准入、VERSION、PR、CI workflow 或保护文件。
+- **发现差异（已修复）**：算能纯数值告警路径此前停在失败候选边界，无法表达“候选已生成但数值有差异”且不触发正式登记/外发；现以 `candidate_ready` 终态表达，远程恢复不重提，候选下载经回执/摘要校验后复用既有 artifact 通道。寒武纪此前仅支持 YOLO11s 单类 640 固定合同且优化件差异直接失败；现共享 Detect 合同支持 n/s/m/l/x、单/多类、640/800 并拒绝动态轴/歧义布局/错误标签/未验证 end2end/NMS/YOLO26/INT8/非 Detect，优化件纯数值差异生成统一 `numeric_quality_warning` 继续候选并保留原 ONNX 回退，Vue/Legacy 与 API 均展示实际测量/阈值/未执行检查；资源卡显示平台合同与真实 SDK/反序列化/板端分离矩阵，缺证据保持 `SDK_REAL_NOT_VERIFIED`/`HARDWARE_PENDING`；新增管理员 profile 默认只读登记工具与预检磁盘空间检查。
+- **尚未核实/待确认**：真实 MagicMind 1.14.2 SDK/固定镜像/Docker daemon、MLU370-S4 板端、生产转换/外发仍 `SDK_REAL_NOT_VERIFIED`/`HARDWARE_PENDING`/`NOT_VERIFIED`；单权重手动外发需新增 artifact_id 绑定/风险确认/幂等/权限/正式外发准入合同供确认，未实施；本机 `gh` 未认证，最终 SHA CI/P1Z 待推送后单次查询或如实报阻断。
+
 ## 2026-12-31 · Chrome 150% 转换记录行内详情溢出（`1cfc4f3ce`）
 
 - **保持一致**：算法库卡片、转换记录单弹窗、行内详情、行级「详情/收起」与 URL 旧深链、行内进度与操作按钮、任务日志入口、单次 Esc 收起/回焦；未改菜单/按钮文案、API、算能/寒武纪、发布门禁、VERSION、保护文件或 CI workflow。
