@@ -1391,8 +1391,19 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
         deploy_stdout = stage_command(
             "model_deploy", *deploy_args, deadline=timeout,
             stage="Sophon BMODEL 编译及 TPU IR 验证" if split_simulation else "Sophon model_deploy")
+        path_flags = {"--mlir", "--model", "--test_input", "--test_reference"}
+        sanitized_args, skip_next = [], False
+        for token in deploy_args:
+            if skip_next:
+                skip_next = False
+                continue
+            if token in path_flags:
+                sanitized_args.extend([token, "<path>"])
+                skip_next = True
+            else:
+                sanitized_args.append(str(token))
         model_deploy_record = {
-            "argv": [str(item) for item in deploy_args],
+            "argv": sanitized_args,
             "split_simulation": bool(split_simulation),
             "skip_validation": "--skip_validation" in deploy_args,
             "gen_test_input": "--gen_test_input" in deploy_args,
@@ -1425,6 +1436,39 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
         raise ConversionError("SOPHON_MODEL_INSPECTION_FAILED",
                               f"BMODEL 结构检查失败：{conversion_failure_excerpt(str(error), limit=1200)}",
                               solution="请查看 model_tool 日志与编译产物。") from error
+
+    def _diagnostic(independent_status, *, differences_present=False):
+        independent = ((split_evidence or {}).get("independent_source_comparison")
+                       if isinstance(split_evidence, dict) else None)
+        return {
+            "schema": "sophon-failure-diagnostic-v1",
+            "job_id": str((source_identity or {}).get("job_id") or ""),
+            "attempt": int(attempt or 0),
+            "sdk": {"version": str(environment.get("version") or ""),
+                    "chip": str(params.get("chip") or ""),
+                    "precision": str(params.get("precision") or "")},
+            "compile": {"status": "completed", "model_deploy": model_deploy_record},
+            "bmodel_structure": {"status": "passed"},
+            "compiler_output_mapping": {
+                "status": ("PROVIDED"
+                           if (tpu_mapping_unconfirmed or {}).get("mapping_source") not in (None, "", "none")
+                           else "MISSING"),
+                "source": str((tpu_mapping_unconfirmed or {}).get("mapping_source") or ""),
+                "evidence": str((tpu_mapping_unconfirmed or {}).get("mapping_evidence")
+                                or "no_trusted_compiler_mapping_artifact"),
+            },
+            "tpu_ir_mapping": tpu_mapping_unconfirmed,
+            "independent_source_comparison": {
+                "status": independent_status,
+                "evidence": (independent or {}).get("evidence"),
+                "differences_recorded": bool(differences_present),
+            },
+            "not_executed": list(split_not_executed),
+        }
+
+    def _log_diagnostic(target_log, diagnostic):
+        append_log(target_log, "算能输出归属诊断："
+                   + json.dumps(diagnostic, ensure_ascii=False, separators=(",", ":")))
 
     if split_simulation:
         try:
@@ -1645,8 +1689,14 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
             if isinstance(error, ConversionCommandTimeout) and error.scope_stopped:
                 record_candidate("SIMULATION_TIMEOUT", artifact, info,
                                  tpu_reference=split_evidence["tpu_reference"], official_deploy_status="PASSED")
+            evidence = None
+            if tpu_mapping_unconfirmed is not None:
+                diagnostic = _diagnostic("FAILED")
+                _log_diagnostic(log_file, diagnostic)
+                evidence = {"sophon_failure_diagnostic": diagnostic}
             raise ConversionError("SOPHON_FP16_SOURCE_COMPARISON_FAILED", "FP16 BMODEL 与源 ONNX 独立对照未通过",
-                                  solution="检查合成输入对照日志和正式输出合同。") from error
+                                  solution="检查合成输入对照日志和正式输出合同。",
+                                  evidence=evidence) from error
     if tpu_mapping_unconfirmed is not None:
         independent = (split_evidence or {}).get("independent_source_comparison") or {}
         if independent.get("status") != "EXECUTED" or not fp16_evidence_path.is_file():
@@ -1663,6 +1713,8 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
                 log_file,
                 "TPU IR 输出归属未确认，且满足既有条件的 FP16 源 ONNX 独立对照未执行；"
                 "不进入数值告警候选或正式登记路径")
+            diagnostic = _diagnostic("NOT_EXECUTED")
+            _log_diagnostic(log_file, diagnostic)
             raise ConversionError(
                 "SOPHON_OUTPUT_BINDING_FAILED",
                 f"TPU IR 输出归属失败：SDK 别名候选竞争且缺少可信编译器映射证据；"
@@ -1670,6 +1722,7 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
                 "依赖该映射的数值对照与既有条件不满足的独立源对照均未执行，BMODEL 不具备下载、候选或正式登记资格。",
                 solution="保留本次 BMODEL 与日志；如具备真实 SDK 编译器输出映射证据或匹配的 TOP 合成补充证据，"
                          "按既有入口复核后再决定后续；不得按形状、类型、数值接近或命名顺序选键。",
+                evidence={"sophon_failure_diagnostic": diagnostic},
             )
     top_differences = (supplemental.get("numeric_differences")
                        if isinstance(supplemental, dict) else [])
@@ -1733,12 +1786,16 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
             log_file,
             "TPU IR 输出归属未确认：独立源对照数值差异仅保留为诊断证据；"
             "在项目负责人明确同意扩大候选下载资格前，禁止进入 candidate_ready 与候选下载")
+        diagnostic = _diagnostic("EXECUTED", differences_present=True)
+        _log_diagnostic(log_file, diagnostic)
         raise ConversionError(
             "SOPHON_OUTPUT_BINDING_FAILED",
             "TPU IR 输出归属未确认；独立源 ONNX 对照已执行并记录数值差异，"
             "但缺少同 attempt 可信编译器输出映射，产物仅保留诊断证据，禁止进入 candidate_ready 与候选下载。",
             solution="保留本次 BMODEL、质量告警与未执行检查报告；如需交付，请项目负责人基于现场同 job/attempt 的脱敏日志、"
                      "MLIR 返回关系与实际归档键明确决定是否接入真实映射证据或批准扩大候选资格；不得自行合成映射。",
+            evidence={"sophon_quality_warning": quality_warning,
+                      "sophon_failure_diagnostic": diagnostic},
         )
     if accepted_quality_exception is not None:
         from platform_core.deployment import sophon_numeric as numeric
@@ -1815,11 +1872,20 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
                          else "NOT_VERIFIED_AGAINST_SOURCE_ONNX", artifact, info,
                          official_deploy_status="PASSED",
                          tpu_reference=split_evidence["tpu_reference"] if split_evidence else None)
+        evidence = None
+        if tpu_mapping_unconfirmed is not None:
+            diagnostic = _diagnostic(
+                "EXECUTED" if fp16_evidence_path.is_file() else "NOT_EXECUTED",
+                differences_present=False)
+            _log_diagnostic(log_file, diagnostic)
+            evidence = {"sophon_failure_diagnostic": diagnostic}
         if fp16_evidence_path.is_file():
             raise ConversionError("SOPHON_SUPPLEMENTAL_CANDIDATE", "BMODEL 候选已通过源 ONNX 合成输入对照，尚未正式登记",
-                                  solution="保留原始官方失败和合成输入对照证据，候选仍需经正式验证和登记入口。")
+                                  solution="保留原始官方失败和合成输入对照证据，候选仍需经正式验证和登记入口。",
+                                  evidence=evidence)
         raise ConversionError("SOPHON_SUPPLEMENTAL_CANDIDATE", "TOP MLIR 补充验证通过，BMODEL 候选仍需独立数值验证",
-                              solution="保留候选证据，完成绑定源 ONNX 的独立 BMODEL 数值验证后方可登记。")
+                              solution="保留候选证据，完成绑定源 ONNX 的独立 BMODEL 数值验证后方可登记。",
+                              evidence=evidence)
     write_json(out_dir / "sophon_validation.json", {
         "structure": "passed", "chip": params["chip"], "hardware_verified": False,
         "toolchain": environment, "inspection": info, "artifact": artifact,
@@ -2601,7 +2667,7 @@ def main():
         extra = {}
         if isinstance(evidence, dict):
             for key in ("quality_exception", "quality_exception_accepted", "sophon_quality_warning",
-                        "numeric_quality_warning"):
+                        "numeric_quality_warning", "sophon_failure_diagnostic"):
                 if isinstance(evidence.get(key), dict):
                     extra[key] = evidence[key]
         if numeric_quality_warning and isinstance(numeric_quality_warning, dict):

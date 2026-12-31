@@ -122,7 +122,7 @@ def _finalize_conversion_job(
         "recovered_from_completed_work": bool(recovered_from_completed_work),
     }
     for key in ("quality_exception", "quality_exception_accepted", "sophon_quality_warning",
-                "numeric_quality_warning", "sophon_candidate"):
+                "numeric_quality_warning", "sophon_candidate", "sophon_failure_diagnostic"):
         if isinstance(job.get(key), dict):
             result[key] = job[key]
     if status is TaskStatus.FAILED and job.get("target") == "sophon":

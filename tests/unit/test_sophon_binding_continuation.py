@@ -116,9 +116,20 @@ def test_alias_competition_without_trusted_mapping_continues_only_independent_ch
         assert {item["check"] for item in candidate["not_executed"]} >= {
             "compare_sophon_outputs", "compare_sophon_simulation_vs_tpu_npz"}
         assert candidate["not_executed"][-1]["executed"] is False
+        diagnostic = raised.value.evidence["sophon_failure_diagnostic"]
+        assert diagnostic["schema"] == "sophon-failure-diagnostic-v1"
+        assert diagnostic["sdk"]["version"] == "v1.30.2-20260831"
+        assert diagnostic["compile"]["model_deploy"]["exit_code"] == 0
+        assert diagnostic["bmodel_structure"]["status"] == "passed"
+        assert diagnostic["tpu_ir_mapping"]["status"] == "UNCONFIRMED"
+        assert diagnostic["independent_source_comparison"]["status"] == "NOT_EXECUTED"
+        assert {item["check"] for item in diagnostic["not_executed"]} == {
+            "final_output_mapping", "compare_sophon_outputs", "compare_sophon_simulation_vs_tpu_npz"}
         log = fixture["log"].read_text(encoding="utf-8")
         assert '"skip_validation": true' in log and '"exit_code": 0' in log
         assert "TPU IR 输出归属未确认" in log
+        assert "算能输出归属诊断：" in log
+        assert "output_Concat_f32" in log and '"status":"UNCONFIRMED"' in log
         assert "model_runner" in log or "simulate" in str(fixture["actions"])
 
 
@@ -215,6 +226,24 @@ def test_unconfirmed_mapping_with_independent_source_differences_stays_diagnosti
     assert raised.value.code == "SOPHON_OUTPUT_BINDING_FAILED"
     assert "禁止进入 candidate_ready 与候选下载" in str(raised.value)
     assert "项目负责人" in raised.value.solution
+    diagnostic = raised.value.evidence["sophon_failure_diagnostic"]
+    assert diagnostic["schema"] == "sophon-failure-diagnostic-v1"
+    assert diagnostic["sdk"]["version"] == "v1.30.2-20260831"
+    assert diagnostic["compile"]["status"] == "completed"
+    assert diagnostic["compile"]["model_deploy"]["exit_code"] == 0
+    assert diagnostic["compile"]["model_deploy"]["skip_validation"] is True
+    assert diagnostic["bmodel_structure"]["status"] == "passed"
+    assert diagnostic["tpu_ir_mapping"]["status"] == "UNCONFIRMED"
+    assert diagnostic["tpu_ir_mapping"]["selection"] is None
+    assert set(diagnostic["tpu_ir_mapping"]["candidate_names"]) == {
+        "output_Concat", "output_Concat_f32"}
+    assert all(row["shape"] == [1, 3, 32, 32] and row["dtype"] == "<f4"
+               for row in diagnostic["tpu_ir_mapping"]["candidates"])
+    assert diagnostic["independent_source_comparison"]["status"] == "EXECUTED"
+    assert diagnostic["independent_source_comparison"]["differences_recorded"] is True
+    assert diagnostic["independent_source_comparison"]["evidence"]["sha256"]
+    assert raised.value.evidence["sophon_quality_warning"]["status"] == "failed"
+    assert "算能输出归属诊断：" in fixture["log"].read_text(encoding="utf-8")
     assert fixture["actions"] == ["transform", "deploy", "simulate"]
     assert len(fixture["fp16_calls"]) == 1
     assert fixture["compares"] == []

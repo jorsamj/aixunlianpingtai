@@ -181,6 +181,186 @@ def test_unconfirmed_tpu_ir_mapping_diagnostic_candidate_is_not_downloadable_fro
             "id": job_id, "status": "failed", "sophon_candidate": candidate})
 
 
+def test_sophon_binding_failure_end_to_end_produces_sanitized_diagnostics_without_download(
+        tmp_path, monkeypatch, client, seeded_project):
+    import numpy as np
+    from types import SimpleNamespace
+
+    import deployment_worker as worker
+    from platform_core.conversion import sha256_file
+    from platform_core.deployment.conversion_tasks import _finalize_conversion_job
+    from platform_core.sophon_runtime import SOPHON_RETENTION_1302
+    from platform_core.task_runtime import TaskKind, TaskStatus
+
+    project_id, _image = seeded_project
+    job_id = f"binding-failed-{uuid.uuid4().hex[:8]}"
+    job_dir = platform_app.deploy_root(project_id) / "jobs" / job_id
+    work = job_dir / "work"
+    source = job_dir / "source" / "fixture.onnx"
+    source.parent.mkdir(parents=True)
+    work.mkdir(parents=True)
+    import onnx as onnx_model
+    from onnx import TensorProto, helper
+    graph = helper.make_graph(
+        [helper.make_node("Identity", ["images"], ["output"])], "worker-diagnostic-fixture",
+        [helper.make_tensor_value_info("images", TensorProto.FLOAT, [1, 3, 32, 32])],
+        [helper.make_tensor_value_info("output", TensorProto.FLOAT, [1, 3, 32, 32])],
+    )
+    onnx_model.save(helper.make_model(
+        graph, opset_imports=[helper.make_opsetid("", 12)], ir_version=7), str(source))
+    expected = (np.arange(3 * 32 * 32, dtype=np.float32).reshape(1, 3, 32, 32) % 16) / 15
+    job = {
+        "id": job_id, "project_id": project_id, "status": "queued", "target": "sophon",
+        "source_path": str(source), "source_name": "fixture.onnx",
+        "source_trace": {"sha256": sha256_file(source)},
+        "params": {"chip": "bm1688", "input_height": 32, "input_width": 32, "precision": "fp16"},
+        "resource": {},
+    }
+    (job_dir / "job.json").write_text(json.dumps(job, ensure_ascii=False), encoding="utf-8")
+
+    tool_dir = tmp_path / "sophon-tools"
+    tool_dir.mkdir()
+    tool_paths = {}
+    for role in ("model_transform", "model_deploy", "model_tool", "model_runner", "npz_tool"):
+        path = tool_dir / f"{role}.py"
+        path.write_text("# isolated protocol fixture\n", encoding="utf-8")
+        tool_paths[role] = str(path)
+    env = {
+        "version": "v1.30.2-20260831",
+        "tools": tool_paths,
+        "python_path": __import__("sys").executable, "reference_supported": True,
+        "offline_reference_available": True, "numeric_compare_verified": True,
+        "separate_bmodel_simulation": True,
+        "artifact_retention": {"supported": True, **SOPHON_RETENTION_1302},
+    }
+
+    def arg(argv, flag):
+        return Path(argv[argv.index(flag) + 1])
+
+    def run(argv, *a, **kw):
+        if "--model_def" in argv:
+            arg(argv, "--mlir").write_text('module.weight_file = "fixture_top_weights.npz"',
+                                           encoding="utf-8")
+            np.savez(work / "fixture_top_weights.npz", weights=np.ones(1, dtype=np.float32))
+            np.savez(arg(argv, "--test_result"), output=expected)
+            return ""
+        if "--quantize" in argv:
+            arg(argv, "--model").write_bytes(b"diagnostic-bmodel-bytes")
+            np.savez(work / "fixture_bm1688_f16_tpu_outputs.npz",
+                     output_Concat=expected, output_Concat_f32=expected + 0.25)
+            return ""
+        if "--info" in argv:
+            return "bm1688"
+        if "--help" in argv:
+            return "--input --model --output"
+        if "--save" in argv:
+            raise AssertionError("TPU-dependent comparison must not execute")
+        if "--output" in argv and str(arg(argv, "--model")).endswith(".bmodel"):
+            np.savez(arg(argv, "--output"), output=expected)
+            return ""
+        return ""
+
+    def prepare_onnx(source_path, work_dir, resource, params, log_file):
+        import shutil
+        target = Path(work_dir) / Path(source_path).name
+        shutil.copy2(source_path, target)
+        return target
+
+    monkeypatch.setattr(worker, "run_cmd", run)
+    monkeypatch.setattr(worker, "prepare_onnx", prepare_onnx)
+    monkeypatch.setattr(worker, "validate_onnx_runtime", lambda *a, **k: {})
+    monkeypatch.setattr(worker, "preflight_vendor_tool", lambda *a, **k: env)
+    monkeypatch.setattr("sys.argv", ["deployment_worker.py", "--job-dir", str(job_dir),
+                                     "--conversion-attempt", "1"])
+    with pytest.raises(Exception) as raised:
+        worker.main()
+    import traceback
+    assert getattr(raised.value, "code", "") == "SOPHON_OUTPUT_BINDING_FAILED", "".join(
+        traceback.format_exception(raised.value))
+
+    finished = json.loads((job_dir / "job.json").read_text(encoding="utf-8"))
+    assert finished["status"] == "failed"
+    assert finished["error_code"] == "SOPHON_OUTPUT_BINDING_FAILED"
+    diagnostic = finished["sophon_failure_diagnostic"]
+    assert diagnostic["schema"] == "sophon-failure-diagnostic-v1"
+    assert diagnostic["job_id"] == job_id and diagnostic["attempt"] == 1
+    assert diagnostic["sdk"] == {"version": "v1.30.2-20260831", "chip": "bm1688", "precision": "fp16"}
+    assert diagnostic["compile"]["status"] == "completed"
+    assert diagnostic["compile"]["model_deploy"]["exit_code"] == 0
+    assert diagnostic["compile"]["model_deploy"]["skip_validation"] is True
+    assert diagnostic["bmodel_structure"]["status"] == "passed"
+    assert diagnostic["compiler_output_mapping"]["status"] == "MISSING"
+    assert diagnostic["compiler_output_mapping"]["evidence"] == "no_trusted_compiler_mapping_artifact"
+    assert diagnostic["tpu_ir_mapping"]["status"] == "UNCONFIRMED"
+    assert diagnostic["tpu_ir_mapping"]["cause"] == "competing_sdk_alias_candidates"
+    assert diagnostic["tpu_ir_mapping"]["selection"] is None
+    assert set(diagnostic["tpu_ir_mapping"]["candidate_names"]) == {
+        "output_Concat", "output_Concat_f32"}
+    assert all(row["shape"] == [1, 3, 32, 32] and row["dtype"] == "<f4"
+               for row in diagnostic["tpu_ir_mapping"]["candidates"])
+    assert diagnostic["independent_source_comparison"]["status"] == "NOT_EXECUTED"
+    assert {item["check"] for item in diagnostic["not_executed"]} == {
+        "final_output_mapping", "compare_sophon_outputs", "compare_sophon_simulation_vs_tpu_npz"}
+    # Sanitized: no absolute work/source paths in persisted or logged diagnostic.
+    serialized = json.dumps(diagnostic, ensure_ascii=False)
+    assert str(tmp_path) not in serialized and str(job_dir) not in serialized
+    assert "/" + "data/" not in serialized
+    # Work files still hold the diagnostic evidence, and it is not a candidate receipt.
+    candidate = json.loads((work / "sophon_candidate.json").read_text(encoding="utf-8"))
+    assert candidate["compiler_numeric_status"] == "NOT_VERIFIED_AGAINST_SOURCE_ONNX"
+    assert candidate.get("terminal_status") is None
+    assert (work / "fixture_bm1688_fp16.bmodel").is_file()
+
+    # Existing conversion detail exposes the same sanitized diagnostic.
+    base = f"/api/v39/projects/{project_id}/deploy/jobs/{job_id}"
+    detail = client.get(base)
+    assert detail.status_code == 200
+    body = detail.json()
+    assert body["status"] == "failed"
+    assert body["sophon_failure_diagnostic"] == diagnostic
+    assert body.get("sophon_candidate") is None
+    # Existing task log endpoint shows the diagnostic summary from convert.log.
+    log_response = client.get(f"{base}/log")
+    assert log_response.status_code == 200
+    log_text = log_response.text
+    assert "算能输出归属诊断：" in log_text
+    assert "output_Concat_f32" in log_text and "UNCONFIRMED" in log_text
+    assert "NOT_EXECUTED" in log_text and "v1.30.2-20260831" in log_text
+    # Still no download or package path for the diagnostic BMODEL.
+    listed = client.get(f"/api/v39/projects/{project_id}/deploy/artifacts").json()["items"]
+    assert all(item["job_id"] != job_id for item in listed)
+    assert client.get(f"{base}/artifact",
+                      params={"rel": "work/fixture_bm1688_fp16.bmodel"}).status_code == 404
+    assert client.get(f"{base}/package").status_code == 400
+    assert list(platform_app._business_file_records(
+        project_id, "deployment", f"jobs/{job_id}/work/fixture_bm1688_fp16.bmodel")) == []
+
+    # Failed task receipt (durable result) carries the same diagnostic.
+    class Artifacts:
+        def __init__(self):
+            self.values = {}
+
+        def atomic_write_json(self, task_id, ref, value):
+            self.values[(task_id, ref)] = value
+
+        def read_json(self, task_id, ref, default=None):
+            return self.values.get((task_id, ref), default)
+
+    context = SimpleNamespace(
+        task=SimpleNamespace(task_id=job_id, project_id=project_id,
+                             kind=TaskKind.MODEL_CONVERSION, status=TaskStatus.RUNNING, attempt=1),
+        artifacts=Artifacts(), lease_lost=False,
+        assert_current_execution=lambda: None, heartbeat=lambda **kwargs: None,
+    )
+    status, ref = _finalize_conversion_job(
+        context, job_dir / "job.json", json.loads((job_dir / "job.json").read_text(encoding="utf-8")),
+        recovered_from_completed_work=False, data_dir=None)
+    assert status is TaskStatus.FAILED
+    receipt = context.artifacts.values[(job_id, ref)]
+    assert receipt["error_code"] == "SOPHON_OUTPUT_BINDING_FAILED"
+    assert receipt["sophon_failure_diagnostic"] == diagnostic
+
+
 def test_candidate_ready_archive_download_checks_project_permission_and_digest(client, seeded_project):
     from platform_core.conversion import file_record, sha256_file
     from platform_core.deployment import sophon_candidate, sophon_warning

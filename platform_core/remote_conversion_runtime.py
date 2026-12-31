@@ -380,7 +380,8 @@ def synchronize_remote_conversion(context, request, *, recovering=False, http=re
             remote = response.json()
             context.assert_current_execution()
             # Never import remote output paths or hardware success claims.
-            for field in ("status", "stage", "progress", "message", "error", "error_code", "solution"):
+            for field in ("status", "stage", "progress", "message", "error", "error_code", "solution",
+                          "sophon_failure_diagnostic", "sophon_quality_warning"):
                 if field in remote:
                     job[field] = remote[field]
             if str(remote.get("status") or "").lower() in {"done", "blocked_by_hardware", "candidate_ready"}:

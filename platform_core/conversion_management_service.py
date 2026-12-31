@@ -1220,7 +1220,13 @@ class ConversionManagementService:
                 if remote.get("status") == "candidate_ready":
                     cur.update(stage=remote.get("stage",cur.get("stage")),progress=remote.get("progress",cur.get("progress",0)),message=remote.get("message",cur.get("message")),error="",updated_at=self.dependencies.now_iso(),remote_status=remote)
                 else:
-                    cur.update(status=remote.get("status",cur.get("status")),stage=remote.get("stage",cur.get("stage")),progress=remote.get("progress",cur.get("progress",0)),message=remote.get("message",cur.get("message")),error=remote.get("error",""),updated_at=self.dependencies.now_iso(),remote_status=remote)
+                    diagnostic_fields = {
+                        key: remote[key] for key in ("error_code", "solution",
+                                                     "sophon_failure_diagnostic",
+                                                     "sophon_quality_warning")
+                        if key in remote
+                    }
+                    cur.update(status=remote.get("status",cur.get("status")),stage=remote.get("stage",cur.get("stage")),progress=remote.get("progress",cur.get("progress",0)),message=remote.get("message",cur.get("message")),error=remote.get("error",""),updated_at=self.dependencies.now_iso(),remote_status=remote, **diagnostic_fields)
                 self.dependencies._write_job_json(jf,cur)
                 if remote.get("status") in {"done","failed","stopped","candidate_ready"}: break
                 time.sleep(2)
