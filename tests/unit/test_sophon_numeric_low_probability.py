@@ -83,31 +83,45 @@ def test_near_zero_boundary_uses_fp16_subnormal_range_and_both_error_budgets():
     reference = np.zeros((1, 5, 2), dtype=np.float32)
     converted = reference.copy()
     converted[0, 4, 0] = np.float32(2.5e-7)
-    with pytest.raises(ValueError, match="最大绝对误差超过 FP16 次正规误差预算"):
-        sophon_numeric.compare_detector_outputs(
-            reference, converted, class_count=1, input_extent=640,
-        )
+    result = sophon_numeric.compare_detector_outputs(
+        reference, converted, class_count=1, input_extent=640,
+    )
+    assert result["status"] == "failed"
+    assert result["within_tolerance"] is False
+    assert result["scores"]["near_zero"] is False
+    assert result["scores"]["near_zero_qualified"] is False
+    assert result["checks"]["thresholds"]["status"] == "passed"
+    assert result["checks"]["nms"]["status"] == "passed"
+    max_warning = next(item for item in result["differences"]
+                       if item["metric"] == "low_score_max_abs_error")
+    assert max_warning["status"] == "failed"
+    assert max_warning["message"].startswith("低值类别概率最大绝对误差超过 FP16 次正规误差预算")
+    assert max_warning["reference_threshold"] == 2 ** -22
+    assert max_warning["details"]["thresholds_checked"] is True
+    assert max_warning["details"]["nms_checked"] is True
 
-    # Max error <= 4 ULP but uniform mean error > 2 ULP must still fail.
+    # Max error <= 4 ULP but uniform mean error > 2 ULP is also recorded, not passed.
     reference = np.zeros((1, 5, 2), dtype=np.float32)
     converted = reference.copy()
     converted[0, 4:, :] = np.float32(1.3e-7)
-    with pytest.raises(ValueError, match="平均绝对误差超过 FP16 次正规误差预算"):
-        sophon_numeric.compare_detector_outputs(
-            reference, converted, class_count=1, input_extent=640,
-        )
+    result = sophon_numeric.compare_detector_outputs(
+        reference, converted, class_count=1, input_extent=640,
+    )
+    assert result["status"] == "failed"
+    assert [item["metric"] for item in result["differences"]] == ["low_score_mean_abs_error"]
+    mean_warning = result["differences"][0]
+    assert mean_warning["message"].startswith("低值类别概率平均绝对误差超过 FP16 次正规误差预算")
+    assert mean_warning["reference_threshold"] == 2 ** -23
+    assert mean_warning["details"]["thresholds_checked"] is True
+    assert mean_warning["details"]["nms_checked"] is True
 
 
 @pytest.mark.parametrize("variant", [
-    "high_confidence_drift", "low_to_high", "class_change",
-    "candidate_added", "candidate_lost", "confidence_nms",
+    "low_to_high", "class_change", "candidate_added", "candidate_lost", "confidence_nms",
 ])
 def test_detector_comparison_blocks_production_numeric_anomalies(variant):
     reference, converted = _production_like_outputs()
-    if variant == "high_confidence_drift":
-        reference, converted = _high_probability_outputs()
-        converted[0, 4, 0] = np.float32(0.8 + 5e-4)
-    elif variant == "low_to_high":
+    if variant == "low_to_high":
         converted = converted.copy()
         converted[0, 5, 0] = np.float32(0.8)
     elif variant == "class_change":
@@ -140,6 +154,26 @@ def test_detector_comparison_blocks_production_numeric_anomalies(variant):
         sophon_numeric.compare_detector_outputs(
             reference, converted, class_count=4, input_extent=640,
         )
+
+
+def test_obvious_high_confidence_drift_is_recorded_as_failed_difference():
+    reference, converted = _high_probability_outputs()
+    converted[0, 4, 0] = np.float32(0.8 + 5e-4)
+    result = sophon_numeric.compare_detector_outputs(
+        reference, converted, class_count=4, input_extent=640,
+    )
+    assert result["status"] == "failed"
+    assert result["within_tolerance"] is False
+    assert result["checks"]["scores"]["status"] == "failed"
+    assert result["checks"]["thresholds"]["status"] == "passed"
+    assert result["checks"]["nms"]["status"] == "passed"
+    difference = result["differences"][0]
+    assert difference["metric"] == "score_max_abs_error"
+    assert difference["status"] == "failed"
+    assert difference["actual"] == pytest.approx(5e-4, rel=1e-4)
+    assert difference["reference_threshold"] == 2 ** -12
+    assert difference["details"]["thresholds_checked"] is True
+    assert difference["details"]["nms_checked"] is True
 
 
 @pytest.mark.parametrize("variant", ["nan", "inf", "dtype", "shape", "illegal_prob", "class_count"])
@@ -223,7 +257,10 @@ def _verify_top_fixture(tmp_path, *, variant="passed"):
         input_file = tmp_path / f"top_{sample_id}_input.npz"
         output_file = tmp_path / f"top_{sample_id}_output.npz"
         np.savez(input_file, **values)
-        np.savez(output_file, output_Concat=top_final)
+        sample_output = top_final.copy()
+        if variant == "bright_warning" and sample_id == "bright":
+            sample_output[0, 0, 0] = np.float32(float(sample_output[0, 0, 0]) + 0.00048828125)
+        np.savez(output_file, output_Concat=sample_output)
         return input_file, output_file
 
     session = _FakeSession(reference)
@@ -231,13 +268,13 @@ def _verify_top_fixture(tmp_path, *, variant="passed"):
 
 
 @pytest.mark.parametrize("variant", [
-    "passed", "high_range", "missing_failed", "failed_shape",
+    "passed", "bright_warning", "high_range", "missing_failed", "failed_shape",
     "failed_dtype", "failed_content", "failed_identity", "final_identity",
 ])
 def test_verify_top_samples_production_low_probability_and_split_failure_reasons(tmp_path, variant):
     (session, contract, baseline, sdk_input, reference,
      top_output, failed_tensor, run_top) = _verify_top_fixture(tmp_path, variant=variant)
-    if variant == "passed":
+    if variant in {"passed", "bright_warning"}:
         samples = sophon_numeric.verify_top_samples(
             session, contract, baseline_input=baseline, sdk_input=sdk_input,
             reference=reference, top_output=top_output, failed_tensor=failed_tensor,
@@ -246,6 +283,32 @@ def test_verify_top_samples_production_low_probability_and_split_failure_reasons
         assert [row["id"] for row in samples] == list(sophon_numeric.SYNTHETIC_SAMPLE_IDS)
         assert samples[0]["sdk_reference_vs_top"]["scores"]["near_zero"] is True
         assert samples[0]["sdk_reference_vs_top"]["scores"]["max_abs_error_budget"] == 2 ** -22
+        differences = sophon_numeric.comparison_differences(samples)
+        if variant == "passed":
+            assert differences == []
+            assert all(
+                metrics["source_vs_top"]["status"] == "passed"
+                for metrics in (row for row in samples)
+            )
+            return
+        bright = next(row for row in samples if row["id"] == "bright")
+        metrics = bright["source_vs_top"]
+        assert metrics["status"] == "failed"
+        assert metrics["checks"]["coordinates"]["status"] == "failed"
+        assert metrics["checks"]["thresholds"]["status"] == "passed"
+        assert metrics["checks"]["nms"]["status"] == "passed"
+        assert metrics["differences"][0]["sample_id"] == "bright"
+        assert metrics["differences"][0]["metric"] == "coordinate_max_abs_error"
+        assert metrics["differences"][0]["actual"] == pytest.approx(0.000579833984375, rel=1e-6)
+        assert metrics["differences"][0]["reference_threshold"] == pytest.approx(
+            32 * np.finfo(np.float32).eps * 64)
+        assert metrics["differences"][0]["details"]["thresholds_checked"] is True
+        assert metrics["differences"][0]["details"]["nms_checked"] is True
+        assert metrics["differences"][0]["input"]["name"] == "top_bright_input.npz"
+        assert metrics["differences"][0]["output"]["name"] == "top_bright_output.npz"
+        assert any(item["sample_id"] == "bright" for item in differences)
+        assert all(row["source_vs_top"]["status"] == "passed"
+                   for row in samples if row["id"] != "bright")
         return
     expected = {
         "high_range": "低值类别概率范围",

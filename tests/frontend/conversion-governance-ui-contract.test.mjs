@@ -37,6 +37,18 @@ test('Vue and legacy frontends share bounded Sophon quality continuation and con
   assert.match(legacy, /state\.conv428Jobs/);
   assert.doesNotMatch(vueHistory, /sophon_quality_confirmation/);
   assert.match(legacy, /sophon_resume_/);
+  for (const text of [vueDetail, vueHistory, legacy]) {
+    assert.match(text, /sophon_quality_warning/);
+  }
+  assert.match(vueDetail, /数值对照有差异，转换继续/);
+  assert.match(vueHistory, /数值对照有差异，转换继续/);
+  assert.match(legacy, /数值对照有差异，转换继续/);
+  for (const label of ['实际误差', '对照参考阈值', '未执行验证']) {
+    assert.ok(vueDetail.includes(label), `Vue detail warning missing field: ${label}`);
+    assert.ok(legacy.includes(label), `legacy warning missing field: ${label}`);
+  }
+  assert.match(legacy, /sophonWarningDetails428/);
+  assert.match(legacy, /未通过（有差异）/);
 
   const vueCard = read('frontend/src/app/ConversionEnvironmentResourceCard.vue');
   const vueEditor = read('frontend/src/components/ConversionResourceEditor.vue');

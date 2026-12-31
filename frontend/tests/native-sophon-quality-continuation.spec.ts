@@ -29,7 +29,7 @@ const job={
  delivery_quality:{schema:'conversion-delivery-quality-v1',formal_activation_eligible:false,reasons:['MODEL_ARTIFACT_NOT_REGISTERED'],artifacts:[],unregistered_outputs:[],hardware_acceptance:'NOT_VERIFIED',delivery_presentation:'UNVERIFIED_ATTACHMENT'},
 };
 
-async function serve(page:Page){
+async function serve(page:Page,jobOverride:Record<string,unknown>=job){
  await page.route('**/app/**',route=>{
   const name=new URL(route.request().url()).pathname.slice('/app/'.length)||'index.html';
   return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'});
@@ -38,7 +38,7 @@ async function serve(page:Page){
   const path=new URL(route.request().url()).pathname,method=route.request().method();
   if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
   if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
-  if(path===`/api/v39/projects/p/deploy/jobs/${jobId}`)return route.fulfill({json:job});
+  if(path===`/api/v39/projects/p/deploy/jobs/${jobId}`)return route.fulfill({json:jobOverride});
   if(path===`/api/v39/projects/p/deploy/jobs/${jobId}/log`)return route.fulfill({contentType:'text/plain',body:'TOP 数值对照失败'});
   return route.fulfill({status:404,json:{detail:`unexpected ${method} ${path}`}});
  });
@@ -103,4 +103,41 @@ test('conversion record row opens the same detail quality flow while ordinary ON
  await ordinary.click();
  await expect(page.getByRole('dialog',{name:'确认 Sophon 转换请求'})).toBeVisible();
  await expect(page.getByRole('dialog',{name:'确认质量异常并继续编译'})).toHaveCount(0);
+});
+
+test('numeric quality warning is shown without routine confirmation popup and keeps independent status',async({page},info)=>{
+ const warningJob={
+  ...job,status:'failed',error_code:'SOPHON_SUPPLEMENTAL_CANDIDATE',
+  error:'BMODEL 候选已通过源 ONNX 合成输入对照，尚未正式登记',message:'BMODEL 候选已通过源 ONNX 合成输入对照，尚未正式登记',
+  sophon_quality_continuation:undefined,
+  sophon_quality_warning:{
+   schema:'sophon-numeric-quality-warning-v1',status:'failed',summary:'数值对照有差异，转换继续',
+   conversion_continues:true,numeric_verification:'failed',hardware_verified:false,formal_activation_eligible:false,
+   official:{transform_status:'FAILED',exit_code:1,tolerance:'0.99,0.99',failed_tensors:['score_Sigmoid'],original_compared:2},
+   sdk_version:'1.30.2',attempt:3,
+   differences:[{
+    schema:'sophon-numeric-difference-v1',category:'numeric_tolerance',status:'failed',
+    metric:'coordinate_max_abs_error',message:'TOP 坐标绝对误差超过输入像素尺度预算：max_abs_error=0.00381469726562, budget=0.00244140625, input_extent=640',
+    stage:'TOP_MLIR_SUPPLEMENTAL_SAMPLE',sample_id:'bright',output_name:'output_Concat',
+    actual:0.00381469726562,reference_threshold:0.00244140625,
+    details:{max_abs_error:0.00381469726562,budget:0.00244140625,input_extent:640,thresholds_checked:true,nms_checked:true},
+    checks:{coordinates:'failed',scores:'passed',thresholds:'passed',nms:'passed'},
+   }],
+   unexecuted_checks:[],samples:[{id:'bright',status:'failed'}],
+  },
+ };
+ await serve(page,warningJob);
+ await page.goto(`/app/#/projects/p/conversions/${jobId}`);
+ const warning=page.getByRole('region',{name:'数值对照质量告警'});
+ await expect(warning).toBeVisible();
+ await expect(warning).toContainText('数值对照有差异，转换继续');
+ await expect(warning).toContainText('TOP_MLIR_SUPPLEMENTAL_SAMPLE');
+ await expect(warning).toContainText('0.00381469726562');
+ await expect(warning).toContainText('0.00244140625');
+ await expect(warning).toContainText('未执行验证');
+ await expect(warning).toContainText('未通过（有差异）');
+ await expect(warning).not.toContainText('确认风险并继续');
+ await expect(page.getByRole('dialog',{name:'确认质量异常并继续编译'})).toHaveCount(0);
+ await page.setViewportSize({width:1440,height:1000});
+ await page.screenshot({path:info.outputPath('numeric-quality-warning.png'),animations:'disabled'});
 });

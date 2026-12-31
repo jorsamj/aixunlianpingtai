@@ -7,7 +7,7 @@ import ConversionHardwareValidation from '../components/ConversionHardwareValida
 import {browseError} from '../api/model-browse';
 import {digestHex,sha256Bytes} from '../api/file-digest';
 import {canRecoverSophon,classifySophonRefusal,createNumericValidation,findNumericValidation,findSophonQualityContinuation,findSophonRecovery,loadConversionJob,loadConversionLog,loadConversionNumericHistory,loadNumericValidation,newConversionRequestId,resolveNumericVerificationId,stopConversionJob,submitSophonQualityContinuation,submitSophonRecovery,verifySophonQualityContinuationReceipt} from '../api/conversion-jobs';
-import type {ConversionJobDetail,ConversionJobOutput,ConversionNumericHistoryEntry,SophonRecoveryIntent,SophonRecoveryMode,SophonQualityContinuationIntent} from '../types/conversion-job';
+import type {ConversionJobDetail,ConversionJobOutput,ConversionNumericHistoryEntry,SophonNumericDifference,SophonRecoveryIntent,SophonRecoveryMode,SophonQualityContinuationIntent} from '../types/conversion-job';
 const props=defineProps<{projectId:string;jobId:string;embedded?:boolean;initialTab?:string;expectedAlgorithmId?:string;expectedVersionId?:string;qualityRequest?:number}>();
 const emit=defineEmits<{changed:[];tabChange:[tab:string]}>();
 const projectId=props.projectId,jobId=props.jobId;
@@ -692,8 +692,41 @@ const progressLabel=computed(()=>hasProgress.value?`${job.value?.progress}%`:'�
 const status=computed(()=>String(job.value?.status||''));
 const quality=computed(()=>job.value?.delivery_quality);
 const numeric=computed(()=>job.value?.numeric_validation);
-const numericLabel=computed(()=>{const value=String(job.value?.numeric_status||'');if(!value)return '未验证（尚无已发布的数值验证摘要）';const key=value.toLowerCase();return `${verdictLabels[key]||value}${NUMERIC_HINTS[key]?'（'+NUMERIC_HINTS[key]+'）':''}`});
-const numericShort=computed(()=>{const value=String(numeric.value?.verdict||job.value?.numeric_status||'').toLowerCase();return value?verdictLabel(value):'未验证'});
+const numericWarning=computed(()=>job.value?.sophon_quality_warning);
+const numericWarningFailed=computed(()=>numericWarning.value?.status==='failed'||numericWarning.value?.numeric_verification==='failed');
+const numericWarningSummary=computed(()=>numericWarning.value?.summary||'数值对照有差异，转换继续');
+const numericWarningDifferences=computed(()=>numericWarning.value?.differences||[]);
+const warningCheckLabels:Record<string,string>={coordinates:'坐标误差',scores:'类别概率',thresholds:'检测阈值',nms:'NMS 比较'};
+const warningCheckStatuses:Record<string,string>={passed:'已通过',failed:'未通过',not_run:'未执行'};
+const numericWarningUnexecuted=computed(()=>{const names=numericWarning.value?.unexecuted_checks||[];return names.length?names.map(name=>warningCheckLabels[name]||name).join('、'):'无（其余可执行检查已执行）'});
+function warningDifferenceFacts(diff:SophonNumericDifference):[string,unknown][]{
+ const details=diff.details||{};
+ const checks=Object.entries(diff.checks||{}).map(([key,value])=>`${warningCheckLabels[key]||key}：${warningCheckStatuses[value]||value}`).join('；')||'未提供';
+ const thresholdState=(value:unknown)=>value===true?'已执行':value===false?'未执行（不能据此认定检测结果未变化）':'未提供';
+ return [
+  ['阶段',diff.stage||'未提供'],['样本',diff.sample_id||'未提供'],['输出张量',diff.output_name||'未提供'],
+  ['差异指标',diff.metric||'未提供'],['实际误差',diff.actual??'未提供'],['对照参考阈值',diff.reference_threshold??'未提供'],
+  ['阈值比较',thresholdState(details.thresholds_checked)],['NMS 比较',thresholdState(details.nms_checked)],
+  ['检查状态',checks],['差异结果','未通过（有差异）'],
+ ];
+}
+const numericWarningFacts=computed<[string,unknown][]>(()=>{
+ const w=numericWarning.value;if(!w)return [];
+ return [
+  ['告警结果',w.status==='failed'?'未通过（有差异）':w.status||'未提供'],
+  ['转换继续',w.conversion_continues===true?'是':'未提供'],
+  ['数值验证',w.numeric_verification==='failed'?'未通过（有差异）':w.numeric_verification||'未提供'],
+  ['官方对照状态',w.official?.transform_status||'未提供'],
+  ['官方容差',w.official?.tolerance||'未提供'],
+  ['失败张量',(w.official?.failed_tensors||[]).join('、')||'未提供'],
+  ['官方比较张量数',w.official?.original_compared??'未提供'],
+  ['未执行验证',numericWarningUnexecuted.value],
+  ['硬件验收',w.hardware_verified===true?'已通过':'未验证'],
+  ['正式启用/外发资格',w.formal_activation_eligible===true?'允许':'不允许'],
+ ];
+});
+const numericLabel=computed(()=>{if(numericWarningFailed.value)return '未通过（有差异；转换继续）';const value=String(job.value?.numeric_status||'');if(!value)return '未验证（尚无已发布的数值验证摘要）';const key=value.toLowerCase();return `${verdictLabels[key]||value}${NUMERIC_HINTS[key]?'（'+NUMERIC_HINTS[key]+'）':''}`});
+const numericShort=computed(()=>{if(numericWarningFailed.value)return '未通过（有差异）';const value=String(numeric.value?.verdict||job.value?.numeric_status||'').toLowerCase();return value?verdictLabel(value):'未验证'});
 const detectionLabel=computed(()=>{const value=String(numeric.value?.detection_status||'').toLowerCase();return value?verdictLabel(value):'未验证'});
 const conversionCompleteLabel=computed(()=>job.value?.conversion_status?validationStatusLabel(job.value.conversion_status):'未提供');
 const hardwareSummary=computed(()=>{
@@ -852,6 +885,19 @@ function downloadUrl(output:ConversionJobOutput){
     <p v-if="stopError&&(!stopReceipt||(stopReceipt==='unknown'&&ACTIVE.has(status.toLowerCase())&&!cancellationRequested(job)))" role="alert">{{ stopError }}</p>
     <el-alert v-if="job.error" :title="`转换错误：${job.error}`" type="error" :closable="false"/>
     <el-alert v-else-if="job.message" :title="job.message" type="info" :closable="false"/>
+    <section v-if="numericWarning" class="quality-warning" aria-label="数值对照质量告警" data-sophon-quality-warning>
+     <el-alert :title="numericWarningSummary" type="warning" :closable="false"/>
+     <p class="evidence-note">数值对照结果保留为未通过（有差异）；编译、产物完整性、数值验证与硬件验证状态独立展示，不代表验证通过或正式准入。</p>
+     <details class="technical-disclosure" open>
+      <summary><strong>数值对照差异详情</strong><span>阶段、实际误差与参考阈值</span></summary>
+      <ReadOnlyFacts :fields="numericWarningFacts" compact/>
+      <article v-for="(item,index) in numericWarningDifferences" :key="index" class="quality-warning-row">
+       <ReadOnlyFacts :fields="warningDifferenceFacts(item)" compact/>
+       <p v-if="item.message" class="evidence-note">{{ item.message }}</p>
+      </article>
+      <p class="evidence-note">未执行验证：{{ numericWarningUnexecuted }}</p>
+     </details>
+    </section>
    </section>
    <nav class="detail-tabs" role="tablist" aria-label="转换详情内容">
     <button v-for="(tab,index) in detailTabs" :id="tabId(tab.id)" :key="tab.id" type="button" role="tab"
@@ -1072,6 +1118,8 @@ function downloadUrl(output:ConversionJobOutput){
 .sophon-receipt p{margin:0 0 6px}.sophon-receipt .sophon-actions{margin-bottom:0}
 .sophon-receipt a,.sophon-lineage a,.sophon-quality a{text-decoration:underline;text-underline-offset:.18em}
 .sophon-quality{margin:14px 0 0;padding:12px;border:1px dashed var(--ui-border);border-radius:var(--ui-radius-panel);background:var(--ui-surface);display:grid;gap:8px}
+.quality-warning{margin:12px 0 0;padding:12px;border:1px solid var(--ui-border);border-radius:var(--ui-radius-panel);background:var(--ui-surface);display:grid;gap:8px;min-width:0}
+.quality-warning-row{margin:8px 0 0;padding:8px 10px;border:1px solid var(--ui-border-soft);border-radius:var(--ui-radius-panel);background:var(--ui-field-bg);min-width:0;overflow-wrap:anywhere}
 .sophon-quality h4{margin:0;font-size:13px}
 .sophon-files{display:grid;gap:8px;margin-top:12px}.sophon-files input{max-width:100%}
 .sophon-previews{display:grid;grid-template-columns:repeat(auto-fit,minmax(100px,1fr));gap:8px;padding:0;list-style:none}

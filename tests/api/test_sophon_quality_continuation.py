@@ -12,6 +12,7 @@ import app as api
 from platform_core.conversion import file_record
 from platform_core.conversion_management_service import ConversionManagementService
 from platform_core.deployment import sophon_quality as quality
+from platform_core.deployment import sophon_warning
 from platform_core.task_runtime import TaskKind, TaskStatus
 
 
@@ -234,6 +235,80 @@ def test_concurrent_confirmation_creates_one_task_even_after_job_receipt_crash(t
     decision = json.loads((old_dir / "quality-continuations" / f"{decision_id}.json").read_text(encoding="utf-8"))
     assert decision["status"] == "created"
     assert all(result["ok"] for result in results)
+
+
+def test_numeric_quality_warning_is_projected_without_confirmation_or_extra_task(tmp_path, monkeypatch):
+    service, old_dir, exception, checkpoint, _ = _make_original(tmp_path, monkeypatch)
+    _no_create(monkeypatch)
+    warning = sophon_warning.build_numeric_warning(
+        differences=[{
+            "schema": "sophon-numeric-difference-v1", "status": "failed",
+            "metric": "coordinate_max_abs_error",
+            "message": "TOP 坐标绝对误差超过输入像素尺度预算：max_abs_error=0.00381469726562, "
+                       "budget=0.00244140625, input_extent=640",
+            "stage": "TOP_MLIR_SUPPLEMENTAL_SAMPLE", "sample_id": "bright",
+            "output_name": "output_Concat", "actual": 0.00381469726562,
+            "reference_threshold": 0.00244140625,
+            "details": {"max_abs_error": 0.00381469726562, "budget": 0.00244140625,
+                        "input_extent": 640, "thresholds_checked": True, "nms_checked": True},
+            "checks": {"coordinates": "failed", "scores": "passed",
+                       "thresholds": "passed", "nms": "passed"},
+            "input": {"name": "sophon_top_bright_input.npz", "sha256": "1" * 64, "size_bytes": 10},
+            "output": {"name": "sophon_top_bright_output.npz", "sha256": "2" * 64, "size_bytes": 11},
+        }],
+        samples=[{"id": "bright", "source_vs_top": {"status": "failed",
+                 "differences": [{"metric": "coordinate_max_abs_error"}],
+                 "checks": {"coordinates": {"status": "failed"},
+                            "thresholds": {"status": "passed"}, "nms": {"status": "passed"}}}}],
+        official={"transform_status": "FAILED", "exit_code": 1, "tolerance": "0.99,0.99",
+                  "failed_tensors": ["score_Sigmoid"], "original_compared": 2,
+                  "sdk_version": "1.30.2"},
+        contract={"input_shape": [1, 3, 640, 640]},
+        source_identity={"job_id": "c" * 12, "project_id": "p1", "source_sha256": "a" * 64},
+        attempt=3, checkpoint_identity_sha256="b" * 64,
+    )
+    job_id = "c" * 12
+    job_dir = service._deploy_job_dir("p1", job_id)
+    job_dir.mkdir(parents=True, exist_ok=True)
+    job = {
+        "id": job_id, "project_id": "p1", "source_id": "version::algo::version",
+        "resource_id": "sophon-local", "target": "sophon", "status": "failed",
+        "error_code": "SOPHON_SUPPLEMENTAL_CANDIDATE",
+        "params": {"chip": "bm1688", "precision": "fp16"},
+        "requested_params": {"chip": "bm1688", "precision": "fp16"},
+        "sophon_quality_warning": warning,
+    }
+    (job_dir / "job.json").write_text(json.dumps(job), encoding="utf-8")
+    before_jobs = sorted(path.parent.name for path in
+                         (api.DATA_DIR / "projects" / "p1" / "deployment" / "jobs").glob("*/job.json"))
+    before_decisions = list((old_dir / "quality-continuations").glob("*.json"))
+    for _ in range(2):
+        detail = api.v39_get_deploy_job("p1", job_id)
+        view = detail["sophon_quality_warning"]
+        assert view["schema"] == "sophon-numeric-quality-warning-v1"
+        assert view["status"] == "failed"
+        assert view["summary"] == "数值对照有差异，转换继续"
+        assert view["conversion_continues"] is True
+        assert view["numeric_verification"] == "failed"
+        assert view["hardware_verified"] is False
+        assert view["formal_activation_eligible"] is False
+        assert view["attempt"] == 3
+        assert view["checkpoint_identity_sha256"] == "b" * 64
+        assert view["differences"][0]["sample_id"] == "bright"
+        assert view["differences"][0]["stage"] == "TOP_MLIR_SUPPLEMENTAL_SAMPLE"
+        assert view["differences"][0]["actual"] == pytest.approx(0.00381469726562)
+        assert view["differences"][0]["reference_threshold"] == pytest.approx(0.00244140625)
+        assert view["differences"][0]["details"]["thresholds_checked"] is True
+        assert view["differences"][0]["details"]["nms_checked"] is True
+        assert view["unexecuted_checks"] == []
+        listed = api.v39_list_deploy_jobs("p1")
+        row = next(item for item in listed["items"] if item["id"] == job_id)
+        assert row["sophon_quality_warning"] == view
+        assert "sophon_quality_continuation" not in row
+    after_jobs = sorted(path.parent.name for path in
+                        (api.DATA_DIR / "projects" / "p1" / "deployment" / "jobs").glob("*/job.json"))
+    assert after_jobs == before_jobs
+    assert list((old_dir / "quality-continuations").glob("*.json")) == before_decisions
 
 
 def _no_create(monkeypatch):

@@ -426,7 +426,8 @@ def test_real_images_run_the_same_input_through_ort_and_sophon_protocol(tmp_path
     assert len({row["tensor_sha256"] for row in result["samples"]}) == 3
 
 
-@pytest.mark.parametrize("mode", ["candidate", "unexpected_failure", "unrelated_exit", "changed_onnx",
+@pytest.mark.parametrize("mode", ["candidate", "numeric_warning", "numeric_warning_compile_failed",
+                                  "unexpected_failure", "unrelated_exit", "changed_onnx",
                                   "unsupported_layout", "simulation_timeout", "simulation_unverified",
                                   "simulation_pass", "simulation_bad_tensor", "ordinary_split",
                                   "probe_candidate", "probe_ordinary_split", "probe_simulation_bad_tensor"])
@@ -476,6 +477,8 @@ def test_transform_failure_replay_and_candidate_boundary(tmp_path, monkeypatch, 
                           [1 / (1 + np.exp(18)), 1 / (1 + np.exp(12.25))]]], dtype=np.float32)
     observed = expected.copy()
     observed[:, 4:] += 1.1e-7
+    if mode.startswith("numeric_warning"):
+        observed[0, :4, 0] += np.float32(0.00016)
     failed = "unrelated" if mode == "unexpected_failure" else "score_Sigmoid"
     official = (f"[{failed}] NOT_SIMLIAR [FAILED]\n"
                 "2 compared\n1 passed\n1 failed\nnpz compare FAILED.\n")
@@ -527,6 +530,8 @@ def test_transform_failure_replay_and_candidate_boundary(tmp_path, monkeypatch, 
             assert "--test_reference" in argv
             assert ("--skip_validation" in argv) == split
             assert ("--gen_test_input" in argv) == split
+            if mode == "numeric_warning_compile_failed":
+                raise worker.ConversionCommandFailed("compile failed", 1, "unsupported op")
             arg("--model").write_bytes(b"candidate")
             if split:
                 np.savez(tmp_path / "detector_bm1688_f16_tpu_outputs.npz", output_Concat=observed)
@@ -560,7 +565,7 @@ def test_transform_failure_replay_and_candidate_boundary(tmp_path, monkeypatch, 
     with pytest.raises(worker.ConversionError) as raised:
         build()
     assert not (tmp_path / "sophon_validation.json").exists()
-    if mode in {"candidate", "simulation_pass"}:
+    if mode in {"candidate", "simulation_pass", "numeric_warning"}:
         assert raised.value.code == "SOPHON_SUPPLEMENTAL_CANDIDATE"
         assert actions == ["top"] * 4 + ["deploy"] + (["simulate"] * 5 if split else [])
         evidence = json.loads((tmp_path / "sophon_top_supplemental.json").read_text(encoding="utf-8"))
@@ -569,10 +574,41 @@ def test_transform_failure_replay_and_candidate_boundary(tmp_path, monkeypatch, 
         if dated_probe:
             assert evidence["sdk_version"] == "v1.30.2-20260831"
         assert (tmp_path / "sophon_candidate.json").is_file()
+        if mode == "numeric_warning":
+            warning = raised.value.evidence["sophon_quality_warning"]
+            assert warning["schema"] == "sophon-numeric-quality-warning-v1"
+            assert warning["status"] == "failed"
+            assert warning["summary"] == "数值对照有差异，转换继续"
+            assert warning["conversion_continues"] is True
+            assert warning["numeric_verification"] == "failed"
+            assert warning["hardware_verified"] is False
+            assert warning["formal_activation_eligible"] is False
+            assert evidence["quality_warning"] == warning
+            bright = next(item for item in warning["differences"]
+                          if item["sample_id"] == "bright")
+            assert bright["metric"] == "coordinate_max_abs_error"
+            assert bright["status"] == "failed"
+            assert bright["details"]["thresholds_checked"] is True
+            assert bright["details"]["nms_checked"] is True
+            assert bright["checks"]["thresholds"] == "passed"
+            assert bright["checks"]["nms"] == "passed"
+            assert warning["unexecuted_checks"] == []
+            candidate = json.loads((tmp_path / "sophon_candidate.json").read_text(encoding="utf-8"))
+            assert candidate["official_transform_status"] == "FAILED"
+            assert candidate["compiler_numeric_status"] == "NUMERIC_DIFFERENCES_RECORDED"
+            assert candidate["sophon_quality_warning"] == warning
+            assert "quality_exception" not in raised.value.evidence
+            assert not list(tmp_path.glob("quality-continuations/*"))
         if split:
             fp16 = json.loads((tmp_path / "sophon_fp16_source_comparison.json").read_text(encoding="utf-8"))
             assert fp16["policy"] == sophon_numeric.FP16_POLICY
             assert len(fp16["samples"]) == 5
+    elif mode == "numeric_warning_compile_failed":
+        assert raised.value.code == "SOPHON_DEPLOY_FAILED"
+        assert actions == ["top"] * 4 + ["deploy"]
+        assert not list(tmp_path.glob("*.bmodel"))
+        assert not (tmp_path / "sophon_candidate.json").exists()
+        assert not (tmp_path / "sophon_validation.json").exists()
     elif mode in {"simulation_timeout", "simulation_unverified"}:
         assert raised.value.code == "SOPHON_BMODEL_SIMULATION_TIMEOUT"
         assert actions == ["top"] * 4 + ["deploy", "simulate"]

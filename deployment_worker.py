@@ -849,7 +849,7 @@ def verify_sophon_top_failure(error, *, onnx, onnx_identity, mlir, name, baselin
             "failed_count": 1, "failed_tensors": [failed_tensor],
             "sdk_version": environment["version"], "inputs_protocol": "sophon_top_synthetic_v1",
             "contract": contract, "identity": {**records, **mlir_identity, "report": file_record(report)},
-            "samples": samples}
+            "samples": samples, "numeric_differences": numeric.comparison_differences(samples)}
 
 
 def compare_sophon_simulation(simulator_output, tpu_output, *, command, required_outputs, onnx,
@@ -1125,6 +1125,7 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
     accepted_exception_path.unlink(missing_ok=True)
     supplemental = None
     accepted_quality_exception = None
+    quality_warning = None
     timeout = max(1, min(int(params.get("timeout") or 3600), 14400))
     reference_supported = environment.get("reference_supported") is True
     reference_available = environment.get("offline_reference_available") is True
@@ -1203,6 +1204,34 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
                 top_output=reference_output, labels=list(verified_detect_labels), preprocessing=params["preprocessing"],
                 shape=[1, 3, height, width], environment=environment, sdk_env=sdk_env, timeout=timeout, log_file=log_file,
             )
+            from platform_core.deployment import sophon_warning
+            numeric_differences = (supplemental.get("numeric_differences")
+                                   if isinstance(supplemental, dict) else [])
+            if numeric_differences:
+                quality_warning = sophon_warning.build_numeric_warning(
+                    differences=numeric_differences,
+                    samples=supplemental.get("samples") or [],
+                    official={
+                        "transform_status": supplemental.get("official_transform_status") or "FAILED",
+                        "exit_code": supplemental.get("official_exit_code", error.returncode),
+                        "tolerance": supplemental.get("official_tolerance") or "0.99,0.99",
+                        "failed_tensors": supplemental.get("failed_tensors") or [],
+                        "original_compared": supplemental.get("original_compared"),
+                        "sdk_version": supplemental.get("sdk_version") or environment.get("version") or "",
+                    },
+                    contract=supplemental.get("contract"),
+                    source_identity=source_identity,
+                    attempt=int(attempt or 0),
+                    checkpoint_identity_sha256=(
+                        sophon_warning.digest(checkpoint_identity)
+                        if isinstance(checkpoint_identity, dict) and checkpoint_identity else ""
+                    ),
+                )
+                supplemental["quality_warning"] = quality_warning
+                append_log(log_file, "数值对照有差异，转换继续：" + "; ".join(
+                    f"{item.get('stage')}/{item.get('sample_id')} {item.get('metric')}="
+                    f"{item.get('actual')} > {item.get('reference_threshold')}"
+                    for item in quality_warning.get("differences", [])[:4]))
             write_json_atomic(supplemental_path, supplemental)
         except Exception as verification_error:
             from platform_core.deployment import sophon_numeric as numeric
@@ -1329,6 +1358,7 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
             "official_transform_status": "FAILED" if (supplemental or accepted_quality_exception) else "PASSED",
             "quality_exception": accepted_quality_exception,
             "quality_exception_accepted": file_record(accepted_exception_path) if accepted_exception_path.exists() else None,
+            **({"sophon_quality_warning": quality_warning} if quality_warning else {}),
             "quality_continuation": ({key: quality_continuation.get(key) for key in (
                 "decision_id", "original_job_id", "original_attempt", "failure_digest",
                 "checkpoint_sha256", "checkpoint_identity_sha256")} if quality_continuation else None),
@@ -1486,14 +1516,18 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
                                      tpu_reference=split_evidence["tpu_reference"], official_deploy_status="PASSED")
                 raise ConversionError("SOPHON_FP16_SOURCE_COMPARISON_FAILED", "FP16 BMODEL 与源 ONNX 独立对照未通过",
                                       solution="检查合成输入对照日志和正式输出合同。") from error
-        record_candidate("PASSED_SYNTHETIC_SOURCE_COMPARISON" if fp16_evidence_path.is_file()
+        record_candidate("NUMERIC_DIFFERENCES_RECORDED" if quality_warning else
+                         "PASSED_SYNTHETIC_SOURCE_COMPARISON" if fp16_evidence_path.is_file()
                          else "NOT_VERIFIED_AGAINST_SOURCE_ONNX", artifact, info, official_deploy_status="PASSED",
                          tpu_reference=split_evidence["tpu_reference"] if split_evidence else None)
+        warning_evidence = {"sophon_quality_warning": quality_warning} if quality_warning else None
         if fp16_evidence_path.is_file():
             raise ConversionError("SOPHON_SUPPLEMENTAL_CANDIDATE", "BMODEL 候选已通过源 ONNX 合成输入对照，尚未正式登记",
-                                  solution="保留原始官方失败和合成输入对照证据，候选仍需经正式验证和登记入口。")
+                                  solution="保留原始官方失败和合成输入对照证据，候选仍需经正式验证和登记入口。",
+                                  evidence=warning_evidence)
         raise ConversionError("SOPHON_SUPPLEMENTAL_CANDIDATE", "TOP MLIR 补充验证通过，BMODEL 候选仍需独立数值验证",
-                              solution="保留候选证据，完成绑定源 ONNX 的独立 BMODEL 数值验证后方可登记。")
+                              solution="保留候选证据，完成绑定源 ONNX 的独立 BMODEL 数值验证后方可登记。",
+                              evidence=warning_evidence)
     if accepted_quality_exception is not None:
         from platform_core.deployment import sophon_numeric as numeric
         expected = accepted_quality_exception.get("identity") or {}
@@ -2175,7 +2209,7 @@ def main():
         evidence = getattr(e, 'evidence', None)
         extra = {}
         if isinstance(evidence, dict):
-            for key in ("quality_exception", "quality_exception_accepted"):
+            for key in ("quality_exception", "quality_exception_accepted", "sophon_quality_warning"):
                 if isinstance(evidence.get(key), dict):
                     extra[key] = evidence[key]
         update(

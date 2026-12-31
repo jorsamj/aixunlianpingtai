@@ -3400,6 +3400,9 @@ class ConversionManagementService:
             projection = self._sophon_quality_projection_for_list(project_id, job)
             if projection is not None:
                 job["sophon_quality_continuation"] = projection
+            warning = self._sophon_quality_warning_projection(job)
+            if warning is not None:
+                job["sophon_quality_warning"] = warning
         return {'ok':True,'items':rows}
 
     def _delivery_model_artifact_service(self, ) -> ModelArtifactService:
@@ -3580,9 +3583,16 @@ class ConversionManagementService:
             "reasons": list(dict.fromkeys(reasons)),
         }
 
+    def _sophon_quality_warning_projection(self, job: dict):
+        from platform_core.deployment.sophon_warning import public_warning
+        return public_warning(job.get("sophon_quality_warning")) if isinstance(job, dict) else None
+
     def v39_get_deploy_job(self, project_id: str, job_id: str):
         job = self._read_deploy_job(project_id,job_id)
         result = {**job, "delivery_quality": self._conversion_delivery_quality_projection(project_id, job)}
+        warning = self._sophon_quality_warning_projection(job)
+        if warning is not None:
+            result["sophon_quality_warning"] = warning
         if job.get("target") == "sophon" and job.get("status") == "failed":
             task = self.dependencies.shared_task_repository().get(job_id)
             receipt = {}
@@ -4100,6 +4110,9 @@ class ConversionManagementService:
                 projection = self._sophon_quality_projection_for_list(project_id, job)
                 if projection is not None:
                     row['sophon_quality_continuation'] = projection
+                warning = self._sophon_quality_warning_projection(job)
+                if warning is not None:
+                    row['sophon_quality_warning'] = warning
             history['filter_options']={key:[value for value in values if isinstance(value,str) and text(value)==value] for key,values in history.get('filter_options',{}).items()}
             return {'ok':True,'project_id':project_id,'algorithm_id':algorithm_id,'version_id':version_id,'version':version,**{key:value for key,value in history.items() if key not in ('items','diagnostics')},'diagnostics':[{'error':text(row.get('error'))} for row in history.get('diagnostics',[])],'items':rows}
         # Conversion history is scoped to one algorithm. Hydrating the full project
@@ -4153,6 +4166,9 @@ class ConversionManagementService:
             projection = self._sophon_quality_projection_for_list(project_id, job)
             if projection is not None:
                 rows[-1]['sophon_quality_continuation'] = projection
+            warning = self._sophon_quality_warning_projection(job)
+            if warning is not None:
+                rows[-1]['sophon_quality_warning'] = warning
         rows.sort(key=lambda x: x.get('created_at') or '', reverse=True)
         # Only source identity and conversion controls belong in this response.
         # Full evaluation/label contracts can be megabytes and are unrelated to

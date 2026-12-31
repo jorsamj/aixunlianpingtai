@@ -20,6 +20,8 @@ POLICY = "sophon-top-detect-v1"
 FP16_POLICY = "sophon-fp16-detect-synthetic-v1"
 SYNTHETIC_SAMPLE_IDS = ("rgb-gradient", "seeded-noise", "dark", "bright", "channel-contrast")
 REAL_IMAGE_POLICY = "sophon-fp16-diagnostic-images-v1"
+NUMERIC_DIFFERENCE_SCHEMA = "sophon-numeric-difference-v1"
+NUMERIC_CHECK_STATUSES = ("passed", "failed", "not_run")
 THRESHOLDS = (0.01, 0.05, 0.1, 0.2, 0.25, 0.3, 0.5, 0.7)
 # IEEE-754 binary16 representation facts for the BM1688 FP16 target:
 # - 2**-24 is the spacing (1 ULP) throughout the positive subnormal range;
@@ -147,8 +149,33 @@ def _near_zero_metrics(scores_a, scores_b, *, fp16: bool):
     }
 
 
+def _numeric_difference(*, metric, message, stage, sample_id, output_name,
+                        actual, reference_threshold, details):
+    return {
+        "schema": NUMERIC_DIFFERENCE_SCHEMA,
+        "category": "numeric_tolerance",
+        "status": "failed",
+        "metric": metric,
+        "message": message,
+        "stage": stage,
+        "sample_id": sample_id,
+        "output_name": output_name,
+        "actual": float(actual),
+        "reference_threshold": float(reference_threshold),
+        "details": dict(details),
+    }
+
+
 def compare_detector_outputs(reference, converted, *, class_count, input_extent, fp16=False,
                              stage="", sample_id="", output_name=""):
+    """Compare detector outputs while recording numeric tolerance differences.
+
+    Continuous numeric tolerance checks never abort the remaining executable
+    checks: coordinates, detector thresholds, NMS and score budgets all record
+    their own passed/failed status. Detection-semantic changes (candidate
+    add/loss, class change, NMS mismatch) still block through the existing
+    ``NumericToleranceError`` contract. Invalid inputs still raise ``ValueError``.
+    """
     import numpy as np
 
     if (not isinstance(class_count, int) or isinstance(class_count, bool)
@@ -180,29 +207,42 @@ def compare_detector_outputs(reference, converted, *, class_count, input_extent,
     mean_score_budget = near["mean_abs_error_budget"]
     if fp16:
         coordinate_budget = float(near["_coordinate_roundoff_budget"] * input_extent)
-    # Only values that passed the complete near-zero range AND absolute error
-    # checks are reported as near_zero. A low range with excessive error raises
-    # below instead of silently switching to the looser normal error budget.
+    # Only values that pass the complete near-zero range AND absolute error
+    # checks are reported as near_zero. Over-budget numeric differences are
+    # recorded as failed warnings instead of aborting remaining checks or
+    # silently switching to the looser normal error budget.
     scores.update({key: value for key, value in near.items() if not key.startswith("_")})
     scores["near_zero"] = False
     context = {"stage": stage, "sample_id": sample_id, "output_name": output_name,
                "failed_outputs": [output_name] if output_name else []}
-    if coordinates["max_abs_error"] > coordinate_budget:
-        details = {
-            "max_abs_error": float(coordinates["max_abs_error"]),
-            "budget": float(coordinate_budget),
-            "input_extent": int(input_extent),
-            "p99_abs_error": float(coordinates.get("p99_abs_error", 0.0)),
-            "mean_abs_error": float(coordinates.get("mean_abs_error", 0.0)),
-            "euclidean_similarity": float(coordinates.get("euclidean_similarity", 0.0)),
-            "thresholds_checked": False, "nms_checked": False,
-        }
-        raise NumericToleranceError(
+    differences = []
+    checks = {}
+    coordinate_failed = bool(coordinates["max_abs_error"] > coordinate_budget)
+    coordinates["budget"] = float(coordinate_budget)
+    coordinates["within_budget"] = not coordinate_failed
+    coordinate_details = {
+        "max_abs_error": float(coordinates["max_abs_error"]),
+        "budget": float(coordinate_budget),
+        "input_extent": int(input_extent),
+        "p99_abs_error": float(coordinates.get("p99_abs_error", 0.0)),
+        "mean_abs_error": float(coordinates.get("mean_abs_error", 0.0)),
+        "euclidean_similarity": float(coordinates.get("euclidean_similarity", 0.0)),
+        "thresholds_checked": False,
+        "nms_checked": False,
+    }
+    if coordinate_failed:
+        message = (
             "TOP 坐标绝对误差超过输入像素尺度预算："
             f"max_abs_error={coordinates['max_abs_error']:.12g}, "
-            f"budget={coordinate_budget:.12g}, input_extent={input_extent}",
-            metric="coordinate_max_abs_error", details=details, **context,
+            f"budget={coordinate_budget:.12g}, input_extent={input_extent}"
         )
+        differences.append(_numeric_difference(
+            metric="coordinate_max_abs_error", message=message, stage=stage,
+            sample_id=sample_id, output_name=output_name,
+            actual=coordinates["max_abs_error"], reference_threshold=coordinate_budget,
+            details=coordinate_details,
+        ))
+        coordinates["within_tolerance"] = False
     active_a, active_b = scores_a.max(axis=1), scores_b.max(axis=1)
     comparisons = []
     for threshold in THRESHOLDS:
@@ -234,61 +274,140 @@ def compare_detector_outputs(reference, converted, *, class_count, input_extent,
                 }, **context)
         comparisons.append({**result, "added_candidates": added, "lost_candidates": lost,
                             "class_changes": class_changes})
+    checks["thresholds"] = {"status": "passed", "checked": len(comparisons)}
+    checks["nms"] = {"status": "passed", "checked": len(comparisons)}
+    coordinate_details["thresholds_checked"] = True
+    coordinate_details["nms_checked"] = True
+    if coordinate_failed:
+        differences[0]["details"]["thresholds_checked"] = True
+        differences[0]["details"]["nms_checked"] = True
+    checks["coordinates"] = {
+        "status": "failed" if coordinate_failed else "passed",
+        "metric": "coordinate_max_abs_error",
+        "actual": float(coordinates["max_abs_error"]),
+        "reference_threshold": float(coordinate_budget),
+        "input_extent": int(input_extent),
+        "unit": "px",
+    }
+    score_failed = False
     if near["near_zero_range"]:
         if scores["max_abs_error"] > score_budget:
+            score_failed = True
             details = {
                 "max_abs_error": float(scores["max_abs_error"]),
                 "budget": float(score_budget),
                 "reference_max": float(near["reference_max_probability"]),
                 "converted_max": float(near["converted_max_probability"]),
-                "thresholds_checked": False, "nms_checked": False,
+                "thresholds_checked": True, "nms_checked": True,
             }
-            raise NumericToleranceError(
+            message = (
                 "低值类别概率最大绝对误差超过 FP16 次正规误差预算："
                 f"max_abs_error={scores['max_abs_error']:.12g}, "
                 f"budget={score_budget:.12g}, "
                 f"reference_max={near['reference_max_probability']:.12g}, "
-                f"converted_max={near['converted_max_probability']:.12g}",
-                metric="low_score_max_abs_error", details=details, **context,
+                f"converted_max={near['converted_max_probability']:.12g}"
             )
+            differences.append(_numeric_difference(
+                metric="low_score_max_abs_error", message=message, stage=stage,
+                sample_id=sample_id, output_name=output_name,
+                actual=scores["max_abs_error"], reference_threshold=score_budget,
+                details=details,
+            ))
         if scores["mean_abs_error"] > mean_score_budget:
+            score_failed = True
             details = {
                 "mean_abs_error": float(scores["mean_abs_error"]),
                 "budget": float(mean_score_budget),
                 "max_abs_error": float(scores["max_abs_error"]),
                 "reference_max": float(near["reference_max_probability"]),
                 "converted_max": float(near["converted_max_probability"]),
-                "thresholds_checked": False, "nms_checked": False,
+                "thresholds_checked": True, "nms_checked": True,
             }
-            raise NumericToleranceError(
+            message = (
                 "低值类别概率平均绝对误差超过 FP16 次正规误差预算："
                 f"mean_abs_error={scores['mean_abs_error']:.12g}, "
                 f"budget={mean_score_budget:.12g}, "
                 f"max_abs_error={scores['max_abs_error']:.12g}, "
                 f"reference_max={near['reference_max_probability']:.12g}, "
-                f"converted_max={near['converted_max_probability']:.12g}",
-                metric="low_score_mean_abs_error", details=details, **context,
+                f"converted_max={near['converted_max_probability']:.12g}"
             )
-        scores["near_zero"] = True
+            differences.append(_numeric_difference(
+                metric="low_score_mean_abs_error", message=message, stage=stage,
+                sample_id=sample_id, output_name=output_name,
+                actual=scores["mean_abs_error"], reference_threshold=mean_score_budget,
+                details=details,
+            ))
+        scores["near_zero"] = not score_failed
     elif scores["max_abs_error"] > score_budget:
+        score_failed = True
         details = {
             "max_abs_error": float(scores["max_abs_error"]),
             "budget": float(score_budget),
             "reference_max": float(near["reference_max_probability"]),
             "converted_max": float(near["converted_max_probability"]),
-            "thresholds_checked": False, "nms_checked": False,
+            "thresholds_checked": True, "nms_checked": True,
         }
-        raise NumericToleranceError(
+        message = (
             "TOP 类别概率绝对误差超过对应预算："
             f"max_abs_error={scores['max_abs_error']:.12g}, "
             f"budget={score_budget:.12g}, "
             f"reference_max={near['reference_max_probability']:.12g}, "
-            f"converted_max={near['converted_max_probability']:.12g}",
-            metric="score_max_abs_error", details=details, **context,
+            f"converted_max={near['converted_max_probability']:.12g}"
         )
+        differences.append(_numeric_difference(
+            metric="score_max_abs_error", message=message, stage=stage,
+            sample_id=sample_id, output_name=output_name,
+            actual=scores["max_abs_error"], reference_threshold=score_budget,
+            details=details,
+        ))
+        scores["within_tolerance"] = False
+    scores["within_budget"] = not score_failed
     scores["near_zero_qualified"] = bool(scores["near_zero"])
-    return {"coordinates": coordinates, "scores": scores, "thresholds": comparisons,
-            "coordinate_budget": coordinate_budget, "score_budget": score_budget}
+    checks["scores"] = {
+        "status": "failed" if score_failed else "passed",
+        "metric": "score_max_abs_error" if not near["near_zero_range"] else "low_score_budget",
+        "actual": float(scores["max_abs_error"]),
+        "reference_threshold": float(score_budget),
+        "mean_actual": float(scores["mean_abs_error"]),
+        "mean_reference_threshold": (float(mean_score_budget) if mean_score_budget is not None else None),
+    }
+    status_map = {name: item["status"] for name, item in checks.items()}
+    for difference in differences:
+        difference["checks"] = dict(status_map)
+    not_executed = [name for name, status in status_map.items() if status == "not_run"]
+    return {
+        "status": "failed" if differences else "passed",
+        "within_tolerance": not differences,
+        "coordinates": coordinates,
+        "scores": scores,
+        "thresholds": comparisons,
+        "checks": checks,
+        "differences": differences,
+        "not_executed": not_executed,
+        "coordinate_budget": coordinate_budget,
+        "score_budget": score_budget,
+    }
+
+
+def comparison_differences(samples):
+    """Collect structured numeric differences from TOP verification samples."""
+    differences = []
+    for sample in samples or []:
+        if not isinstance(sample, dict):
+            continue
+        for verification in ("source_vs_top", "source_vs_sdk_reference", "sdk_reference_vs_top"):
+            metrics = sample.get(verification)
+            if not isinstance(metrics, dict):
+                continue
+            for difference in metrics.get("differences") or []:
+                if not isinstance(difference, dict):
+                    continue
+                differences.append({
+                    **difference,
+                    "verification": verification,
+                    "sample_id": difference.get("sample_id") or sample.get("id") or "",
+                })
+    return differences
 
 
 def _metadata_entry(metadata, name):
@@ -970,7 +1089,7 @@ def verify_top_samples(session, contract, *, baseline_input, sdk_input, referenc
 
     def compare(expected, actual, *, stage, sample_id, chosen_output, input_record, output_record):
         try:
-            return compare_detector_outputs(
+            result = compare_detector_outputs(
                 expected, actual, class_count=class_count, input_extent=max(shape[-2:]),
                 stage=stage, sample_id=sample_id, output_name=chosen_output,
             )
@@ -982,6 +1101,13 @@ def verify_top_samples(session, contract, *, baseline_input, sdk_input, referenc
             error.input_record = dict(input_record)
             error.output_record = dict(output_record)
             raise
+        for difference in result.get("differences") or []:
+            difference["stage"] = stage
+            difference["sample_id"] = sample_id
+            difference["output_name"] = chosen_output
+            difference["input"] = dict(input_record)
+            difference["output"] = dict(output_record)
+        return result
 
     canonical = session.run([output_name], {input_name: baseline})[0]
     with np.load(reference, allow_pickle=False) as sdk, np.load(top_output, allow_pickle=False) as mlir:
@@ -1029,7 +1155,7 @@ def verify_top_samples(session, contract, *, baseline_input, sdk_input, referenc
                     f"{side} 失败张量内容与最终输出类别概率切片不一致：{failed_tensor}"
                 )
         score_metrics = official_pair_stats["scores"]
-        if not score_metrics.get("near_zero"):
+        if not score_metrics.get("near_zero_range"):
             raise ValueError(
                 "失败张量未被证实为低值类别概率范围："
                 f"reference_max={score_metrics.get('reference_max_probability')}, "

@@ -248,6 +248,49 @@ export interface SophonQualityContinuation {
   };
 }
 
+export interface SophonNumericDifference {
+  schema?: string;
+  category?: string;
+  status?: string;
+  metric?: string;
+  message?: string;
+  stage?: string;
+  sample_id?: string;
+  output_name?: string;
+  verification?: string;
+  actual?: number | null;
+  reference_threshold?: number | null;
+  details?: Record<string, unknown>;
+  checks?: Record<string, string>;
+  input?: { name?: string; sha256?: string; size_bytes?: number } | null;
+  output?: { name?: string; sha256?: string; size_bytes?: number } | null;
+}
+
+export interface SophonNumericQualityWarning {
+  schema?: string;
+  status?: string;
+  summary?: string;
+  conversion_continues?: boolean;
+  numeric_verification?: string;
+  hardware_verified?: boolean;
+  formal_activation_eligible?: boolean;
+  official?: {
+    transform_status?: string;
+    exit_code?: number | null;
+    tolerance?: string;
+    failed_tensors?: string[];
+    original_compared?: number | null;
+  };
+  sdk_version?: string;
+  attempt?: number;
+  source_identity?: Record<string, unknown>;
+  checkpoint_identity_sha256?: string;
+  contract_sha256?: string;
+  differences?: SophonNumericDifference[];
+  unexecuted_checks?: string[];
+  samples?: { id?: string; status?: string; checks?: Record<string, string> }[];
+}
+
 export interface SophonQualityContinuationJobRef {
   decision_id?: string;
   action?: string;
@@ -407,6 +450,7 @@ export interface ConversionJobDetail {
   sophon_resume?: Array<'onnx' | 'bmodel'>;
   sophon_diagnostic_available?: boolean;
   sophon_quality_continuation?: SophonQualityContinuation;
+  sophon_quality_warning?: SophonNumericQualityWarning;
   quality_continuation?: SophonQualityContinuationJobRef;
   source_trace?: Record<string, unknown>;
   source_meta?: Record<string, unknown>;

@@ -38,22 +38,33 @@ def test_detector_coordinate_tolerance_is_pure_quality_evidence():
                            [0.01, 0.02]]], dtype=np.float32)
     converted = reference.copy()
     converted[0, 0, 0] = np.float32(16.0 + 0.00381469726562)
-    with pytest.raises(numeric.NumericToleranceError) as error:
-        numeric.compare_detector_outputs(
-            reference, converted, class_count=1, input_extent=640,
-            stage="TOP_MLIR_SUPPLEMENTAL_SAMPLE", sample_id="bright",
-            output_name="output_Concat",
-        )
-    exc = error.value
-    assert exc.metric == "coordinate_max_abs_error"
-    assert exc.sample_id == "bright"
-    assert exc.output_name == "output_Concat"
-    assert exc.details["budget"] == pytest.approx(32 * np.finfo(np.float32).eps * 640)
-    assert exc.details["budget"] == pytest.approx(0.00244140625)
-    assert exc.details["max_abs_error"] == pytest.approx(0.00381469726562, rel=1e-9)
-    assert exc.details["thresholds_checked"] is False
-    assert exc.details["nms_checked"] is False
-    assert "TOP 坐标绝对误差超过输入像素尺度预算" in str(exc)
+    result = numeric.compare_detector_outputs(
+        reference, converted, class_count=1, input_extent=640,
+        stage="TOP_MLIR_SUPPLEMENTAL_SAMPLE", sample_id="bright",
+        output_name="output_Concat",
+    )
+    assert result["status"] == "failed"
+    assert result["within_tolerance"] is False
+    assert result["checks"]["coordinates"]["status"] == "failed"
+    assert result["checks"]["thresholds"]["status"] == "passed"
+    assert result["checks"]["nms"]["status"] == "passed"
+    assert result["not_executed"] == []
+    exc = result["differences"][0]
+    assert exc["metric"] == "coordinate_max_abs_error"
+    assert exc["sample_id"] == "bright"
+    assert exc["output_name"] == "output_Concat"
+    assert exc["status"] == "failed"
+    assert exc["actual"] == pytest.approx(0.00381469726562, rel=1e-9)
+    assert exc["reference_threshold"] == pytest.approx(32 * np.finfo(np.float32).eps * 640)
+    assert exc["reference_threshold"] == pytest.approx(0.00244140625)
+    assert exc["details"]["budget"] == pytest.approx(0.00244140625)
+    assert exc["details"]["max_abs_error"] == pytest.approx(0.00381469726562, rel=1e-9)
+    assert exc["details"]["thresholds_checked"] is True
+    assert exc["details"]["nms_checked"] is True
+    assert exc["checks"]["coordinates"] == "failed"
+    assert exc["checks"]["thresholds"] == "passed"
+    assert exc["checks"]["nms"] == "passed"
+    assert "TOP 坐标绝对误差超过输入像素尺度预算" in exc["message"]
 
 
 def test_quality_exception_digest_and_continuation_bind_exact_evidence():
