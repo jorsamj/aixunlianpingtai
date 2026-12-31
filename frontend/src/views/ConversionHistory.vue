@@ -8,7 +8,7 @@ import {useReadScope} from '../composables/useReadScope';
 import {useVisibleRefresh} from '../composables/useVisibleRefresh';
 import {refreshReadSnapshot,type ReadSnapshot} from '../app/workspace-read-cache';
 import {request} from '../app/http';
-import {confirmSophonRiskContinuation} from '../api/conversion-jobs';
+import {confirmSophonRiskContinuation,previewSophonRiskContinuation} from '../api/conversion-jobs';
 import {localizedReason} from '../app/verification-reasons';
 import {createAsyncView} from '../app/async-view';
 import PageHeader from '../components/PageHeader.vue';
@@ -74,6 +74,8 @@ function openQualityFromRow(row:ConversionRecord){
 }
 const riskRow=ref<ConversionRecord|null>(null);
 const riskAcknowledged=ref(false),riskBusy=ref(false),riskError=ref('');
+const riskPreviewLoading=ref(false),riskPreviewToken=ref(0);
+const riskReconcileBusy=ref(''),riskActionMessage=ref('');
 const riskIdentity=reactive({projectId:'',jobId:'',attempt:0,artifactSha256:''});
 const riskStatusLabels:Record<string,string>={eligible:'可确认风险并继续',confirmed:'风险已确认',
  archive_failed:'归档失败',registration_failed:'登记失败',send_sent:'已发送新畅联',
@@ -90,21 +92,49 @@ function riskStatusSummary(row:ConversionRecord){
  if(risk.available)return '存在未确认的算能输出归属风险';
  return '';
 }
-function openRiskFromRow(row:ConversionRecord){
+async function openRiskFromRow(row:ConversionRecord){
  const risk=row.sophon_risk_continuation;
  if(!risk?.available)return;
- riskIdentity.projectId=props.context.projectId;
- riskIdentity.jobId=row.id;
+ const projectId=props.context.projectId,jobId=row.id,token=++riskPreviewToken.value;
+ riskIdentity.projectId=projectId;riskIdentity.jobId=jobId;
  riskIdentity.attempt=Number(risk.attempt||0);
  riskIdentity.artifactSha256=String(risk.artifact?.sha256||'');
- riskAcknowledged.value=false;riskError.value='';riskRow.value=row;
+ riskAcknowledged.value=false;riskError.value='';riskPreviewLoading.value=true;riskRow.value=row;
+ try{
+  const preview=await previewSophonRiskContinuation(projectId,jobId,props.context.signal);
+  if(token!==riskPreviewToken.value||props.context.projectId!==projectId||riskIdentity.jobId!==jobId)return;
+  riskRow.value={...row,sophon_risk_continuation:preview};
+  riskIdentity.attempt=Number(preview.attempt||riskIdentity.attempt||0);
+  riskIdentity.artifactSha256=String(preview.artifact?.sha256||riskIdentity.artifactSha256||'');
+ }catch(error){
+  if(token===riskPreviewToken.value&&props.context.projectId===projectId)riskError.value=browseError(error);
+ }finally{if(token===riskPreviewToken.value)riskPreviewLoading.value=false}
 }
 function closeRisk(){
  if(riskBusy.value)return;
- riskRow.value=null;riskAcknowledged.value=false;riskError.value='';
+ riskPreviewToken.value++;
+ riskRow.value=null;riskAcknowledged.value=false;riskError.value='';riskPreviewLoading.value=false;
+}
+async function reconcileRiskFromRow(row:ConversionRecord){
+ const risk=row.sophon_risk_continuation;
+ if(!risk||!['sending','unknown'].includes(String(risk.send?.status||'')))return;
+ if(riskReconcileBusy.value)return;
+ const projectId=props.context.projectId;
+ riskReconcileBusy.value=row.id;riskActionMessage.value='';
+ try{
+  const result=await confirmSophonRiskContinuation(projectId,row.id,{
+   acknowledged:true,expected_attempt:Number(risk.attempt||0)||undefined,
+   artifact_sha256:String(risk.artifact?.sha256||'')||undefined,
+  },props.context.signal);
+  if(props.context.projectId!==projectId)return;
+  await load(true);
+  riskActionMessage.value=result?.send?.status==='sent'?'原权重已只读核对并更新为已发送。':'原权重仍在核对中，保持待核验，未重复发送。';
+ }catch(error){
+  if(props.context.projectId===projectId)riskActionMessage.value=browseError(error);
+ }finally{if(riskReconcileBusy.value===row.id)riskReconcileBusy.value=''}
 }
 async function submitRiskContinuation(){
- const row=riskRow.value;if(!row||!riskAcknowledged.value||riskBusy.value)return;
+ const row=riskRow.value;if(!row||!row.sophon_risk_continuation?.available||riskPreviewLoading.value||!riskAcknowledged.value||riskBusy.value)return;
  const projectId=riskIdentity.projectId,jobId=riskIdentity.jobId;
  if(projectId!==props.context.projectId){riskError.value='项目已切换，请重新打开当前项目的转换记录。';return;}
  riskBusy.value=true;riskError.value='';
@@ -343,6 +373,7 @@ onBeforeUnmount(()=>{document.removeEventListener('keydown',onDocumentKeydown);a
    <ul v-else><li v-for="weight in weightIssues" :key="weight.weight_id">{{ weight.file_name||weight.weight_id }} · {{ weight.processing_label||'状态未知' }} <span v-if="weight.processing_reason"> · {{ localizedReason(weight.processing_reason) }}</span></li></ul>
   </section>
   <form class="browse-filters history-filters" @submit.prevent="search"><el-select v-for="[key,label] in filterFields" :key="key" v-model="filters[key]" @change="search" :aria-label="'转换'+label" :placeholder="'全部'+label"><el-option :label="'全部'+label" value=""/><el-option v-for="value in filterValues(key)" :key="value" :label="filterLabel(key,value)" :value="value"/></el-select><el-input v-model="filters.created_from" type="date" aria-label="转换开始日期" @change="search"/><el-input v-model="filters.created_to" type="date" aria-label="转换结束日期" @change="search"/><el-button native-type="submit" class="workspace-action-secondary" :loading="reads.busy.history">查询记录</el-button><el-button class="workspace-action-ghost" :icon="Refresh" :loading="reads.busy.history" @click="load(true);loadTrainingTotals()">刷新</el-button><el-button class="workspace-action-ghost" :disabled="reads.busy.history" @click="resetFilters">清空筛选</el-button></form>
+  <el-alert v-if="riskActionMessage" :title="riskActionMessage" type="info" :closable="false" data-risk-reconcile-message/>
   <el-alert v-if="reads.errors.history" :title="reads.errors.history" type="error" :closable="false"/><p v-if="reads.errors.history&&history" class="evidence-note">以下为上次成功读取的快照，不能作为最新状态，请重试刷新。</p><p v-else-if="pollError" class="evidence-note" role="status">{{pollError}} <el-button size="small" @click="load(true)">重试刷新</el-button></p><p v-else-if="reads.cached.history&&history" class="evidence-note" role="status">正在更新转换记录 · 显示上次读取结果</p><el-alert v-if="history?.complete===false" title="历史投影不完整，部分任务状态或记录未能核验。" type="warning" :closable="false"/>
   <section class="browse-panel" aria-label="版本转换记录列表" :aria-busy="reads.busy.history"><el-skeleton v-if="reads.busy.history&&!history" :rows="8" animated/>
    <template v-else-if="history">
@@ -355,7 +386,7 @@ onBeforeUnmount(()=>{document.removeEventListener('keydown',onDocumentKeydown);a
      <el-table-column label="执行状态" min-width="140"><template #default="{row}"><el-tag :type="statusTone(row.status)" effect="plain" :title="row.status||'状态未提供'">{{ stateLabel(row.status) }}</el-tag><small class="browse-secondary"><span :title="row.stage||'阶段未提供'">{{ stageLabel(row.stage) }}</span></small><small v-if="row.sophon_quality_warning||row.numeric_quality_warning||row.status==='candidate_ready'" class="browse-secondary history-ellipsis conversion-row-warning" :title="warningSummary(row)">{{ warningSummary(row) }}</small><small v-if="row.sophon_risk_continuation?.confirmation" class="browse-secondary history-ellipsis conversion-row-risk" :title="riskStatusSummary(row)">{{ riskStatusSummary(row) }}</small><small v-if="row.error" class="browse-secondary history-ellipsis conversion-row-error" :title="row.error">{{ row.error }}</small></template></el-table-column>
      <el-table-column label="进度" min-width="150"><template #default="{row}"><div v-if="rowProgress(row)!==null" class="conversion-progress-cell"><el-progress :percentage="shownRowProgress(row)" :stroke-width="6" :show-text="false" aria-label="转换进度"/><span>{{ progressText(row) }}</span></div><span v-else class="evidence-note conversion-progress-missing" title="服务端未提供进度">未提供</span></template></el-table-column>
      <el-table-column label="执行耗时 / 资源" min-width="140"><template #default="{row}">{{ elapsedLabel(row) }}<small class="browse-secondary history-ellipsis" :title="row.resource_name||row.worker_id||''">{{ row.resource_name||row.worker_id||'未记录' }}</small></template></el-table-column>
-     <el-table-column label="操作" width="300" align="right" header-align="right"><template #default="{row}"><div class="conversion-row-actions"><el-button v-if="row.sophon_risk_continuation?.available" type="warning" plain :data-risk-trigger="row.id" @click="openRiskFromRow(row)">确认风险并继续</el-button><el-button v-if="row.sophon_risk_continuation?.download?.status==='available'&&row.sophon_risk_continuation?.download?.url" tag="a" class="workspace-action-soft" :href="row.sophon_risk_continuation.download.url" :data-risk-download="row.id">下载 BModel</el-button><el-button v-if="row.sophon_quality_continuation?.available&&!row.sophon_quality_continuation.existing_job_id" type="warning" plain :data-quality-trigger="row.id" @click="openQualityFromRow(row)">确认风险并继续</el-button><el-button class="workspace-action-soft" :data-conversion-trigger="row.id" :aria-label="`查看转换${row.id}详情`" :aria-expanded="inline?isExpanded(row.id):undefined" @click="onRowAction(row)">{{ inline&&isExpanded(row.id)?'收起':'详情' }}</el-button><OverflowActionMenu :label="`更多操作：${row.id}`"><el-dropdown-item v-if="props.context.openConversionLog" @click="openLog(row)">任务日志</el-dropdown-item></OverflowActionMenu></div></template></el-table-column>
+     <el-table-column label="操作" width="300" align="right" header-align="right"><template #default="{row}"><div class="conversion-row-actions"><el-button v-if="row.sophon_risk_continuation?.available" type="warning" plain :data-risk-trigger="row.id" @click="openRiskFromRow(row)">确认风险并继续</el-button><el-button v-if="['sending','unknown'].includes(String(row.sophon_risk_continuation?.send?.status||''))" class="workspace-action-soft" :loading="riskReconcileBusy===row.id" :data-risk-reconcile="row.id" @click="reconcileRiskFromRow(row)">核对发送结果</el-button><el-button v-if="row.sophon_risk_continuation?.download?.status==='available'&&row.sophon_risk_continuation?.download?.url" tag="a" class="workspace-action-soft" :href="row.sophon_risk_continuation.download.url" :data-risk-download="row.id">下载 BModel</el-button><el-button v-if="row.sophon_quality_continuation?.available&&!row.sophon_quality_continuation.existing_job_id" type="warning" plain :data-quality-trigger="row.id" @click="openQualityFromRow(row)">确认风险并继续</el-button><el-button class="workspace-action-soft" :data-conversion-trigger="row.id" :aria-label="`查看转换${row.id}详情`" :aria-expanded="inline?isExpanded(row.id):undefined" @click="onRowAction(row)">{{ inline&&isExpanded(row.id)?'收起':'详情' }}</el-button><OverflowActionMenu :label="`更多操作：${row.id}`"><el-dropdown-item v-if="props.context.openConversionLog" @click="openLog(row)">任务日志</el-dropdown-item></OverflowActionMenu></div></template></el-table-column>
     </el-table>
     <div v-if="inline&&activeJobId&&!linkedOutside" class="conversion-inline-wrap"><ConversionDetailPanel :key="'inline:'+activeJobId" :project-id="context.projectId" :job-id="activeJobId" embedded :initial-tab="detailTab" :quality-request="qualityRequestFor(activeJobId)" @changed="load(true)" @tab-change="onDetailTabChange"/></div>
     <footer class="preview-pagination"><span>共 {{ history.total }} 条 · 当前版本范围</span><el-pagination layout="prev, pager, next" :pager-count="5" :page-size="20" :total="history.total" :current-page="history.page" @current-change="changePage"/></footer>
@@ -393,8 +424,12 @@ onBeforeUnmount(()=>{document.removeEventListener('keydown',onDocumentKeydown);a
   <h3>输出产物</h3><p v-if="!record.outputs?.length" class="evidence-note">没有提供产物证据，不能据此生成下载链接。</p><article v-for="(output,index) in record.outputs||[]" :key="index" class="artifact-evidence"><strong>{{ output.file_name||'文件名未提供' }}</strong><ReadOnlyFacts :fields="[['文件存在',output.exists===true?'文件存在（不代表完整性通过）':output.exists===false?'文件不存在':'未核验'],['SHA256',output.sha256],['大小（MB）',output.size_mb],['大小（字节）',output.size_bytes],['完整性记录',output.validation_status]]"/></article><p v-if="record.outputs_truncated">仅展示前20个输出，完整记录请使用原管理入口。</p>
   <h3>诊断</h3><ReadOnlyFacts :fields="[['错误代码',record.error_code],['错误',record.error],['消息',record.message],['建议',record.solution],['等待原因',record.resource_wait_reason]]"/><ReadOnlyFacts :fields="Object.entries(record.hardware_verification||{})"/>
  </div><template #footer><el-button @click="close">返回当前记录列表</el-button><el-button v-if="record&&context.openConversionDetail" type="primary" @click="openNativeDetail">转换任务详情</el-button><el-button v-if="record&&!context.openConversionDetail" tag="a" type="primary" :href="nativeDetailHref(record.id)">原生转换任务详情</el-button><el-button v-if="record&&context.openConversionLog" @click="log">任务日志</el-button><el-button v-if="!shellHeading" @click="manage">完整操作与验证</el-button></template></el-dialog>
- <el-dialog :model-value="!!riskRow" title="确认算能输出归属风险并继续" width="min(760px,calc(100vw - 48px))" align-center append-to-body :close-on-click-modal="false" class="conversion-record-dialog" @close="closeRisk">
-  <div v-if="riskRow&&riskRow.sophon_risk_continuation" class="evidence-details" data-sophon-risk-dialog>
+ <el-dialog :model-value="!!riskRow" title="确认算能输出归属风险并继续" width="min(760px,calc(100vw - 48px))" align-center append-to-body :close-on-click-modal="false" class="conversion-record-dialog" data-sophon-risk-dialog @close="closeRisk">
+  <div v-if="riskRow&&riskRow.sophon_risk_continuation" class="evidence-details">
+   <el-alert v-if="riskPreviewLoading" type="info" :closable="false" title="正在对当前记录执行完整证据核验（仅此定向请求会读取文件摘要）"/>
+   <el-alert v-if="!riskPreviewLoading&&!riskRow.sophon_risk_continuation.available&&(riskRow.sophon_risk_continuation.reasons||[]).length" type="error" :closable="false" title="当前记录不满足确认资格" data-risk-reasons>
+    <ul><li v-for="(reason,index) in riskRow.sophon_risk_continuation.reasons||[]" :key="index">{{ reason }}</li></ul>
+   </el-alert>
    <el-alert type="warning" :closable="false" show-icon title="确认风险并继续不会重跑转换，也不代表验证通过">
     <p>本次确认仅授权复用原任务同一 attempt 的 BMODEL 与已留存证据，继续同 attempt 归档、正式登记、下载，并自动发送本次登记的单个 BModel 权重到新畅联。</p>
     <p>原任务失败终态、错误码、真实误差、参考阈值与未执行项保持原样；TPU IR 输出归属仍未确认，不启用权重、不发布整版本、不发送 ONNX 或其他精度/芯片/版本产物。</p>
@@ -420,10 +455,10 @@ onBeforeUnmount(()=>{document.removeEventListener('keydown',onDocumentKeydown);a
     <li v-for="(item,index) in riskRow.sophon_risk_continuation.risk?.unfinished_verifications||[]" :key="'u'+index">{{ item }}</li>
    </ul>
    <p class="evidence-note">最终 BModel 输出绑定、部署合同、芯片、精度、标签顺序、产物身份、同一 attempt 证据、项目权限与版本状态已由服务端独立核验；缺失或不符将被拒绝。</p>
-   <el-checkbox v-model="riskAcknowledged" data-risk-ack>我已核对上述风险、真实数值差异与未执行检查，确认继续；不把本次确认视为验证通过或硬件验收。</el-checkbox>
+   <el-checkbox v-model="riskAcknowledged" :disabled="riskPreviewLoading||!riskRow.sophon_risk_continuation.available" data-risk-ack>我已核对上述风险、真实数值差异与未执行检查，确认继续；不把本次确认视为验证通过或硬件验收。</el-checkbox>
    <el-alert v-if="riskError" type="error" :closable="false" :title="riskError" data-risk-error/>
   </div>
-  <template #footer><el-button :disabled="riskBusy" @click="closeRisk">取消</el-button><el-button type="warning" :loading="riskBusy" :disabled="!riskAcknowledged||riskBusy" data-risk-submit @click="submitRiskContinuation">确认风险并继续</el-button></template>
+  <template #footer><el-button :disabled="riskBusy" @click="closeRisk">取消</el-button><el-button type="warning" :loading="riskBusy||riskPreviewLoading" :disabled="riskPreviewLoading||!riskRow?.sophon_risk_continuation?.available||!riskAcknowledged||riskBusy" data-risk-submit @click="submitRiskContinuation">确认风险并继续</el-button></template>
  </el-dialog>
 </section></template>
 

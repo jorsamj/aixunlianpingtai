@@ -122,10 +122,17 @@ def _structural(job: Mapping[str, Any], expected_attempt: int | None = None) -> 
         reasons.append("原转换任务不是失败终态")
     if str(job.get("error_code") or "") != "SOPHON_OUTPUT_BINDING_FAILED":
         reasons.append("拦截错误码不是 SOPHON_OUTPUT_BINDING_FAILED")
+    if (job.get("remote_job_id") or job.get("remote_upload_attempted")
+            or str((job.get("resource") or {}).get("mode") or "").strip().lower() == "remote"):
+        reasons.append("远端诊断产物缺少受控取回能力；当前仅支持本机同一 attempt 保留证据")
     diagnostic = job.get("sophon_failure_diagnostic")
     if not isinstance(diagnostic, Mapping) or diagnostic.get("schema") != "sophon-failure-diagnostic-v1":
         reasons.append("缺少结构化失败诊断")
         return reasons, facts
+    if expected_attempt is not None and (
+            str(diagnostic.get("job_id") or "") != str(job.get("id") or "")
+            or diagnostic.get("attempt") != expected_attempt):
+        reasons.append("诊断身份未绑定当前 job/attempt")
     facts["diagnostic"] = dict(diagnostic)
     mapping = diagnostic.get("compiler_output_mapping")
     if not isinstance(mapping, Mapping) or mapping.get("status") != "MISSING":
@@ -472,6 +479,13 @@ def project(
         "confirmation": None,
     }
     if confirmation is not None:
+        evidence = confirmation.get("evidence") if isinstance(confirmation.get("evidence"), Mapping) else {}
+        if result.get("artifact") is None and isinstance(evidence.get("artifact"), Mapping):
+            result["artifact"] = dict(evidence["artifact"])
+        if not result.get("labels") and isinstance(evidence.get("labels"), list):
+            result["labels"] = list(evidence["labels"])
+        if not result.get("chip") and isinstance(evidence.get("contract"), Mapping):
+            result["chip"] = str(evidence["contract"].get("chip") or result.get("chip") or "")
         result["confirmation"] = {
             "confirmation_id": confirmation.get("confirmation_id"),
             "confirmed_by": confirmation.get("confirmed_by"),
@@ -812,10 +826,43 @@ def confirm(
         # 3) Single-weight automatic send only after registration succeeded.
         if is_registered:
             send = confirmation.get("send") or {}
+            if send.get("status") in {"sending", "unknown"}:
+                # Targeted read-only reconciliation of the original request
+                # identity. Never starts a new send/add/edit or a new request id.
+                try:
+                    service = publish_service_factory()
+                    reconcile = getattr(service, "reconcile_risk_confirmed_artifact", None)
+                    result = reconcile(
+                        project_id=project_id, algorithm_id=algorithm_id, version_id=version_id,
+                        artifact_id=str((confirmation.get("registration") or {}).get("artifact_id") or ""),
+                        confirmation_id=str(confirmation.get("confirmation_id") or ""),
+                    ) if callable(reconcile) else None
+                    if isinstance(result, Mapping) and str(result.get("status") or "").upper() == "SYNCED":
+                        confirmation["send"] = {
+                            **send, "status": "sent",
+                            "external_weight_id": str(result.get("external_weight_id") or send.get("external_weight_id") or ""),
+                            "external_algo_version_id": str(result.get("external_algo_version_id") or send.get("external_algo_version_id") or ""),
+                            "target": "新畅联", "error": "", "error_code": "",
+                        }
+                    else:
+                        code = str((result or {}).get("error_code") or "EXTERNAL_WEIGHT_RECONCILIATION_PENDING")
+                        error = str((result or {}).get("error") or "原权重尚未在远端唯一确认；保持待核验，不重复发送")[:500]
+                        confirmation["send"] = {
+                            **send, "status": "unknown", "error_code": code, "error": error,
+                            "target": "新畅联",
+                            "external_weight_id": str((result or {}).get("external_weight_id") or send.get("external_weight_id") or ""),
+                        }
+                except Exception as error:  # noqa: BLE001 - unknown stays unknown, no resend
+                    code = str(getattr(error, "code", "") or type(error).__name__)
+                    confirmation["send"] = {
+                        **send, "status": "unknown", "error_code": code,
+                        "error": str(getattr(error, "message", "") or error)[:500], "target": "新畅联",
+                    }
+                _safe_write_json(_confirmation_path(job_dir), confirmation)
             # Only an unattempted send (or a pre-write config block) starts the
             # single send. failed/unknown/sending stay recorded and are never
             # blindly resent; the existing publish owner owns readback recovery.
-            if send.get("status") not in {"sent", "sending", "failed", "unknown"}:
+            elif send.get("status") not in {"sent", "failed"}:
                 confirmation["send"] = {**send, "status": "sending"}
                 _safe_write_json(_confirmation_path(job_dir), confirmation)
                 try:

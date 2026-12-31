@@ -3790,6 +3790,121 @@ class ExternalAlgorithmPublishService:
     def _send_risk_confirmed_artifact_reserved(
         self, *, project_id: str, algorithm_id: str, version_id: str,
         artifact_id: str, confirmation_id: str,
+    def reconcile_risk_confirmed_artifact(
+        self, *, project_id: str, algorithm_id: str, version_id: str,
+        artifact_id: str, confirmation_id: str,
+    ) -> Dict[str, Any]:
+        """Read-only reconciliation of one original risk-confirmed send.
+
+        Never uploads, creates, edits or enables a remote weight/version. It
+        only queries the existing publication and remote weight identity, then
+        confirms local readback if the original payload still matches.
+        """
+        def pending(code: str, error: str, **extra) -> Dict[str, Any]:
+            return {"status": "UNKNOWN", "error_code": code, "error": error[:500],
+                    "artifact_id": str(artifact_id), **extra}
+
+        with model_delivery_version_fence(self.data_dir, project_id, algorithm_id, version_id):
+            try:
+                self._assert_external_enabled()
+                algorithm, version = self._algorithm_version(project_id, algorithm_id, version_id)
+                self._assert_current_external_identity(algorithm, version)
+            except PlatformError as error:
+                return pending(str(error.code or "EXTERNAL_WEIGHT_RECONCILIATION_UNAVAILABLE"),
+                               str(error.message or error))
+            publication = self.repository.publication(project_id, algorithm_id, version_id)
+            external_version_id = str((publication or {}).get("external_algo_version_id") or "").strip()
+            if (not publication or not external_version_id
+                    or str(publication.get("status") or "").upper() not in {"PUBLISHED", "PARTIAL"}):
+                return pending("EXTERNAL_SINGLE_WEIGHT_VERSION_UNAVAILABLE",
+                               "目标算法版本尚未建立新畅联版本")
+            artifact = self.model_assets.repository.get(str(artifact_id or ""))
+            if (not artifact or str(artifact.get("project_id")) != project_id
+                    or str(artifact.get("algorithm_id")) != algorithm_id
+                    or str(artifact.get("version_id")) != version_id
+                    or str(artifact.get("target") or "").strip().lower() != "sophon"):
+                return pending("EXTERNAL_WEIGHT_ARTIFACT_IDENTITY_MISMATCH",
+                               "确认权重不属于当前算法版本")
+            metadata = artifact.get("metadata") if isinstance(artifact.get("metadata"), Mapping) else {}
+            confirmation = metadata.get("risk_confirmation") if isinstance(metadata.get("risk_confirmation"), Mapping) else {}
+            if (not str(confirmation_id or "").strip() or not confirmation
+                    or str(confirmation.get("confirmation_id") or "") != str(confirmation_id)
+                    or str(confirmation.get("artifact_sha256") or "") != str(artifact.get("sha256") or "").lower()
+                    or str(confirmation.get("job_id") or "") != str(artifact.get("conversion_job_id") or "")):
+                return pending("EXTERNAL_WEIGHT_CONFIRMATION_MISMATCH",
+                               "权重确认回执身份不一致")
+            mapping_state = self._artifact_mapping_state(artifact)
+            mapping = mapping_state.get("mapping") if mapping_state.get("status") == "mapped" else None
+            if not mapping:
+                return pending(str(mapping_state.get("code") or "EXTERNAL_WEIGHT_MAPPING_REQUIRED"),
+                               str(mapping_state.get("detail") or "确认权重尚未完成新畅联映射"))
+            provider_mapping = self.repository.artifact_publication(
+                str(artifact_id), provider=PROVIDER_CHANGLIAN,
+            ) or {}
+            if not provider_mapping:
+                return pending("EXTERNAL_WEIGHT_RECONCILIATION_UNAVAILABLE",
+                               "原产物发布映射尚未落盘，无法只读核对原权重")
+            full_metadata = dict(metadata)
+            weight_metadata = {key: value for key, value in full_metadata.items()
+                               if key in {"image_width", "image_height", "yolo_version", "tags"}}
+            uploaded = {
+                **artifact, **provider_mapping,
+                "model_metadata": full_metadata, "weight_metadata": weight_metadata,
+                "compute_platform_id": str(mapping["compute_platform_id"]),
+            }
+            if not uploaded.get("remote_chip_code"):
+                uploaded["remote_chip_code"] = _canonical_chip_code(uploaded.get("chip_code"))
+            if not str(uploaded.get("public_url") or "").strip():
+                return pending("EXTERNAL_WEIGHT_RECONCILIATION_UNAVAILABLE",
+                               "原产物缺少长期访问地址，无法只读核对原权重")
+            publication_key = str(publication.get("publication_key") or "")
+            own_id = str(provider_mapping.get("external_weight_id") or "").strip()
+            with self.repository.publication_delivery(project_id, algorithm_id, version_id) as reservation:
+                try:
+                    payload = self._weight_payload(uploaded, external_version_id)
+                    client = self._external_client()
+                    rows = extract_items(client.list_version_weights(external_version_id))
+                    if not own_id:
+                        own_id = self._recover_weight_from_rows(
+                            rows, {**uploaded, "external_algo_version_id": external_version_id},
+                        )
+                    if not own_id:
+                        return pending("EXTERNAL_WEIGHT_RECONCILIATION_PENDING",
+                                       "远端尚未唯一确认原权重，保持待核验",
+                                       external_algo_version_id=external_version_id,
+                                       external_weight_id="")
+                    previous_ids = tuple(
+                        str(row.get("artifact_id") or "")
+                        for row in self._publication_artifacts(publication_key)
+                        if str(row.get("external_weight_id") or "") == own_id
+                        and str(row.get("artifact_id") or "") != str(artifact_id)
+                    )
+                    confirmed = self._confirm_weight_readback(
+                        uploaded, external_version_id, client, payload, own_id,
+                        previous_artifact_ids=previous_ids, rows=rows,
+                    )
+                except PlatformError as error:
+                    return pending(str(error.code or "EXTERNAL_WEIGHT_RECONCILIATION_PENDING"),
+                                   str(error.message or error),
+                                   external_algo_version_id=external_version_id,
+                                   external_weight_id=own_id)
+                except Exception as error:  # noqa: BLE001 - read-only uncertainty stays unknown
+                    return pending("EXTERNAL_WEIGHT_RECONCILIATION_UNAVAILABLE",
+                                   f"{type(error).__name__}: {error}",
+                                   external_algo_version_id=external_version_id,
+                                   external_weight_id=own_id)
+                current = self.repository.publication(project_id, algorithm_id, version_id)
+                if current and self._has_confirmed_delivery(current, reservation):
+                    self.repository._complete_publication_reservation(
+                        project_id, algorithm_id, version_id, reservation, PROVIDER_CHANGLIAN,
+                    )
+                return {
+                    "ok": True, "status": str(confirmed.get("sync_status") or "").upper(),
+                    "artifact_id": str(artifact_id), "external_weight_id": own_id,
+                    "external_algo_version_id": external_version_id,
+                    "artifact_publication": confirmed,
+                }
+
         algorithm: Mapping[str, Any], version: Mapping[str, Any],
     ) -> Dict[str, Any]:
         publication = self.repository.publication(project_id, algorithm_id, version_id)

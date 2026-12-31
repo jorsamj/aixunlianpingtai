@@ -1882,6 +1882,47 @@ def _migration_center_operator(request: Request) -> str:
 
 def save_project(project: Dict[str, Any]):
     project["updated_at"] = now_iso()
+EXTERNAL_PUBLISH_OPERATORS_ENV = 'MC_EXTERNAL_PUBLISH_OPERATORS'
+
+
+def _external_publish_actor_id_allowed(actor_id: str) -> bool:
+    actor = str(actor_id or '').strip()
+    if not actor:
+        return False
+    if actor == 'isolated-test' and _auth_test_bypass_enabled():
+        return True
+    allowed = {
+        value.strip()
+        for value in os.environ.get(EXTERNAL_PUBLISH_OPERATORS_ENV, '').split(',')
+        if value.strip()
+    }
+    return actor in allowed
+
+
+def _authorize_external_publish_actor(actor_id: str, project_id: str) -> str:
+    """Fail-closed publisher actor gate; no existing platform publish role exists."""
+    get_project(project_id)
+    actor = str(actor_id or '').strip()
+    if not _external_publish_actor_id_allowed(actor):
+        raise HTTPException(403, detail={
+            'code': 'EXTERNAL_PUBLISH_OPERATOR_REQUIRED',
+            'message': '当前账号没有新畅联单权重发送确认权限',
+            'solution': f'请由部署负责人核验 {EXTERNAL_PUBLISH_OPERATORS_ENV} 明确的发布操作者白名单',
+        })
+    return actor
+
+
+def _external_publish_actor(request: Request, project_id: str) -> Dict[str, Any]:
+    claims = getattr(request.state, 'changlian_user', None)
+    if claims is None:
+        claims = _verify_browser_session(request.cookies.get(SESSION_COOKIE_NAME, ''))
+    actor_id = str((claims or {}).get('username') or '').strip()
+    if not actor_id:
+        if _auth_test_bypass_enabled():
+            actor_id = 'isolated-test'
+        else:
+            raise HTTPException(401, detail={'code': 'AUTH_REQUIRED', 'message': '请先登录平台后再确认转换风险'})
+    return {'actor_id': _authorize_external_publish_actor(actor_id, project_id)}
     meta_path = project_dir(project["id"]) / "meta.json"
     with FileLock(str(PROJECTS_FILE) + ".lock", timeout=60):
         with FileLock(str(meta_path) + ".lock", timeout=60):
@@ -12010,6 +12051,7 @@ def _conversion_management_service() -> ConversionManagementService:
         _write_export_json=lambda *args, **kwargs: _write_export_json(*args, **kwargs),
         _write_export_text=lambda *args, **kwargs: _write_export_text(*args, **kwargs),
         _write_job_json=lambda *args, **kwargs: _write_job_json(*args, **kwargs),
+        _authorize_external_publish_actor=lambda *args, **kwargs: _authorize_external_publish_actor(*args, **kwargs),
         _zip_dir=lambda *args, **kwargs: _zip_dir(*args, **kwargs),
         algorithm_presentation_store=lambda *args, **kwargs: algorithm_presentation_store(*args, **kwargs),
         algorithm_repository=lambda *args, **kwargs: algorithm_repository(*args, **kwargs),
@@ -13778,7 +13820,7 @@ def _conversion_contract_for_source(project_id, source, resource, params, target
 
 
 app.include_router(create_conversion_management_router_3(
-    _conversion_management_service, actor_provider=_material_governance_actor,
+    _conversion_management_service, actor_provider=_external_publish_actor,
 ))
 
 

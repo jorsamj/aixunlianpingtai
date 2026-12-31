@@ -167,7 +167,9 @@ def _fixture(tmp_path: Path, *, chip: str = "bm1688", precision: str = "fp16",
 class FakePublishService:
     def __init__(self, *, fail_code: str = ""):
         self.calls = []
+        self.reconcile_calls = []
         self.fail_code = fail_code
+        self.reconcile_result = None
 
     def send_risk_confirmed_artifact(self, **kwargs):
         self.calls.append(dict(kwargs))
@@ -176,6 +178,13 @@ class FakePublishService:
                                 kwargs.get("artifact_id", ""), "no automatic resend", 502)
         return {"ok": True, "status": "SYNCED", "artifact_id": kwargs["artifact_id"],
                 "external_weight_id": "weight-1", "external_algo_version_id": "ev-1"}
+
+    def reconcile_risk_confirmed_artifact(self, **kwargs):
+        self.reconcile_calls.append(dict(kwargs))
+        if self.reconcile_result is None:
+            return {"status": "UNKNOWN", "error_code": "EXTERNAL_WEIGHT_RECONCILIATION_PENDING",
+                    "error": "not found", "external_weight_id": ""}
+        return dict(self.reconcile_result)
 
 
 def test_confirm_archives_registers_downloads_and_sends_single_weight(tmp_path):
@@ -275,6 +284,7 @@ def test_unknown_send_is_recorded_without_resend_or_rollback(tmp_path):
 
 def test_service_projection_and_confirmation_api_contract(tmp_path, monkeypatch):
     import app as api
+    from fastapi import HTTPException
     from platform_core.task_runtime import TaskKind, TaskStatus
 
     fixture = _fixture(tmp_path)
@@ -292,8 +302,10 @@ def test_service_projection_and_confirmation_api_contract(tmp_path, monkeypatch)
     projection = detail["sophon_risk_continuation"]
     assert projection["available"] is True
     assert projection["attempt"] == 2
-    assert projection["artifact"]["sha256"] == file_record(fixture["bmodel"])["sha256"]
+    assert projection["artifact"] is None
     assert projection["risk"]["tpu_ir_mapping"] == "UNCONFIRMED"
+    preview = service.v39_preview_sophon_risk_continuation("p1", "risk-job-0001")
+    assert preview["artifact"]["sha256"] == file_record(fixture["bmodel"])["sha256"]
 
     fake = FakePublishService()
     monkeypatch.setattr(service, "_external_publish_service_for_risk_confirmation", lambda: fake)
@@ -311,6 +323,16 @@ def test_service_projection_and_confirmation_api_contract(tmp_path, monkeypatch)
                                     "acknowledged": True,
                                     "expected_attempt": 2}, actor_id="")
     assert auth.value.code == "AUTH_REQUIRED"
+    monkeypatch.setenv("MC_EXTERNAL_PUBLISH_OPERATORS", "")
+    with pytest.raises(HTTPException) as denied:
+        service.v39_confirm_sophon_risk_continuation(
+            "p1", "risk-job-0001", {"schema": risk.REQUEST_SCHEMA,
+                                    "action": risk.REQUEST_ACTION,
+                                    "acknowledged": True,
+                                    "expected_attempt": 2}, actor_id="owner")
+    assert denied.value.status_code == 403
+    assert denied.value.detail["code"] == "EXTERNAL_PUBLISH_OPERATOR_REQUIRED"
+    monkeypatch.setenv("MC_EXTERNAL_PUBLISH_OPERATORS", "owner")
     with pytest.raises(PlatformError) as stale:
         service.v39_confirm_sophon_risk_continuation(
             "p1", "risk-job-0001", {"schema": risk.REQUEST_SCHEMA,
@@ -414,6 +436,16 @@ def test_single_weight_send_reuses_existing_publish_owner_without_whole_version(
     assert repeated["status"] == "SYNCED"
     assert FakePublishingClient.weight_creates == 1
     assert FakePublishingClient.weight_edits == 0
+    # Read-only reconciliation of the original request never writes remotely.
+    service.repository.patch_artifact_publication(artifact_id, sync_status="UNKNOWN")
+    reconciled = service.reconcile_risk_confirmed_artifact(
+        project_id="p1", algorithm_id="a1", version_id="v1",
+        artifact_id=artifact_id, confirmation_id="c1",
+    )
+    assert reconciled["status"] == "SYNCED"
+    assert reconciled["external_weight_id"] == "w-1"
+    assert FakePublishingClient.weight_creates == 1
+    assert FakePublishingClient.weight_edits == 0
     with pytest.raises(PlatformError) as wrong:
         service.send_risk_confirmed_artifact(
             project_id="p1", algorithm_id="a1", version_id="v1",
@@ -421,3 +453,96 @@ def test_single_weight_send_reuses_existing_publish_owner_without_whole_version(
         )
     assert wrong.value.code == "EXTERNAL_WEIGHT_CONFIRMATION_MISMATCH"
     assert FakePublishingClient.weight_creates == 1
+
+
+def test_list_and_detail_stay_lightweight_while_preview_and_confirm_verify_files(tmp_path, monkeypatch):
+    import app as api
+    from platform_core.task_runtime import TaskKind, TaskStatus
+
+    fixture = _fixture(tmp_path)
+    monkeypatch.setattr(api, "DATA_DIR", fixture["root"])
+    monkeypatch.setattr(api, "get_project", lambda _: {"id": "p1"})
+    task = type("Task", (), dict(task_id="risk-job-0001", project_id="p1",
+                                 kind=TaskKind.MODEL_CONVERSION, status=TaskStatus.FAILED,
+                                 attempt=2, result_ref="conversion/result.json"))()
+    class Repo:
+        def get(self, task_id):
+            return task if str(task_id) == "risk-job-0001" else None
+    monkeypatch.setattr(api, "shared_task_repository", lambda: Repo())
+    service = api._conversion_management_service()
+    full_calls = []
+    original_full = risk._verify_full
+    monkeypatch.setattr(risk, "_verify_full",
+                        lambda *args, **kwargs: full_calls.append(1) or original_full(*args, **kwargs))
+    # list, refresh, normal detail polling must never trigger full model hashing.
+    listed = service.v39_list_deploy_jobs("p1")
+    assert listed["ok"] is True and listed["items"][0]["sophon_risk_continuation"]["available"] is True
+    assert full_calls == []
+    for _ in range(3):
+        detail = service.v39_get_deploy_job("p1", "risk-job-0001")
+        assert detail["sophon_risk_continuation"]["available"] is True
+    assert full_calls == []
+    preview = service.v39_preview_sophon_risk_continuation("p1", "risk-job-0001")
+    assert preview["available"] is True
+    assert len(full_calls) == 1
+    # ordinary detail after preview remains lightweight.
+    service.v39_get_deploy_job("p1", "risk-job-0001")
+    assert len(full_calls) == 1
+
+
+def test_remote_diagnostic_record_is_blocked_without_controlled_fetch(tmp_path, monkeypatch):
+    import app as api
+    from platform_core.task_runtime import TaskKind, TaskStatus
+
+    fixture = _fixture(tmp_path)
+    job = fixture["job"]
+    job["remote_job_id"] = "remote-job-1"
+    job["resource"] = {"mode": "remote", "name": "远端算能服务"}
+    (fixture["job_dir"] / "job.json").write_text(json.dumps(job, ensure_ascii=False), encoding="utf-8")
+    monkeypatch.setattr(api, "DATA_DIR", fixture["root"])
+    monkeypatch.setattr(api, "get_project", lambda _: {"id": "p1"})
+    task = type("Task", (), dict(task_id="risk-job-0001", project_id="p1",
+                                 kind=TaskKind.MODEL_CONVERSION, status=TaskStatus.FAILED,
+                                 attempt=2, result_ref="conversion/result.json"))()
+    class Repo:
+        def get(self, task_id):
+            return task if str(task_id) == "risk-job-0001" else None
+    monkeypatch.setattr(api, "shared_task_repository", lambda: Repo())
+    service = api._conversion_management_service()
+    detail = service.v39_get_deploy_job("p1", "risk-job-0001")
+    projection = detail["sophon_risk_continuation"]
+    assert projection["available"] is False
+    assert any("受控取回" in reason for reason in projection["reasons"])
+    preview = service.v39_preview_sophon_risk_continuation("p1", "risk-job-0001")
+    assert preview["available"] is False
+    assert any("受控取回" in reason for reason in preview["reasons"])
+
+
+def test_unknown_send_reconciles_original_weight_without_second_send(tmp_path):
+    fixture = _fixture(tmp_path)
+    publish = FakePublishService(fail_code="EXTERNAL_WEIGHT_CREATE_UNKNOWN")
+    first = risk.confirm(
+        fixture["job_dir"], fixture["job"], project_id="p1", expected_attempt=2,
+        actor_id="owner", data_dir=fixture["root"],
+        publish_service_factory=lambda: publish,
+        business_file_url=lambda pid, kind, identifier: f"/api/projects/{pid}/files/{kind}/{identifier}",
+    )
+    assert first["send"]["status"] == "unknown"
+    assert len(publish.calls) == 1 and len(publish.reconcile_calls) == 0
+    publish.reconcile_result = {
+        "ok": True, "status": "SYNCED", "artifact_id": first["registration"]["artifact_id"],
+        "external_weight_id": "weight-from-readback", "external_algo_version_id": "ev-1",
+    }
+    recovered = risk.confirm(
+        fixture["job_dir"], fixture["job"], project_id="p1", expected_attempt=2,
+        actor_id="owner", data_dir=fixture["root"],
+        publish_service_factory=lambda: publish,
+        business_file_url=lambda pid, kind, identifier: f"/api/projects/{pid}/files/{kind}/{identifier}",
+    )
+    assert recovered["confirmation"]["confirmation_id"] == first["confirmation"]["confirmation_id"]
+    assert recovered["send"]["status"] == "sent"
+    assert recovered["send"]["external_weight_id"] == "weight-from-readback"
+    assert len(publish.calls) == 1
+    assert len(publish.reconcile_calls) == 1
+    assert publish.reconcile_calls[0]["confirmation_id"] == first["confirmation"]["confirmation_id"]
+    assert publish.reconcile_calls[0]["artifact_id"] == first["registration"]["artifact_id"]

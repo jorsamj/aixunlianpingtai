@@ -16,6 +16,19 @@ import type {
 export const SOPHON_RISK_CONTINUATION_SCHEMA = 'sophon-risk-continuation-v1';
 export const SOPHON_RISK_CONTINUATION_ACTION = 'confirm_and_continue';
 
+export async function previewSophonRiskContinuation(
+  projectId: string, jobId: string, signal?: AbortSignal,
+): Promise<SophonRiskContinuation> {
+  const value = await request<SophonRiskContinuation>(
+    `${projectRoot(projectId)}/deploy/jobs/${encodeURIComponent(jobId)}/risk-continuation/preview`,
+    {signal},
+  );
+  if (value?.schema !== SOPHON_RISK_CONTINUATION_SCHEMA || value?.job_id !== jobId) {
+    throw new Error('算能风险确认完整核验回执身份不一致');
+  }
+  return value;
+}
+
 export async function confirmSophonRiskContinuation(
   projectId: string, jobId: string,
   requestBody: {expected_attempt?: number; artifact_sha256?: string; acknowledged: boolean},

@@ -101,6 +101,10 @@ def create_conversion_management_router_3(
             project_id, job_id, payload, actor_id=risk_actor(request, project_id),
         )
 
+    @router.get('/api/v39/projects/{project_id}/deploy/jobs/{job_id}/risk-continuation/preview')
+    def v39_preview_sophon_risk_continuation(project_id: str, job_id: str):
+        return service().v39_preview_sophon_risk_continuation(project_id, job_id)
+
     @router.post('/api/v39/projects/{project_id}/deploy/resolve')
     def v39_resolve_conversion(project_id: str, payload: DeployJobReq):
         return service().v39_resolve_conversion(project_id, payload)

@@ -13,6 +13,15 @@ test('Vue and legacy conversion lists expose the same risk-confirmation chain wi
     assert.match(text, /confirm_and_continue/);
   }
   assert.match(vueApi, /confirmSophonRiskContinuation/);
+  assert.match(vueApi, /previewSophonRiskContinuation/);
+  assert.match(vueApi, /risk-continuation\/preview/);
+  assert.match(vueHistory, /previewSophonRiskContinuation/);
+  assert.match(vueHistory, /riskPreviewLoading/);
+  assert.match(vueHistory, /reconcileRiskFromRow/);
+  assert.match(vueHistory, /核对发送结果/);
+  assert.match(legacy, /risk-continuation\/preview/);
+  assert.match(legacy, /reconcileSophonRiskContinuation/);
+  assert.match(legacy, /核对发送结果/);
   assert.match(vueApi, /acknowledged/);
   assert.match(vueApi, /expected_attempt/);
   assert.match(vueApi, /artifact_sha256/);

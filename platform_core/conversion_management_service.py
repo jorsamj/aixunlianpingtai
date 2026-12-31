@@ -50,6 +50,7 @@ class ConversionManagementDependencies:
     _DEPLOY_RESOURCES_WRITE_LOCK: Callable[..., Any]
     _algorithm_version_reference_fence: Callable[..., Any]
     _authorize_business_file_project: Callable[..., Any]
+    _authorize_external_publish_actor: Callable[..., Any]
     _builtin_deploy_resource_cache_meta: Callable[..., Any]
     _known_builtin_deploy_resources: Callable[..., Any]
     _builtin_deploy_resources: Callable[..., Any]
@@ -3443,8 +3444,8 @@ class ConversionManagementService:
         except ValueError as error:
             raise HTTPException(422,detail=str(error)) from error
 
-    def _sophon_risk_continuation_projection(self, project_id: str, job: dict):
-        """Read-only qualification/status projection for blocked diagnostic BModel."""
+    def _sophon_risk_continuation_projection(self, project_id: str, job: dict, *, full: bool = False):
+        """Read-only projection; list/detail polls stay lightweight unless full=True."""
         if (str(job.get("target") or "").strip().lower() != "sophon"
                 or str(job.get("status") or "").strip().lower() != "failed"
                 or str(job.get("error_code") or "") != "SOPHON_OUTPUT_BINDING_FAILED"):
@@ -3463,8 +3464,8 @@ class ConversionManagementService:
                 "risk": {}, "artifact": None, "labels": [], "confirmation": None,
             }
         try:
-            return risk.project(job_dir, job, full=True, expected_attempt=attempt,
-                                data_dir=Path(self.dependencies.DATA_DIR()))
+            return risk.project(job_dir, job, full=full, expected_attempt=attempt,
+                                data_dir=Path(self.dependencies.DATA_DIR()) if full else None)
         except Exception as error:  # noqa: BLE001 - read projection degrades safely
             return {
                 "schema": risk.SCHEMA, "job_id": job_id, "attempt": attempt,
@@ -3472,6 +3473,15 @@ class ConversionManagementService:
                 "reasons": [f"资格核验失败：{type(error).__name__}"],
                 "risk": {}, "artifact": None, "labels": [], "confirmation": None,
             }
+
+    def v39_preview_sophon_risk_continuation(self, project_id: str, job_id: str):
+        """Targeted full read-only verification when a confirmation window is opened."""
+        self.dependencies.get_project(project_id)
+        job = self._read_deploy_job(project_id, job_id)
+        projection = self._sophon_risk_continuation_projection(project_id, job, full=True)
+        if projection is None:
+            raise HTTPException(404, detail="当前转换记录没有算能输出归属风险确认入口")
+        return projection
 
     def _external_publish_service_for_risk_confirmation(self):
         from platform_core.external_algorithm_publish import ExternalAlgorithmPublishService
@@ -3498,6 +3508,12 @@ class ConversionManagementService:
             raise PlatformError("SOPHON_RISK_CONFIRMATION_REQUIRED",
                                 "需要明确确认已知风险并继续", "",
                                 "请勾选确认已知风险并继续；不会重跑转换。", 422)
+        if not str(actor_id or "").strip():
+            raise PlatformError("AUTH_REQUIRED", "请先登录平台后再确认转换风险", "",
+                                "登录后重试。", 401)
+        publisher = getattr(self.dependencies, "_authorize_external_publish_actor", None)
+        if callable(publisher):
+            publisher(str(actor_id or ""), project_id)
         job = self._read_deploy_job(project_id, job_id)
         task = self.dependencies.shared_task_repository().get(job_id)
         if (task is None or task.project_id != project_id or task.kind is not TaskKind.MODEL_CONVERSION
