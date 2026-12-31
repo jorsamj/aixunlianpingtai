@@ -237,9 +237,17 @@ def validate_request(request: dict, profile: dict, *, caller_uid: int | None = N
         raise RunnerRejected("受控 runner 请求 ID 无效")
     if request.get("profile_id") != profile["id"]:
         raise RunnerRejected("受控 runner 请求的 profile 未登记", reason_code="MAGICMIND_PROFILE_INVALID")
-    timeout = request.get("timeout_seconds")
-    if type(timeout) is not int or timeout < 1 or timeout > int(profile["limits"]["timeout_seconds"]):
-        raise RunnerRejected("受控 runner 请求超时不在允许范围内")
+    protocol = request.get("protocol")
+    if protocol is not None and protocol != RUNNER_PROTOCOL:
+        raise RunnerRejected(
+            "受控 runner 请求协议版本不兼容",
+            reason_code="MAGICMIND_RUNNER_UPGRADE_REQUIRED",
+        )
+    # ``timeout_seconds`` from an older Worker is accepted only as a legacy
+    # field and never becomes an execution deadline. New requests omit it.
+    legacy_timeout = request.get("timeout_seconds")
+    if legacy_timeout is not None and (type(legacy_timeout) is not int or legacy_timeout < 1):
+        raise RunnerRejected("受控 runner 旧超时字段格式无效")
     project_id = str(request.get("project_id") or "")
     job_id = str(request.get("job_id") or "")
     task_id = str(request.get("task_id") or "")
@@ -251,7 +259,7 @@ def validate_request(request: dict, profile: dict, *, caller_uid: int | None = N
             raise RunnerRejected("probe 请求 attempt 字段无效")
         if any(value and not _SAFE_ID.fullmatch(value) for value in (project_id, job_id, task_id)):
             raise RunnerRejected("probe 请求任务身份格式无效")
-        return {"action": action, "timeout": timeout, "project_id": project_id, "job_id": job_id,
+        return {"action": action, "timeout": None, "project_id": project_id, "job_id": job_id,
                 "task_id": task_id, "attempt": attempt, "caller_uid": caller_uid}
     if (not _SAFE_ID.fullmatch(project_id) or not _SAFE_ID.fullmatch(job_id)
             or not _SAFE_ID.fullmatch(task_id) or type(attempt) is not int or attempt < 1):
@@ -294,7 +302,7 @@ def validate_request(request: dict, profile: dict, *, caller_uid: int | None = N
     if not input_path.is_file() or input_stat.st_size <= 0:
         raise RunnerRejected("受控 runner 输入文件缺失或为空", reason_code="MAGICMIND_PATH_REJECTED")
     result = {
-        "action": action, "timeout": timeout, "project_id": project_id, "job_id": job_id,
+        "action": action, "timeout": None, "project_id": project_id, "job_id": job_id,
         "task_id": task_id, "attempt": attempt, "input_rel": input_rel,
         "input_path": input_path, "work_root": work_root, "caller_uid": caller_uid,
     }
@@ -745,8 +753,12 @@ def cleanup_container(profile: dict, request_id: str, *, run_command=None) -> di
             "reason_code": "CLEANUP_STILL_PRESENT"}
 
 
-def _default_executor(command: list[str], timeout: int, cancel_event, *, profile: dict | None = None,
+def _default_executor(command: list[str], timeout, cancel_event, *, profile: dict | None = None,
                       request_id: str | None = None, run_command=None) -> tuple[int, str, str]:
+    # Conversion execution has no wall-clock deadline. ``timeout`` remains in
+    # the executor signature only for compatibility and is intentionally
+    # ignored; cancellation, real process exit or nonzero status end the wait.
+    del timeout
     process = subprocess.Popen(
         command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         text=True, encoding="utf-8", errors="replace",
@@ -774,28 +786,23 @@ def _default_executor(command: list[str], timeout: int, cancel_event, *, profile
                for name, stream in (("stdout", process.stdout), ("stderr", process.stderr))]
     for reader in readers:
         reader.start()
-    deadline = time.monotonic() + max(0.05, float(timeout))
     cancelled = False
-    timed_out = False
     try:
         while process.poll() is None:
             if cancel_event is not None and cancel_event.is_set():
                 cancelled = True
                 break
-            if time.monotonic() >= deadline:
-                timed_out = True
-                break
             time.sleep(0.05)
     finally:
-        if cancelled or timed_out or process.poll() is None:
+        if cancelled or process.poll() is None:
             _terminate_process(process)
         for reader in readers:
             reader.join(timeout=5)
-    if cancelled or timed_out:
+    if cancelled:
         cleanup = (cleanup_container(profile, request_id, run_command=run_command)
                    if profile is not None and request_id else
                    {"status": "UNKNOWN", "verified": False, "reason_code": "CLEANUP_CONTEXT_MISSING"})
-        raise _ExecutionTimeout("cancelled" if cancelled else "timeout", cleanup=cleanup)
+        raise _ExecutionTimeout("cancelled", cleanup=cleanup)
     return int(process.returncode or 0), boxes["stdout"], boxes["stderr"]
 
 

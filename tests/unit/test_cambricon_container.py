@@ -745,7 +745,7 @@ def test_cambricon_runtime_keeps_native_and_binds_container_probe_build_inspect_
 
         def call(self, *, action, input_path=None, output_path=None, job_identity=None,
                  timeout_seconds=None, request_log=None):
-            compiled_calls.append((action, dict(job_identity or {})))
+            compiled_calls.append((action, dict(job_identity or {}), timeout_seconds))
             assert self.profile["id"] == profile["id"]
             if action == "build":
                 output_path.write_bytes(b"model-bytes")
@@ -775,6 +775,55 @@ def test_cambricon_runtime_keeps_native_and_binds_container_probe_build_inspect_
     assert facts["hardware_verified"] is False
     assert [row[0] for row in compiled_calls] == ["build", "inspect"]
     assert all(row[1]["attempt"] == 2 for row in compiled_calls)
+    # Neither build nor inspect passes an execution timeout to the container runner.
+    assert all(row[2] is None for row in compiled_calls)
+
+
+def test_cambricon_native_compile_model_has_no_execution_timeout(tmp_path, monkeypatch):
+    profile = _profile(tmp_path)
+    raw_profile = profile.copy()
+    raw_profile.update(work_root=str(tmp_path), runner_socket=str(tmp_path / "runner.sock"),
+                       entry_script=str(tmp_path / "entry.py"))
+    profile_file = tmp_path / "profile.json"
+    profile_file.write_text(json.dumps(raw_profile), encoding="utf-8")
+    monkeypatch.delenv(mm.CONTAINER_PROFILE_ENV, raising=False)
+    monkeypatch.delenv("MC_MAGICMIND_PYTHON", raising=False)
+    monkeypatch.setattr(mm, "_execution_mode", lambda: "native_python")
+    monkeypatch.setattr(mm, "configured_python", lambda: sys.executable)
+    work = tmp_path / "work"
+    work.mkdir()
+    source = tmp_path / "source.onnx"
+    source.write_bytes(b"source")
+
+    def prepare(source_path, destination, **kwargs):
+        destination.write_bytes(b"derivative-onnx")
+        return {"policy": "fixture"}
+
+    monkeypatch.setattr(mm, "prepare_compiler_input", prepare)
+    seen = []
+
+    def fake_run(command, stage, timeout):
+        seen.append((stage, timeout))
+        if "build" in command:
+            (work / "mlu370-s4-fp16.mm_model").write_bytes(b"native-model")
+            return mm.SDK_RECEIPT + json.dumps({
+                "profile": mm.PROFILE, "version": mm.VERSION, "action": "build",
+                "fingerprint": "f" * 64})
+        return mm.SDK_RECEIPT + json.dumps({
+            "profile": mm.PROFILE, "version": mm.VERSION, "action": "inspect",
+            "fingerprint": "f" * 64, "deserialized": True,
+            "input_shape": mm.INPUT_SHAPE, "output_shape": mm.OUTPUT_SHAPE,
+            "input_names": ["images"], "output_names": ["output0"]})
+
+    # Contract fallback shape requires the fallback output names/shapes to match.
+    model, derivative, facts = mm.compile_model(
+        source, work, {"cambricon_probe": {"fingerprint": "f" * 64}},
+        {}, fake_run, job_identity={"project_id": "p1", "job_id": "job1",
+                                  "task_id": "job1", "attempt": 1})
+    assert model.read_bytes() == b"native-model"
+    assert facts["execution_mode"] == "native_python"
+    assert [stage for stage, _ in seen] == ["MagicMind 编译", "MagicMind 产物检查"]
+    assert all(timeout is None for _, timeout in seen)
 
 
 def _completed(stdout="", stderr="", returncode=0):
@@ -909,6 +958,53 @@ def test_runner_cleanup_uses_admin_endpoint_binds_request_and_verifies_absence(t
         run_command=lambda command: _completed(stderr="Cannot connect to daemon\n", returncode=1),
     )
     assert unknown["status"] == "UNKNOWN" and unknown["verified"] is False
+
+
+def test_runner_ignores_legacy_timeout_accepts_legacy_request_and_executes_past_it(tmp_path, monkeypatch):
+    profile = _profile(tmp_path)
+    work, _, _ = _authorized_work(tmp_path, profile, attempt=1)
+    request = _build_request(profile, work, tmp_path, attempt=1, request_id="mm_" + "a" * 32)
+    assert "timeout_seconds" not in request
+    assert request["protocol"] == cc.RUNNER_PROTOCOL
+    legacy = {**request, "timeout_seconds": 99}
+    validated = cr.validate_request(legacy, profile, caller_uid=1000, allowed_uids={1000})
+    assert validated["timeout"] is None  # legacy value never becomes a budget
+
+    # A process that outlives the old tiny timeout still completes normally.
+    returncode, stdout, stderr = cr._default_executor(
+        [sys.executable, "-c", "import time; time.sleep(0.4); print('finished', flush=True)"],
+        0.05, None,
+    )
+    assert returncode == 0 and "finished" in stdout and stderr == ""
+
+
+def test_runner_client_rejects_old_protocol_runner_with_upgrade_required(tmp_path):
+    profile = _profile(tmp_path)
+    work = tmp_path / "projects" / "p1" / "deployment" / "jobs" / "job12345" / "work"
+    work.mkdir(parents=True)
+    (work.parent / "job.json").write_text(json.dumps({
+        "id": "job12345", "project_id": "p1", "task_id": "job12345", "attempt": 1,
+    }), encoding="utf-8")
+    input_file = work / "magicmind-input.onnx"
+    input_file.write_bytes(b"onnx-input")
+    output_file = work / "mlu370-s4-fp16.mm_model"
+
+    def old_runner_transport(request):
+        assert "timeout_seconds" not in request
+        return {
+            "schema": cc.RUNNER_RESPONSE_SCHEMA, "protocol": "magicmind-runner-v1",
+            "request_id": request["request_id"], "action": "build",
+            "status": "REJECTED", "reason_code": "MAGICMIND_ACTION_REJECTED",
+            "error": "受控 runner 请求超时不在允许范围内",
+        }
+
+    with pytest.raises(cc.CambriconContainerError) as error:
+        cc.ContainerRunnerClient(profile, transport=old_runner_transport).call(
+            action="build", input_path=input_file, output_path=output_file,
+            job_identity={"project_id": "p1", "job_id": "job12345", "task_id": "job12345",
+                          "attempt": 1})
+    assert error.value.reason_code == "MAGICMIND_RUNNER_UPGRADE_REQUIRED"
+    assert "同步" in error.value.solution and "magicmind-runner-v1" in str(error.value)
 
 
 def test_runner_executor_streams_bounded_output_and_cancels_with_cleanup(tmp_path, monkeypatch):
@@ -1138,7 +1234,8 @@ def test_runner_transport_separates_connect_timeout_from_task_budget(monkeypatch
             if not self.received:
                 self.received = True
                 return (_json.dumps({
-                    "schema": cc.RUNNER_RESPONSE_SCHEMA, "status": "OK",
+                    "schema": cc.RUNNER_RESPONSE_SCHEMA,
+                    "protocol": cc.RUNNER_PROTOCOL, "status": "OK",
                 }) + "\n").encode()
             return b""
 
@@ -1152,16 +1249,32 @@ def test_runner_transport_separates_connect_timeout_from_task_budget(monkeypatch
     assert response["status"] == "OK"
     socket_instance = FakeSocket.instances[-1]
     assert socket_instance.timeouts[0] == 0.05
-    assert socket_instance.timeouts[1] > 600  # not the old fixed 30s read timeout
+    # After handshake the socket blocks with no response deadline at all.
+    assert socket_instance.timeouts[1] is None
 
-    class TimedOutSocket(FakeSocket):
+    # Even if a long compile response arrives after the legacy 600s budget,
+    # the client keeps waiting (controlled clock jumps far past old limits).
+    clock = {"now": 0.0}
+    monkeypatch.setattr(cc.time, "monotonic", lambda: clock["now"])
+    original_recv = FakeSocket.recv
+
+    def slow_recv(self, size):
+        clock["now"] += 2000.0  # beyond old 600 + 30 grace and profile 30s caps
+        return original_recv(self, size)
+
+    FakeSocket.recv = slow_recv
+    delayed = cc.UnixSocketRunnerTransport("fake.sock", timeout=0.05)({"timeout_seconds": 1})
+    assert delayed["status"] == "OK"
+    FakeSocket.recv = original_recv
+
+    class BrokenSocket(FakeSocket):
         def recv(self, size):
-            raise FakeTimeout("budget exhausted")
+            raise OSError("connection reset by peer")
 
-    fake_socket.socket = TimedOutSocket
-    with pytest.raises(cc.CambriconContainerError) as timeout_error:
+    fake_socket.socket = BrokenSocket
+    with pytest.raises(cc.CambriconContainerError) as broken_error:
         cc.UnixSocketRunnerTransport("fake.sock", timeout=0.05)({"timeout_seconds": 1})
-    assert timeout_error.value.reason_code == "MAGICMIND_RUNNER_TIMEOUT"
+    assert broken_error.value.reason_code == "MAGICMIND_RUNNER_UNAVAILABLE"
 
 
 def test_runner_execute_timeout_reports_cleanup_unknown_when_not_verified(tmp_path):
@@ -1217,7 +1330,9 @@ def _preflight_fixture(tmp_path):
         path.write_text("# fixture\n", encoding="utf-8")
     script.write_text("# fixture\n", encoding="utf-8")
     for name in ("cambricon_container.py", "cambricon_runtime.py", "cambricon_permissions.py"):
-        (script.parent / name).write_text("# fixture\n", encoding="utf-8")
+        content = ("RUNNER_PROTOCOL = 'magicmind-runner-v2'\n"
+                   if name == "cambricon_container.py" else "# fixture\n")
+        (script.parent / name).write_text(content, encoding="utf-8")
     work_root.mkdir()
     profile = {
         "schema": cc.PROFILE_SCHEMA, "id": "mlu370-fixed",
@@ -1352,7 +1467,10 @@ def test_preflight_rejects_old_runner_files_with_new_deployment_sha_marker(tmp_p
     # Expected digest is generated from the verified release candidate.
     for name in ("cambricon_runner.py", "cambricon_container.py", "cambricon_runtime.py",
                  "cambricon_permissions.py"):
-        (fixture["script"].parent / name).write_text(f"# new candidate {name}\n", encoding="utf-8")
+        content = ("RUNNER_PROTOCOL = 'magicmind-runner-v2'\n"
+                   if name == "cambricon_container.py"
+                   else f"# new candidate {name}\n")
+        (fixture["script"].parent / name).write_text(content, encoding="utf-8")
     candidate = pf.expected_candidate_files_digest(str(installed_root), str(entry))
     assert candidate["ok"] is True and len(candidate["files_digest"]) == 64
     assert candidate["entry_source"] == "verified_candidate_copy"
@@ -1386,6 +1504,21 @@ def test_preflight_rejects_old_runner_files_with_new_deployment_sha_marker(tmp_p
         profile, runner_script=str(fixture["script"]),
         expected_deployment_sha="oldsha", expected_files_digest=old_digest)
     assert accepted["ok"] is True, accepted
+
+
+def test_preflight_rejects_installed_legacy_runner_protocol_that_still_enforces_timeout(tmp_path):
+    pf = _preflight_module()
+    fixture = _preflight_fixture(tmp_path)
+    (fixture["script"].parent / "cambricon_container.py").write_text(
+        "RUNNER_PROTOCOL = 'magicmind-runner-v1'\n", encoding="utf-8")
+    result = pf._installation_identity(
+        fixture["profile"], runner_script=str(fixture["script"]),
+        expected_deployment_sha=None, expected_files_digest=None)
+    reasons = " ".join(result["reasons"])
+    assert result["ok"] is False
+    assert "INSTALLED_RUNNER_PROTOCOL_INCOMPATIBLE:magicmind-runner-v1" in reasons
+    assert result["runner_protocol"] == "magicmind-runner-v1"
+    assert result["expected_runner_protocol"] == "magicmind-runner-v2"
 
 
 def test_preflight_reports_insufficient_work_root_disk_space(tmp_path, monkeypatch):

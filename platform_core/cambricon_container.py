@@ -20,7 +20,8 @@ PROFILE_ENV = "MC_MAGICMIND_CONTAINER_PROFILE"
 PROFILE_SCHEMA = "magicmind-container-profile-v1"
 RUNNER_REQUEST_SCHEMA = "magicmind-runner-request-v1"
 RUNNER_RESPONSE_SCHEMA = "magicmind-runner-response-v1"
-RUNNER_PROTOCOL = "magicmind-runner-v1"
+RUNNER_PROTOCOL = "magicmind-runner-v2"
+LEGACY_RUNNER_PROTOCOLS = frozenset({"magicmind-runner-v1"})
 EXECUTION_AUTHORIZATION_SCHEMA = "magicmind-execution-authorization-v1"
 TASK_ARTIFACTS_RELATIVE = ("task_runtime", "artifacts")
 SDK_VERSION = "1.14.2"
@@ -144,12 +145,14 @@ def validate_profile(raw) -> dict:
     limits = raw.get("limits") or {}
     if not isinstance(limits, dict) or set(limits) - _LIMIT_KEYS:
         raise CambriconContainerError("受控容器资源限制字段无效", reason_code="MAGICMIND_PROFILE_INVALID")
-    normalized_limits = {"timeout_seconds": 600, "cpu": 2, "memory_mb": 4096,
-                         "pids": 256, "disk_mb": 4096}
+    normalized_limits = {"cpu": 2, "memory_mb": 4096, "pids": 256, "disk_mb": 4096}
     for key, value in limits.items():
         if type(value) is not int or value <= 0 or value > 86_400:
             raise CambriconContainerError(f"受控容器资源限制无效：{key}",
                                           reason_code="MAGICMIND_PROFILE_INVALID")
+        # ``timeout_seconds`` is a historical profile field: it is validated
+        # and retained only for profile identity/backward compatibility. It is
+        # never used as an execution deadline for conversion stages.
         normalized_limits[key] = value
     device_policy = raw.get("device_policy") or {"mode": "none"}
     if not isinstance(device_policy, dict) or device_policy.get("mode") != "none" or set(device_policy) != {"mode"}:
@@ -280,13 +283,15 @@ def build_request(*, action: str, profile: dict, request_id: str, project_id: st
                                       reason_code="MAGICMIND_ACTION_REJECTED")
     if not _SAFE_TOKEN.fullmatch(str(request_id or "")):
         raise CambriconContainerError("受控容器请求 ID 无效", reason_code="MAGICMIND_ACTION_REJECTED")
-    limit = min(int(timeout_seconds or profile["limits"]["timeout_seconds"]),
-                int(profile["limits"]["timeout_seconds"]))
+    # Conversion stages have no execution deadline. ``timeout_seconds`` is
+    # accepted only as a legacy call argument and is never sent as a budget.
+    del timeout_seconds
     request = {
-        "schema": RUNNER_REQUEST_SCHEMA, "request_id": request_id, "action": action,
+        "schema": RUNNER_REQUEST_SCHEMA, "protocol": RUNNER_PROTOCOL,
+        "request_id": request_id, "action": action,
         "profile_id": profile["id"], "project_id": str(project_id or ""),
         "job_id": str(job_id or ""), "task_id": str(task_id or ""),
-        "attempt": int(attempt or 0), "timeout_seconds": max(1, limit),
+        "attempt": int(attempt or 0),
     }
     if action in {"build", "inspect"}:
         request["input_rel"] = input_rel
@@ -298,10 +303,11 @@ def build_request(*, action: str, profile: dict, request_id: str, project_id: st
 class UnixSocketRunnerTransport:
     """Minimal one-request-per-connection transport; no Docker access locally.
 
-    Connection/handshake timeout is deliberately separate from the response
-    waiting budget.  A normal compile may legitimately exceed a short connect
-    timeout; the response wait is bounded by the task request's own
-    ``timeout_seconds`` plus a small bounded grace for runner cleanup/JSON I/O.
+    The connect/send handshake stays bounded so a dead socket cannot hang
+    Worker startup.  Once a conversion request is delivered the response wait
+    has no wall-clock deadline: build/inspect may run until it finishes, fails
+    naturally, or is cancelled (client disconnect / explicit stop).  Legacy
+    ``response_grace`` / request ``timeout_seconds`` are deliberately ignored.
     """
 
     def __init__(self, socket_path: str, timeout: float = 5.0, *, response_grace: float = 30.0):
@@ -313,24 +319,16 @@ class UnixSocketRunnerTransport:
         payload = (canonical_json(request) + "\n").encode("utf-8")
         if len(payload) > 65_536:
             raise CambriconContainerError("受控容器请求过大", reason_code="MAGICMIND_ACTION_REJECTED")
-        budget = request.get("timeout_seconds") if isinstance(request, dict) else None
-        if type(budget) is not int or budget < 1:
-            raise CambriconContainerError("受控容器请求缺少有效执行预算", reason_code="MAGICMIND_ACTION_REJECTED")
         client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        waiting_response = False
         try:
             client.settimeout(float(self.timeout))
             client.connect(self.socket_path)
             client.sendall(payload)
-            waiting_response = True
-            deadline = time.monotonic() + float(budget) + float(self.response_grace)
+            # No total response deadline: only peer completion/close ends this.
+            client.settimeout(None)
             chunks = []
             total = 0
             while True:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise socket.timeout("response budget exhausted")
-                client.settimeout(remaining)
                 chunk = client.recv(65_536)
                 if not chunk:
                     break
@@ -347,11 +345,10 @@ class UnixSocketRunnerTransport:
         except CambriconContainerError:
             raise
         except (OSError, socket.timeout, json.JSONDecodeError) as error:
-            timed_out = waiting_response and isinstance(error, (socket.timeout, TimeoutError))
             raise CambriconContainerError(
-                "受控容器执行等待超过任务预算" if timed_out else "受控容器执行入口不可用或握手超时",
-                reason_code="MAGICMIND_RUNNER_TIMEOUT" if timed_out else "MAGICMIND_RUNNER_UNAVAILABLE",
-                solution="请管理员核对受控 runner 服务、Unix Socket 权限、任务执行预算和网络隔离状态。",
+                "受控容器执行入口不可用或握手超时",
+                reason_code="MAGICMIND_RUNNER_UNAVAILABLE",
+                solution="请管理员核对受控 runner 服务、Unix Socket 权限与网络隔离状态。",
             ) from error
         finally:
             client.close()
@@ -394,6 +391,14 @@ class ContainerRunnerClient:
         if not isinstance(response, dict) or response.get("schema") != RUNNER_RESPONSE_SCHEMA:
             raise CambriconContainerError("受控容器 runner 响应格式无效",
                                           reason_code="MAGICMIND_CONTAINER_UNAVAILABLE")
+        if response.get("protocol") != RUNNER_PROTOCOL:
+            raise CambriconContainerError(
+                "受控 MagicMind Runner 协议版本不兼容（可能仍会按旧执行时限终止编译）；"
+                f"实际协议={response.get('protocol') or '未提供'}，期望={RUNNER_PROTOCOL}",
+                reason_code="MAGICMIND_RUNNER_UPGRADE_REQUIRED",
+                solution="请管理员按部署说明同步 Runner 的 platform_core/cambricon_*.py、"
+                         "magicmind-entry.py 与预检工具后重新运行只读预检；不得降级为旧时限运行。",
+            )
         if (response.get("request_id") != request["request_id"]
                 or response.get("action") != action):
             raise CambriconContainerError("受控容器 runner 响应身份不一致",

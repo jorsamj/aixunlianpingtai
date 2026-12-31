@@ -16,7 +16,6 @@
   "runner_socket_gid": 1002,
   "docker_socket_gid": 1003,
   "limits": {
-    "timeout_seconds": 600,
     "cpu": 2,
     "memory_mb": 4096,
     "pids": 256,

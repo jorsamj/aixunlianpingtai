@@ -674,8 +674,7 @@ def compile_model(onnx_path, work, resource, source_trace, run, *, verify_onnx_o
         requests: list[str] = []
         try:
             built = client.call(action="build", input_path=derivative, output_path=output,
-                                job_identity=identity, timeout_seconds=600,
-                                request_log=requests)
+                                job_identity=identity, request_log=requests)
             if built.get("action") != "build" or built.get("fingerprint") != fingerprint:
                 raise _container_error("MagicMind 编译回执与检测环境不一致",
                                        reason_code="MAGICMIND_IDENTITY_CHANGED")
@@ -687,7 +686,7 @@ def compile_model(onnx_path, work, resource, source_trace, run, *, verify_onnx_o
                 raise _container_error("MagicMind 受控容器产物摘要与编译回执不一致",
                                        reason_code="MAGICMIND_IDENTITY_CHANGED")
             inspected = client.call(action="inspect", input_path=output, job_identity=identity,
-                                    timeout_seconds=30, request_log=requests)
+                                    request_log=requests)
             validate_inspect(inspected, output_sha256=output_sha256,
                              error_factory=lambda message, reason_code: _container_error(
                                  message, reason_code=reason_code))
@@ -706,13 +705,13 @@ def compile_model(onnx_path, work, resource, source_trace, run, *, verify_onnx_o
             "runner_protocol": inspected.get("runner_protocol", ""),
         }
     python = configured_python()
-    built = read_receipt(run(sdk_command(python, "build", derivative, output), "MagicMind 编译", 600))
+    built = read_receipt(run(sdk_command(python, "build", derivative, output), "MagicMind 编译", None))
     if built.get("action") != "build" or built.get("fingerprint") != fingerprint:
         raise ValueError("MagicMind 编译回执与检测环境不一致")
     if output.is_symlink() or not output.is_file() or output.stat().st_size <= 0:
         raise ValueError("MagicMind 未生成有效的 MM 模型文件")
     output_sha256 = sha256_file(output)
-    inspected = read_receipt(run(sdk_command(python, "inspect", output), "MagicMind 产物检查", 30))
+    inspected = read_receipt(run(sdk_command(python, "inspect", output), "MagicMind 产物检查", None))
     def native_error(message, **kwargs):
         return ValueError(message)
     validate_inspect(inspected, output_sha256=output_sha256, error_factory=native_error)

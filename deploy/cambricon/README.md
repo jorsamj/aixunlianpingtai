@@ -155,9 +155,31 @@ modify a production service or Docker daemon.
    types: ext2/3/4, xfs, btrfs, tmpfs, overlay, f2fs, zfs, jfs, reiserfs; unknown
    types fail closed with the concrete path), that the installed
    `cambricon_*.py` modules and `entry_script` digest manifest matches when
-   `--expected-files-digest` is supplied, the installed `RUNNER_PROTOCOL`, and
-   that the unit's `ReadWritePaths` covers `work_root`. `DEPLOYMENT_CANDIDATE_SHA`
-   missing or different from `--expected-deployment-sha` fails the check.
+   `--expected-files-digest` is supplied, the installed `RUNNER_PROTOCOL`
+   (must be `magicmind-runner-v2`; an old `magicmind-runner-v1` Runner that
+   still terminates conversion at a configured timeout fails with
+   `INSTALLED_RUNNER_PROTOCOL_INCOMPATIBLE:magicmind-runner-v1`, and the new
+   Worker maps its response to `MAGICMIND_RUNNER_UPGRADE_REQUIRED` instead of
+   silently falling back to the old limit), and that the unit's
+   `ReadWritePaths` covers `work_root`. `DEPLOYMENT_CANDIDATE_SHA` missing or
+   different from `--expected-deployment-sha` fails the check.
+
+   Conversion execution has no wall-clock timeout. Old profiles that still
+   contain `limits.timeout_seconds` are accepted and preserved only as legacy
+   metadata for profile identity; that value is never used as a build/inspect
+   deadline. New requests omit `timeout_seconds`. The Worker/Runner connection
+   handshake, request-line read, status queries, locks and cancellation/cleanup
+   remain bounded; once a build/inspect request is delivered the response wait
+   has no total deadline and ends only on completion, real failure, nonzero
+   process exit, explicit cancellation/client disconnect, or service stop.
+   Production sync must update all of
+   `platform_core/cambricon_runner.py`, `platform_core/cambricon_container.py`,
+   `platform_core/cambricon_runtime.py`,
+   `platform_core/cambricon_permissions.py`,
+   `tools/cambricon_runner_preflight.py`,
+   `tools/cambricon_prepare_public_root.py` and the fixed
+   `magicmind-entry.py`, then rewrite `DEPLOYMENT_CANDIDATE_SHA` and pass the
+   candidate-derived `--expected-files-digest`.
 
    The preflight only reads files and reports JSON; it does not modify the
    profile, socket, Docker daemon or service. It distinguishes and validates:

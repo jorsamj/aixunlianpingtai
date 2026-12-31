@@ -394,6 +394,25 @@ def _sha256_file(path: Path) -> str:
 
 _RUNNER_MODULE_FILES = ("cambricon_runner.py", "cambricon_container.py",
                         "cambricon_runtime.py", "cambricon_permissions.py")
+EXPECTED_RUNNER_PROTOCOL = "magicmind-runner-v2"
+
+
+def _installed_runner_protocol(runner_script: str) -> str:
+    """Read RUNNER_PROTOCOL from the actual installed module (isolated interpreter)."""
+    import subprocess
+
+    root = str(Path(runner_script).resolve().parent.parent)
+    code = ("import sys; sys.path.insert(0, sys.argv[1]); "
+            "from platform_core.cambricon_container import RUNNER_PROTOCOL; print(RUNNER_PROTOCOL)")
+    completed = subprocess.run([sys.executable, "-I", "-c", code, root],
+                               capture_output=True, text=True, encoding="utf-8",
+                               errors="replace", timeout=10)
+    if completed.returncode != 0:
+        raise RuntimeError((completed.stderr or completed.stdout or "protocol read failed").strip()[:300])
+    lines = [line.strip() for line in completed.stdout.splitlines() if line.strip()]
+    if not lines:
+        raise RuntimeError("installed runner protocol missing")
+    return lines[-1]
 
 
 def _manifest_digest(files: dict) -> str:
@@ -462,10 +481,16 @@ def _installation_identity(profile: dict, *, runner_script: str,
         else:
             files[label] = _sha256_file(path)
     try:
-        from platform_core.cambricon_container import RUNNER_PROTOCOL
-        result["runner_protocol"] = RUNNER_PROTOCOL
+        installed_protocol = _installed_runner_protocol(runner_script)
     except Exception as error:  # noqa: BLE001
         result["reasons"].append(f"INSTALLED_PROTOCOL_UNREADABLE:{type(error).__name__}")
+    else:
+        result["runner_protocol"] = installed_protocol
+        result["expected_runner_protocol"] = EXPECTED_RUNNER_PROTOCOL
+        if installed_protocol != EXPECTED_RUNNER_PROTOCOL:
+            result["reasons"].append(
+                f"INSTALLED_RUNNER_PROTOCOL_INCOMPATIBLE:{installed_protocol}:"
+                f"expected={EXPECTED_RUNNER_PROTOCOL}")
     manifest = _manifest_digest(files)
     result.update(files=files, files_digest=manifest,
                   expected_files_digest=expected_files_digest or "",
