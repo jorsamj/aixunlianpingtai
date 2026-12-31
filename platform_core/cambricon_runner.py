@@ -26,15 +26,16 @@ from pathlib import Path
 from platform_core.cambricon_container import (
     ARCH, BOARD, EXECUTION_AUTHORIZATION_SCHEMA, PRECISION, PROBE_TIMEOUT_SECONDS, PROFILE,
     RUNNER_PROTOCOL, RUNNER_REQUEST_SCHEMA, RUNNER_RESPONSE_SCHEMA, SDK_VERSION,
-    TASK_ARTIFACTS_RELATIVE, CambriconContainerError, canonical_json,
-    load_profile, parse_receipt,
+    TASK_ARTIFACTS_RELATIVE, MAGICMIND_OUTPUT_NAME, MAGICMIND_LEGACY_INSPECT_NAMES,
+    CambriconContainerError, canonical_json, load_profile, parse_receipt,
 )
 
 _SAFE_ID = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
 _SAFE_TOKEN = re.compile(r"^[A-Za-z0-9_-]{8,120}$")
 _ATTEMPT_FILE = re.compile(r"^attempt-([1-9][0-9]*)\.json$")
-_INPUT_NAMES = {"build": "magicmind-input.onnx", "inspect": "mlu370-s4-fp16.mm_model"}
-_OUTPUT_NAME = "mlu370-s4-fp16.mm_model"
+_INPUT_NAMES = {"build": "magicmind-input.onnx", "inspect": MAGICMIND_OUTPUT_NAME}
+_INSPECT_NAMES = frozenset({MAGICMIND_OUTPUT_NAME}) | MAGICMIND_LEGACY_INSPECT_NAMES
+_OUTPUT_NAME = MAGICMIND_OUTPUT_NAME
 _TERMINAL_JOB_STATUSES = frozenset({
     "done", "failed", "stopped", "cancelled", "blocked_by_hardware", "blocked_by_environment",
 })
@@ -274,7 +275,8 @@ def validate_request(request: dict, profile: dict, *, caller_uid: int | None = N
     if input_parts[:6] != required_prefix:
         raise RunnerRejected("受控 runner 输入路径不在授权任务工作目录内",
                              reason_code="MAGICMIND_PATH_REJECTED")
-    if input_parts[-1] != _INPUT_NAMES[action]:
+    allowed_input_names = _INSPECT_NAMES if action == "inspect" else {_INPUT_NAMES[action]}
+    if input_parts[-1] not in allowed_input_names:
         raise RunnerRejected("受控 runner 输入文件名不在白名单内", reason_code="MAGICMIND_PATH_REJECTED")
     work_root = Path(profile["work_root"]).resolve()
     try:

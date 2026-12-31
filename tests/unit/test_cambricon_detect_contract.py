@@ -333,7 +333,7 @@ def test_compile_model_binds_contract_and_rejects_inspect_contract_mismatch(tmp_
     def fake_run(command, *args, **kwargs):
         action = command[3]
         if action == "build":
-            (work1 / "mlu370-s4-fp16.mm_model").write_bytes(b"mm-model")
+            (work1 / "mlu370-s4-fp16.magicmind").write_bytes(b"mm-model")
             return json.dumps(build_facts)
         return json.dumps(inspect_facts)
 
@@ -353,7 +353,7 @@ def test_compile_model_binds_contract_and_rejects_inspect_contract_mismatch(tmp_
     mismatch = {**inspect_facts, "input_shape": [1, 3, 800, 800]}
     def fake_run2(command, *args, **kwargs):
         if command[3] == "build":
-            (work2 / "mlu370-s4-fp16.mm_model").write_bytes(b"mm-model")
+            (work2 / "mlu370-s4-fp16.magicmind").write_bytes(b"mm-model")
             return json.dumps(build_facts)
         return json.dumps(mismatch)
     with pytest.raises(ValueError, match="反序列化回执"):

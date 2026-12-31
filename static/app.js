@@ -8589,7 +8589,7 @@ window.editModelConfigV35 = window.editModelConfigV35 || ((id)=>window.openModel
   const write416=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}};
   const targetKind416=t=>({onnx:'ultralytics',paddle_inference:'paddle',tensorrt:'tensorrt',sophon:'sophon',ascend:'ascend',rockchip:'rockchip'}[t]||t);
   const targetLabel416=t=>({onnx:'通用 ONNX',paddle_inference:'Paddle Inference',tensorrt:'NVIDIA TensorRT',ascend:'华为 Atlas / Ascend',rockchip:'瑞芯微 RKNN',sophon:'算能 Sophon',cambricon:'寒武纪 MagicMind'})[t]||t;
-  const targetOutput416=t=>({onnx:'输出 .onnx',paddle_inference:'输出 .pdmodel / .pdiparams',tensorrt:'输出 .engine',ascend:'输出 .om',rockchip:'输出 .rknn',sophon:'输出 .bmodel',cambricon:'输出 .mm_model'})[t]||'生成部署产物';
+  const targetOutput416=t=>({onnx:'输出 .onnx',paddle_inference:'输出 .pdmodel / .pdiparams',tensorrt:'输出 .engine',ascend:'输出 .om',rockchip:'输出 .rknn',sophon:'输出 .bmodel',cambricon:'输出 .magicmind'})[t]||'生成部署产物';
   const statusLabel416=s=>({ready:'可用',missing:'不可用',unchecked:'未检测',configured:'待检测'}[s]||s||'未知');
   const matching416=(rows,t)=>(rows||[]).filter(x=>(x.targets||[]).includes(t)||String(x.kind||'').toLowerCase()===targetKind416(t));
   async function resources416(){return window.loadVersionConversionResources428(false)}

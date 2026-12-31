@@ -94,10 +94,10 @@ _MISSING = object()
 def _build_request(profile, work, root, *, project="p1", job="job12345", task="job12345",
                    attempt=2, action="build", input_name=None, request_id=None):
     request_id = request_id or ("mm_" + "a" * 32)
-    input_name = input_name or ("magicmind-input.onnx" if action == "build" else "mlu370-s4-fp16.mm_model")
+    input_name = input_name or ("magicmind-input.onnx" if action == "build" else "mlu370-s4-fp16.magicmind")
     input_file = work / input_name
     input_file.write_bytes(b"onnx-input" if action == "build" else b"mm-model")
-    output_rel = (work / ".magicmind-runner" / request_id / "mlu370-s4-fp16.mm_model"
+    output_rel = (work / ".magicmind-runner" / request_id / "mlu370-s4-fp16.magicmind"
                   ).relative_to(root).as_posix()
     return cc.build_request(
         action=action, profile=profile, request_id=request_id,
@@ -241,7 +241,7 @@ def test_runner_image_identity_and_execute_timeout_cancel_audit(tmp_path):
             if item == "--mount" and "dst=/work/output" in command[index + 1]:
                 output_dir = Path(command[index + 1].split("src=", 1)[1].split(",", 1)[0])
         assert output_dir is not None
-        (output_dir / "mlu370-s4-fp16.mm_model").write_bytes(b"built-model")
+        (output_dir / "mlu370-s4-fp16.magicmind").write_bytes(b"built-model")
         return 0, _receipt("build"), ""
 
     ok = cr.execute_request(request, profile, **auth,
@@ -294,7 +294,7 @@ def test_runner_client_validates_receipt_identity_and_atomically_adopts_output(t
     }), encoding="utf-8")
     input_file = work / "magicmind-input.onnx"
     input_file.write_bytes(b"onnx-input")
-    output_file = work / "mlu370-s4-fp16.mm_model"
+    output_file = work / "mlu370-s4-fp16.magicmind"
     captured = []
 
     def transport(request):
@@ -577,7 +577,7 @@ def test_runner_build_and_inspect_accept_current_task_and_jar_missing_task_attem
                 if item == "--mount" and "dst=/work/output" in command[index + 1]:
                     output_dir = Path(command[index + 1].split("src=", 1)[1].split(",", 1)[0])
             assert output_dir is not None
-            (output_dir / "mlu370-s4-fp16.mm_model").write_bytes(b"built-model")
+            (output_dir / "mlu370-s4-fp16.magicmind").write_bytes(b"built-model")
         return 0, _receipt(action), ""
 
     result = cr.execute_request(
@@ -805,7 +805,7 @@ def test_cambricon_native_compile_model_has_no_execution_timeout(tmp_path, monke
     def fake_run(command, stage, timeout):
         seen.append((stage, timeout))
         if "build" in command:
-            (work / "mlu370-s4-fp16.mm_model").write_bytes(b"native-model")
+            (work / "mlu370-s4-fp16.magicmind").write_bytes(b"native-model")
             return mm.SDK_RECEIPT + json.dumps({
                 "profile": mm.PROFILE, "version": mm.VERSION, "action": "build",
                 "fingerprint": "f" * 64})
@@ -1037,7 +1037,7 @@ def test_runner_client_rejects_old_protocol_runner_with_upgrade_required(tmp_pat
     }), encoding="utf-8")
     input_file = work / "magicmind-input.onnx"
     input_file.write_bytes(b"onnx-input")
-    output_file = work / "mlu370-s4-fp16.mm_model"
+    output_file = work / "mlu370-s4-fp16.magicmind"
 
     def old_runner_transport(request):
         assert "timeout_seconds" not in request
@@ -1236,7 +1236,7 @@ def test_runner_rejects_os_chown_failure_before_executor(tmp_path, monkeypatch):
 def test_runner_secures_artifact_permissions_and_rejects_bad_owner(tmp_path, monkeypatch):
     profile = _profile(tmp_path)
     work, _, _ = _authorized_work(tmp_path, profile, attempt=2)
-    artifact = work / ".magicmind-runner" / "mm_request123" / "mlu370-s4-fp16.mm_model"
+    artifact = work / ".magicmind-runner" / "mm_request123" / "mlu370-s4-fp16.magicmind"
     artifact.parent.mkdir(parents=True)
     artifact.write_bytes(b"built-model")
     calls = []
@@ -1401,7 +1401,8 @@ def _preflight_fixture(tmp_path):
     for path in (entry, docker, runner_python):
         path.write_text("# fixture\n", encoding="utf-8")
     script.write_text("# fixture\n", encoding="utf-8")
-    for name in ("cambricon_container.py", "cambricon_runtime.py", "cambricon_permissions.py"):
+    for name in ("cambricon_container.py", "cambricon_runtime.py", "cambricon_permissions.py",
+                 "cambricon_artifact.py"):
         content = ("RUNNER_PROTOCOL = 'magicmind-runner-v2'\n"
                    if name == "cambricon_container.py" else "# fixture\n")
         (script.parent / name).write_text(content, encoding="utf-8")
@@ -1538,7 +1539,7 @@ def test_preflight_rejects_old_runner_files_with_new_deployment_sha_marker(tmp_p
     entry = Path(profile["entry_script"])
     # Expected digest is generated from the verified release candidate.
     for name in ("cambricon_runner.py", "cambricon_container.py", "cambricon_runtime.py",
-                 "cambricon_permissions.py"):
+                 "cambricon_permissions.py", "cambricon_artifact.py"):
         content = ("RUNNER_PROTOCOL = 'magicmind-runner-v2'\n"
                    if name == "cambricon_container.py"
                    else f"# new candidate {name}\n")

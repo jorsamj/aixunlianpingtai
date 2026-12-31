@@ -839,8 +839,9 @@ def cleanup_attempt_request_dirs(work_dir: Path, profile: dict, attempt: int) ->
         if info.st_uid != uid:
             result["retained"].append({"request_id": request_id, "reason": "owner_mismatch"})
             continue
+        from .cambricon_artifact import MAGICMIND_OUTPUT_NAME
         if any(item.is_symlink() or not item.is_file()
-               or item.name != "mlu370-s4-fp16.mm_model" for item in leftovers):
+               or item.name != MAGICMIND_OUTPUT_NAME for item in leftovers):
             result["retained"].append({"request_id": request_id, "reason": "unexpected_content"})
             continue
         try:

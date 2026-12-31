@@ -385,9 +385,9 @@ def test_request_directory_cleanup_uses_recorded_request_identity_only(tmp_path,
     id_one = "mm_" + "1" * 32
     id_two = "mm_" + "2" * 32
     id_foreign = "mm_" + "3" * 32
-    for request_id, name in ((id_one, "mlu370-s4-fp16.mm_model"),
-                             (id_two, "mlu370-s4-fp16.mm_model"),
-                             (id_foreign, "mlu370-s4-fp16.mm_model")):
+    for request_id, name in ((id_one, "mlu370-s4-fp16.magicmind"),
+                             (id_two, "mlu370-s4-fp16.magicmind"),
+                             (id_foreign, "mlu370-s4-fp16.magicmind")):
         child = runner_root / request_id
         child.mkdir()
         (child / name).write_bytes(b"x")

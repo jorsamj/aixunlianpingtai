@@ -603,7 +603,7 @@ watch(formSignature,scheduleResolve);
       <div v-if="target==='cambricon'" class="magicmind-profile">
        <strong>MLU370-S4 离线编译</strong>
        <span>YOLO11s 单类检测 · 640 × 640 · 批量 1</span>
-       <span>FP16 编译 · FP32 输入与输出 · 生成 .mm_model</span>
+       <span>FP16 编译 · FP32 输入与输出 · 生成 .magicmind</span>
        <small>产物可归档下载，板端推理与正式交付仍需验证。</small>
        <router-link v-if="!cambriconChoices.length" :to="{name:'conversion-environment',params:{projectId}}">
         查看转换资源与重新检测

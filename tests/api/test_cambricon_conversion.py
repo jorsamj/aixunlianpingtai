@@ -165,7 +165,7 @@ def test_magicmind_worker_records_reloaded_model_and_keeps_board_gate(tmp_path, 
         if action == "build":
             assert command[-2].endswith("magicmind-input.onnx")
             if sdk_result != "no_output":
-                (cwd / "mlu370-s4-fp16.mm_model").write_bytes(b"isolated MagicMind SDK stub")
+                (cwd / "mlu370-s4-fp16.magicmind").write_bytes(b"isolated MagicMind SDK stub")
         else:
             assert action == "inspect"
             facts.update(deserialized=True, input_shape=mm.INPUT_SHAPE, output_shape=mm.OUTPUT_SHAPE)
@@ -180,7 +180,7 @@ def test_magicmind_worker_records_reloaded_model_and_keeps_board_gate(tmp_path, 
             worker.main()
         failure = json.loads(job_file.read_text(encoding="utf-8"))
         assert failure["status"] == "failed" and failure["error_code"] == "MAGICMIND_CONTRACT_REJECTED"
-        assert not (tmp_path / "artifacts" / "mlu370-s4-fp16.mm_model").exists()
+        assert not (tmp_path / "artifacts" / "mlu370-s4-fp16.magicmind").exists()
         assert not (tmp_path / "artifacts" / "manifest.json").exists()
         return
     worker.main()
@@ -189,7 +189,7 @@ def test_magicmind_worker_records_reloaded_model_and_keeps_board_gate(tmp_path, 
     assert job["execution_evidence"]["magicmind"]["deserialized"] is True
     assert job["runtime_verified"] is False
     assert conversion_outcome(job).value == "BLOCKED_BY_HARDWARE"
-    artifact = tmp_path / "artifacts" / "mlu370-s4-fp16.mm_model"
+    artifact = tmp_path / "artifacts" / "mlu370-s4-fp16.magicmind"
     assert artifact.is_file()
     quality = delivery_artifact_quality_preflight(
         data_dir=tmp_path, artifact={"target": "cambricon", "source_path": str(artifact),

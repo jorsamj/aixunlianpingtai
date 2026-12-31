@@ -207,7 +207,7 @@ attempt = {int(attempt)}
 work = root / 'projects' / project_id / 'deployment' / 'jobs' / job_id / 'work'
 request_id = {request_id!r}
 input_rel = (work / 'magicmind-input.onnx').relative_to(root).as_posix()
-output_rel = (work / '.magicmind-runner' / request_id / 'mlu370-s4-fp16.mm_model').relative_to(root).as_posix()
+output_rel = (work / '.magicmind-runner' / request_id / 'mlu370-s4-fp16.magicmind').relative_to(root).as_posix()
 request = cc.build_request(action='build', profile=profile, request_id=request_id,
     project_id=project_id, job_id=job_id, task_id=job_id, attempt=attempt,
     input_rel=input_rel, output_rel=output_rel,
@@ -259,7 +259,7 @@ request_id = {request_id!r}
 request = cc.build_request(action='build', profile=profile, request_id=request_id,
     project_id=project_id, job_id=job_id, task_id=job_id, attempt=attempt,
     input_rel=(work / 'magicmind-input.onnx').relative_to(root).as_posix(),
-    output_rel=(work / '.magicmind-runner' / request_id / 'mlu370-s4-fp16.mm_model').relative_to(root).as_posix(),
+    output_rel=(work / '.magicmind-runner' / request_id / 'mlu370-s4-fp16.magicmind').relative_to(root).as_posix(),
     timeout_seconds=min(30, profile['limits']['timeout_seconds']))
 try:
     cr.validate_request(request, profile, caller_uid=2000, allowed_uids={{2000}})
@@ -279,7 +279,7 @@ def _container_write_artifact(output_dir: Path) -> dict:
     code = f"""
 import hashlib, json, os
 from pathlib import Path
-path = Path({str(output_dir)!r}) / 'mlu370-s4-fp16.mm_model'
+path = Path({str(output_dir)!r}) / 'mlu370-s4-fp16.magicmind'
 path.write_bytes(b'isolated-fake-mm-model')
 print(json.dumps({{'pid': os.getpid(), 'uid': os.geteuid(), 'gid': os.getegid(),
                    'groups': os.getgroups(), 'sha256': hashlib.sha256(path.read_bytes()).hexdigest(),
@@ -317,8 +317,8 @@ def _worker_receive(work: Path, request_id: str, expected_sha: str) -> dict:
 import hashlib, json, os, sys
 from pathlib import Path
 root = Path({str(work)!r}) / '.magicmind-runner'
-runner_output = root / {request_id!r} / 'mlu370-s4-fp16.mm_model'
-final_output = Path({str(work)!r}) / 'mlu370-s4-fp16.mm_model'
+runner_output = root / {request_id!r} / 'mlu370-s4-fp16.magicmind'
+final_output = Path({str(work)!r}) / 'mlu370-s4-fp16.magicmind'
 if runner_output.is_symlink() or not runner_output.is_file():
     raise SystemExit('runner output missing')
 sha = hashlib.sha256(runner_output.read_bytes()).hexdigest()
@@ -643,7 +643,7 @@ def main(argv=None) -> int:
         runner = _runner_validate(runtime_parent, profile_file, "p1", "joba1111", 1, request_id_a)
         _worker_record_request(runtime_parent, work_a, 1, request_id_a)
         output_dir = Path(runner["output_dir"])
-        artifact = output_dir / "mlu370-s4-fp16.mm_model"
+        artifact = output_dir / "mlu370-s4-fp16.magicmind"
         report["runner_job_a"] = {"process": runner, "request_dir": _snapshot(output_dir),
                                   "handoff_root": _snapshot(work_a / ".magicmind-runner")}
         if not (runner["has_pull_never"] and runner["has_user_mapping"]):
@@ -685,7 +685,7 @@ def main(argv=None) -> int:
         output_dir_b = Path(runner_b["output_dir"])
         writer_b = _container_write_artifact(output_dir_b)
         secured_b = _runner_secure_and_hash(runtime_parent, profile_file,
-                                            output_dir_b / "mlu370-s4-fp16.mm_model", work_root)
+                                            output_dir_b / "mlu370-s4-fp16.magicmind", work_root)
         received_b = _worker_receive(work_b, request_id_b, writer_b["sha256"])
         revoked_b = _worker_revoke(runtime_parent, profile_file, job_b["receipt"], work_b)
         report["job_b_completed_after_a"] = {"runner": runner_b, "received": received_b,

@@ -155,7 +155,7 @@ _DELIVERABLE_SUFFIXES: dict[str, frozenset[str]] = {
     "tensorrt": frozenset({".engine"}),
     "sophon": frozenset({".bmodel"}),
     "ascend": frozenset({".om"}),
-    "cambricon": frozenset({".mm_model"}),
+    "cambricon": frozenset({".magicmind", ".mm_model", ".mm"}),
 }
 
 
@@ -2606,12 +2606,7 @@ class ModelArtifactService:
                 if raw:
                     output_path = Path(raw).expanduser()
                     if _is_conversion_deliverable(target, output_path):
-                        candidates.append((
-                            "conversion",
-                            target,
-                            output_path,
-                            str(job.get("id") or ""),
-                            {
+                        candidate_metadata = {
                                 **model_metadata(self.data_dir, version, params, algorithm=algorithm),
                                 "chip_code": chip,
                                 "requested_parameters": dict(job.get("requested_params") or {}),
@@ -2632,7 +2627,12 @@ class ModelArtifactService:
                                     if job.get("remote_job_id")
                                     and (output_path.parent / "manifest.json").is_file() else ""
                                 )),
-                            },
+                        }
+                        if target == "cambricon":
+                            candidate_metadata["magicmind_job_evidence"] = dict(job.get("execution_evidence") or {})
+                        candidates.append((
+                            "conversion", target, output_path, str(job.get("id") or ""),
+                            candidate_metadata,
                         ))
         seen: set[tuple[str, str, str]] = set()
         result: list[dict[str, Any]] = []
@@ -2762,6 +2762,23 @@ class ModelArtifactService:
                         if metadata.get("manifest_integrity_status") in {"unverified", ""}
                         else "Manifest的不可变摘要或 source_manifest 与真实产物/源模型不匹配，未采信其模型IO信息"
                     )
+            if target == "cambricon":
+                from .cambricon_artifact import verify_magicmind_artifact
+                if (not isinstance(metadata.get("execution_evidence"), Mapping)
+                        and isinstance(metadata.get("magicmind_job_evidence"), Mapping)):
+                    metadata["execution_evidence"] = dict(metadata["magicmind_job_evidence"])
+                candidate = {
+                    "target": target, "chip_code": str(metadata.get("chip_code") or "").strip().lower(),
+                    "file_name": path.name, "source_path": str(path),
+                    "sha256": digest, "size_bytes": path.stat().st_size, "metadata": metadata,
+                }
+                verdict = verify_magicmind_artifact(candidate)
+                metadata.pop("magicmind_job_evidence", None)
+                if not verdict["valid"]:
+                    continue
+                metadata["magicmind_format"] = {
+                    key: verdict[key] for key in ("valid", "suffix", "legacy", "format", "chip")
+                }
             chip_code = str(metadata.get("chip_code") or "").strip().lower()
             artifact_id = hashlib.sha256(
                 f"{project_id}:{algorithm_id}:{version_id}:{target}:{chip_code}:{digest}".encode("utf-8")

@@ -1647,9 +1647,26 @@ def _business_material_by_name(project_id, stored_name):
     return matches[0] if len(matches) == 1 else None
 
 
+def _magicmind_business_path_allowed(path, *, job=None, sha256=''):
+    """Only evidenced MagicMind files may enter public file records via job outputs."""
+    from platform_core.cambricon_artifact import MAGICMIND_SUFFIXES, verify_magicmind_artifact
+    candidate_path = Path(str(path or ''))
+    if candidate_path.suffix.lower() not in MAGICMIND_SUFFIXES:
+        return True
+    job = job if isinstance(job, dict) else {}
+    params = job.get('params') if isinstance(job.get('params'), dict) else {}
+    artifact = {
+        'file_name': candidate_path.name, 'source_path': str(candidate_path),
+        'target': job.get('target'), 'chip_code': params.get('chip'),
+        'sha256': str(sha256 or ''), 'metadata': {'execution_evidence': job.get('execution_evidence')},
+    }
+    return bool(verify_magicmind_artifact(artifact, job=job)['valid'])
+
+
 def _business_file_records(project_id, kind, identifier):
     """Project existing owners only; directory entries never register public bytes."""
     from platform_core.business_files import _read, _plain
+    from platform_core.cambricon_artifact import MAGICMIND_SUFFIXES
     root = project_dir(project_id)
     def record(path, digest='', alias=None):
         row = {'project_id': project_id, 'path': str(path), 'sha256': digest}
@@ -1662,10 +1679,14 @@ def _business_file_records(project_id, kind, identifier):
             for version in algorithm.get('versions') or []:
                 for output in version.get('exported_models') or []:
                     if isinstance(output, dict) and output.get('path') and output.get('sha256'):
+                        if Path(str(output['path'])).suffix.lower() in MAGICMIND_SUFFIXES:
+                            continue
                         yield record(output['path'], output['sha256'])
                 for field in ('stored_path', 'best_path', 'last_path'):
                     path = str(version.get(field) or '')
                     if path:
+                        if Path(path).suffix.lower() in MAGICMIND_SUFFIXES:
+                            continue
                         alias = f"versions/{algorithm['id']}/{version['id']}/{Path(path).name}"
                         digest = str(version.get('sha256') or version.get('model_sha256') or '')
                         if identifier == alias and Path(path).is_file():
@@ -1678,11 +1699,19 @@ def _business_file_records(project_id, kind, identifier):
                 job = _read(metadata, DATA_DIR)
                 if job.get('project_id', project_id) != project_id:
                     continue
+                job_evidence = job.get('execution_evidence') if isinstance(job.get('execution_evidence'), dict) else {}
+                job_magicmind = job_evidence.get('magicmind') if isinstance(job_evidence.get('magicmind'), dict) else {}
                 for path in job.get('models') or []:
                     if isinstance(path, str):
+                        if Path(path).suffix.lower() in MAGICMIND_SUFFIXES and not _magicmind_business_path_allowed(
+                                path, job=job, sha256=str(job_magicmind.get('artifact_sha256') or '')):
+                            continue
                         yield record(path)
                 for output in list(job.get('outputs') or []) + list(job.get('exported_models') or []):
                     if isinstance(output, dict) and output.get('path'):
+                        if Path(str(output['path'])).suffix.lower() in MAGICMIND_SUFFIXES and not _magicmind_business_path_allowed(
+                                output['path'], job=job, sha256=str(output.get('sha256') or '')):
+                            continue
                         yield record(output['path'], str(output.get('sha256') or ''))
         if (DATA_DIR / 'model_artifacts' / 'artifacts.sqlite3').is_file():
             from platform_core.model_artifacts import ModelArtifactRepository
@@ -1709,6 +1738,9 @@ def _business_file_records(project_id, kind, identifier):
         if job.get('status') in {'done', 'blocked_by_hardware'}:
             for item in job.get('outputs') or []:
                 if isinstance(item, dict) and item.get('path'):
+                    if Path(str(item['path'])).suffix.lower() in MAGICMIND_SUFFIXES and not _magicmind_business_path_allowed(
+                            item['path'], job=job, sha256=str(item.get('sha256') or '')):
+                        continue
                     yield record(item['path'], str(item.get('sha256') or ''))
         elif job.get('status') == 'candidate_ready':
             from platform_core.deployment.sophon_candidate import candidate_download_records
@@ -1850,38 +1882,6 @@ def _material_governance_actor(request: Request, project_id: str) -> Dict[str, A
 
 
 MIGRATION_CENTER_OPERATORS_ENV = 'MC_MIGRATION_CENTER_OPERATORS'
-
-
-def _migration_center_operator(request: Request) -> str:
-    """Operator-only history migration; login alone is not an admin grant.
-
-    The existing deployment has no role system, so authorization is an explicit
-    environment allowlist of verified usernames. An empty allowlist refuses every
-    real account (the isolated test harness keeps its server-controlled bypass).
-    """
-    claims = getattr(request.state, 'changlian_user', None)
-    if claims is None:
-        claims = _verify_browser_session(request.cookies.get(SESSION_COOKIE_NAME, ''))
-    actor_id = str((claims or {}).get('username') or '').strip()
-    if not actor_id:
-        if _auth_test_bypass_enabled():
-            return 'isolated-test'
-        raise HTTPException(401, detail={'code': 'AUTH_REQUIRED', 'message': '请先登录平台后执行历史数据迁移'})
-    allowed = {
-        value.strip()
-        for value in os.environ.get(MIGRATION_CENTER_OPERATORS_ENV, '').split(',')
-        if value.strip()
-    }
-    if actor_id not in allowed:
-        raise HTTPException(403, detail={
-            'code': 'MIGRATION_CENTER_OPERATOR_REQUIRED',
-            'message': '当前账号没有历史数据迁移与权威切换的运维授权',
-        })
-    return actor_id
-
-
-def save_project(project: Dict[str, Any]):
-    project["updated_at"] = now_iso()
 EXTERNAL_PUBLISH_OPERATORS_ENV = 'MC_EXTERNAL_PUBLISH_OPERATORS'
 
 
@@ -1923,6 +1923,38 @@ def _external_publish_actor(request: Request, project_id: str) -> Dict[str, Any]
         else:
             raise HTTPException(401, detail={'code': 'AUTH_REQUIRED', 'message': '请先登录平台后再确认转换风险'})
     return {'actor_id': _authorize_external_publish_actor(actor_id, project_id)}
+
+
+def _migration_center_operator(request: Request) -> str:
+    """Operator-only history migration; login alone is not an admin grant.
+
+    The existing deployment has no role system, so authorization is an explicit
+    environment allowlist of verified usernames. An empty allowlist refuses every
+    real account (the isolated test harness keeps its server-controlled bypass).
+    """
+    claims = getattr(request.state, 'changlian_user', None)
+    if claims is None:
+        claims = _verify_browser_session(request.cookies.get(SESSION_COOKIE_NAME, ''))
+    actor_id = str((claims or {}).get('username') or '').strip()
+    if not actor_id:
+        if _auth_test_bypass_enabled():
+            return 'isolated-test'
+        raise HTTPException(401, detail={'code': 'AUTH_REQUIRED', 'message': '请先登录平台后执行历史数据迁移'})
+    allowed = {
+        value.strip()
+        for value in os.environ.get(MIGRATION_CENTER_OPERATORS_ENV, '').split(',')
+        if value.strip()
+    }
+    if actor_id not in allowed:
+        raise HTTPException(403, detail={
+            'code': 'MIGRATION_CENTER_OPERATOR_REQUIRED',
+            'message': '当前账号没有历史数据迁移与权威切换的运维授权',
+        })
+    return actor_id
+
+
+def save_project(project: Dict[str, Any]):
+    project["updated_at"] = now_iso()
     meta_path = project_dir(project["id"]) / "meta.json"
     with FileLock(str(PROJECTS_FILE) + ".lock", timeout=60):
         with FileLock(str(meta_path) + ".lock", timeout=60):
@@ -12019,6 +12051,7 @@ def _conversion_management_service() -> ConversionManagementService:
         _DEPLOY_RESOURCES_WRITE_LOCK=lambda: _DEPLOY_RESOURCES_WRITE_LOCK,
         _algorithm_version_reference_fence=lambda *args, **kwargs: _algorithm_version_reference_fence(*args, **kwargs),
         _authorize_business_file_project=lambda *args, **kwargs: _authorize_business_file_project(*args, **kwargs),
+        _authorize_external_publish_actor=lambda *args, **kwargs: _authorize_external_publish_actor(*args, **kwargs),
         _builtin_deploy_resource_cache_meta=lambda *args, **kwargs: _builtin_deploy_resource_cache_meta(*args, **kwargs),
         _known_builtin_deploy_resources=lambda: _known_builtin_deploy_resources(),
         _builtin_deploy_resources=lambda *args, **kwargs: _builtin_deploy_resources(*args, **kwargs),
@@ -12051,7 +12084,6 @@ def _conversion_management_service() -> ConversionManagementService:
         _write_export_json=lambda *args, **kwargs: _write_export_json(*args, **kwargs),
         _write_export_text=lambda *args, **kwargs: _write_export_text(*args, **kwargs),
         _write_job_json=lambda *args, **kwargs: _write_job_json(*args, **kwargs),
-        _authorize_external_publish_actor=lambda *args, **kwargs: _authorize_external_publish_actor(*args, **kwargs),
         _zip_dir=lambda *args, **kwargs: _zip_dir(*args, **kwargs),
         algorithm_presentation_store=lambda *args, **kwargs: algorithm_presentation_store(*args, **kwargs),
         algorithm_repository=lambda *args, **kwargs: algorithm_repository(*args, **kwargs),

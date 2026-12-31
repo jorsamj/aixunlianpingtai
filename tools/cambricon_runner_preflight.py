@@ -393,7 +393,8 @@ def _sha256_file(path: Path) -> str:
 
 
 _RUNNER_MODULE_FILES = ("cambricon_runner.py", "cambricon_container.py",
-                        "cambricon_runtime.py", "cambricon_permissions.py")
+                        "cambricon_runtime.py", "cambricon_permissions.py",
+                        "cambricon_artifact.py")
 EXPECTED_RUNNER_PROTOCOL = "magicmind-runner-v2"
 
 

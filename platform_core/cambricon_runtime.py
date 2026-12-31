@@ -12,6 +12,8 @@ import subprocess
 import sys
 import uuid
 
+from .cambricon_artifact import MAGICMIND_OUTPUT_NAME
+
 
 BOARD = "mlu370-s4"
 ARCH = "mtp_372"
@@ -608,7 +610,7 @@ def compile_model(onnx_path, work, resource, source_trace, run, *, verify_onnx_o
     from .detect_contract import contract_digest
 
     derivative = work / "magicmind-input.onnx"
-    output = work / "mlu370-s4-fp16.mm_model"
+    output = work / MAGICMIND_OUTPUT_NAME
     if derivative.exists() or derivative.is_symlink() or output.exists() or output.is_symlink():
         raise ValueError("已有 MagicMind 中间文件或产物，请新建转换任务")
     equivalence = prepare_compiler_input(
@@ -679,7 +681,7 @@ def compile_model(onnx_path, work, resource, source_trace, run, *, verify_onnx_o
                 raise _container_error("MagicMind 编译回执与检测环境不一致",
                                        reason_code="MAGICMIND_IDENTITY_CHANGED")
             if output.is_symlink() or not output.is_file() or output.stat().st_size <= 0:
-                raise _container_error("MagicMind 未生成有效的 MM 模型文件",
+                raise _container_error("MagicMind 未生成有效的 .magicmind 模型文件",
                                        reason_code="MAGICMIND_OUTPUT_REJECTED")
             output_sha256 = sha256_file(output)
             if built.get("artifact_sha256") != output_sha256:
@@ -696,6 +698,7 @@ def compile_model(onnx_path, work, resource, source_trace, run, *, verify_onnx_o
         return output, derivative, {
             **inspected, "artifact_sha256": output_sha256,
             "artifact_size_bytes": output.stat().st_size,
+            "artifact_file_name": output.name,
             "onnx_equivalence": equivalence, "hardware_verified": False,
             "detect_contract": contract,
             "contract_sha256": contract["contract_sha256"],
@@ -709,7 +712,7 @@ def compile_model(onnx_path, work, resource, source_trace, run, *, verify_onnx_o
     if built.get("action") != "build" or built.get("fingerprint") != fingerprint:
         raise ValueError("MagicMind 编译回执与检测环境不一致")
     if output.is_symlink() or not output.is_file() or output.stat().st_size <= 0:
-        raise ValueError("MagicMind 未生成有效的 MM 模型文件")
+        raise ValueError("MagicMind 未生成有效的 .magicmind 模型文件")
     output_sha256 = sha256_file(output)
     inspected = read_receipt(run(sdk_command(python, "inspect", output), "MagicMind 产物检查", None))
     def native_error(message, **kwargs):
@@ -718,6 +721,7 @@ def compile_model(onnx_path, work, resource, source_trace, run, *, verify_onnx_o
     return output, derivative, {
         **inspected, "artifact_sha256": output_sha256,
         "artifact_size_bytes": output.stat().st_size,
+        "artifact_file_name": output.name,
         "onnx_equivalence": equivalence, "hardware_verified": False,
         "detect_contract": contract, "contract_sha256": contract["contract_sha256"],
         "execution_mode": "native_python",

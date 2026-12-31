@@ -199,6 +199,8 @@ def _canonical_chip_code(value: Any) -> str:
         "BM1684", "BM1684X", "BM1688",
     }:
         return compact
+    if compact == "MLU370S4":
+        return "MLU370-S4"
     return text
 
 
@@ -215,6 +217,7 @@ _DELIVERABLE_SUFFIXES: Dict[str, frozenset[str]] = {
     "tensorrt": frozenset({".engine"}),
     "sophon": frozenset({".bmodel"}),
     "ascend": frozenset({".om"}),
+    "cambricon": frozenset({".magicmind"}),
 }
 
 
@@ -3787,9 +3790,6 @@ class ExternalAlgorithmPublishService:
                     )
                 return result
 
-    def _send_risk_confirmed_artifact_reserved(
-        self, *, project_id: str, algorithm_id: str, version_id: str,
-        artifact_id: str, confirmation_id: str,
     def reconcile_risk_confirmed_artifact(
         self, *, project_id: str, algorithm_id: str, version_id: str,
         artifact_id: str, confirmation_id: str,
@@ -3905,6 +3905,9 @@ class ExternalAlgorithmPublishService:
                     "artifact_publication": confirmed,
                 }
 
+    def _send_risk_confirmed_artifact_reserved(
+        self, *, project_id: str, algorithm_id: str, version_id: str,
+        artifact_id: str, confirmation_id: str,
         algorithm: Mapping[str, Any], version: Mapping[str, Any],
     ) -> Dict[str, Any]:
         publication = self.repository.publication(project_id, algorithm_id, version_id)
@@ -4148,15 +4151,41 @@ class ExternalAlgorithmPublishService:
         for item in discovered:
             canonical=next((r for r in local_assets if r["target"]==item["target"] and r["sha256"]==item["sha256"] and _canonical_chip_code(r.get("chip_code"))==_canonical_chip_code(item.get("chip_code"))),None)
             if canonical: item["artifact_id"]=canonical["artifact_id"]
+        admission_blocked: list[Dict[str, Any]] = []
+        admitted_discovered: list[Dict[str, Any]] = []
+        from .cambricon_artifact import magicmind_publish_block
+        for item in discovered:
+            if str(item.get("target") or "").strip().lower() == "cambricon":
+                refusal = magicmind_publish_block(item)
+                if refusal is not None:
+                    admission_blocked.append({
+                        **dict(item), "code": refusal[0], "detail": refusal[1],
+                        "message": refusal[1],
+                        "solution": "历史 .mm_model/.mm 仅保留平台内兼容与下载；仅核验通过的 .magicmind 可按已确认合同发布。",
+                        "status_code": 409,
+                    })
+                    continue
+            admitted_discovered.append(item)
+        discovered = admitted_discovered
         choices=self._automatic_delivery_choices(version,discovered)
         version={**version,"_automatic_delivery_choices":choices}
         original_selected: list[tuple[Dict[str, Any], Dict[str, Any]]] = []
         original_blocked: list[Dict[str, Any]] = []
         conversion_selected: list[tuple[Dict[str, Any], Dict[str, Any]]] = []
-        deferred_conversions: list[Dict[str, Any]] = []
+        deferred_conversions: list[Dict[str, Any]] = list(admission_blocked)
 
         for item in discovered:
             target = str(item.get("target") or "")
+            if target.lower() == "cambricon":
+                from .cambricon_artifact import magicmind_publish_block
+                refusal = magicmind_publish_block(item)
+                if refusal is not None:
+                    deferred_conversions.append({
+                        **dict(item), "code": refusal[0], "detail": refusal[1],
+                        "message": refusal[1], "solution": "历史 .mm_model/.mm 仅保留平台内兼容与下载；仅核验通过的 .magicmind 可按已确认合同发布。",
+                        "status_code": 409,
+                    })
+                    continue
             state = self._artifact_mapping_state(item)
             is_original = _artifact_target_identity(target) == "training"
             if state.get("mapping"):
@@ -4402,7 +4431,9 @@ class ExternalAlgorithmPublishService:
             )
 
         deferred = [
-            f"{row.get('target') or '-'} / {row.get('file_name') or '-'}: {row.get('detail') or '尚未配置发布映射'}"
+            f"{row.get('target') or '-'} / {row.get('file_name') or '-'}: "
+            f"{str(row.get('code') or '') + ': ' if row.get('code') else ''}"
+            f"{row.get('detail') or '尚未配置发布映射'}"
             for row in deferred_conversions
         ]
         deferred.extend(config_blocked_conversions)
@@ -4455,6 +4486,10 @@ class ExternalAlgorithmPublishService:
             if any(self._delivery_key(peer)==self._delivery_key(item) and self._unconfirmed_weight_write(peer) for peer in stored.values()):
                 return False
             target = str(item.get("target") or "")
+            if target.lower() == "cambricon":
+                from .cambricon_artifact import magicmind_publish_block
+                if magicmind_publish_block(item) is not None:
+                    continue
             is_original = _artifact_target_identity(target) == "training"
             mapping_state = self._artifact_mapping_state(item)
             if mapping_state.get("status") == "ignored":

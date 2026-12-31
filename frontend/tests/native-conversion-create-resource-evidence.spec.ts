@@ -55,7 +55,7 @@ test('conversion create disables resources with stale/conflicting/chip/precision
  const creates:Record<string,unknown>[]=[];
  const offlineJob={id:'isolated-magicmind',project_id:'p',source_id:sourceId,target:'cambricon',
   source_name:'best.pt',progress:100,status:'blocked_by_hardware',stage:'等待目标硬件验证',
-  outputs:[{name:'mlu370-s4-fp16.mm_model',rel:'artifacts/mlu370-s4-fp16.mm_model'}],
+  outputs:[{name:'mlu370-s4-fp16.magicmind',rel:'artifacts/mlu370-s4-fp16.magicmind'}],
   execution_evidence:{magicmind:{deserialized:true,hardware_verified:false}}};
  await page.route('**/api/**',route=>{
   const request=route.request(),url=new URL(request.url()),path=url.pathname;
@@ -167,7 +167,7 @@ test('conversion create disables resources with stale/conflicting/chip/precision
  await expect.poll(()=>resolved.at(-1)).toMatchObject({source_id:sourceId,target:'cambricon',resource_id:'mlu-sdk',
   params:{local_vendor_id:'cam',local_chip_id:'s4'}});
  await expect(dialog.getByRole('combobox',{name:'转换精度'})).toBeDisabled();
- await expect(dialog.getByText('FP16 编译 · FP32 输入与输出 · 生成 .mm_model')).toBeVisible();
+ await expect(dialog.getByText('FP16 编译 · FP32 输入与输出 · 生成 .magicmind')).toBeVisible();
  await expect(dialog.getByRole('textbox',{name:'输入尺寸'})).toHaveCount(0);
  await page.setViewportSize({width:390,height:844});
  await expect(dialog.getByText('MLU370-S4 离线编译')).toBeInViewport();

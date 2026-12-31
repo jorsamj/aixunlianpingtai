@@ -2505,8 +2505,9 @@ def main():
             outputs.extend(artifacts/name for name in ('csc_deployment_contract.json','csc_deployment_reference.zip'))
         onnx_output = next((p for p in outputs if p.is_file() and p.suffix.lower() == '.onnx'), None)
         output_records = [file_record(p, relative_to=artifacts) for p in outputs if p.is_file()]
+        from platform_core.cambricon_artifact import MAGICMIND_OUTPUT_NAME
         if target == 'cambricon' and not any(
-            row['name'].endswith('.mm_model') and row['sha256'] == magicmind_facts['artifact_sha256']
+            row['name'] == MAGICMIND_OUTPUT_NAME and row['sha256'] == magicmind_facts['artifact_sha256']
             for row in output_records
         ):
             raise ConversionError('MAGICMIND_ARTIFACT_CHANGED', '归档模型与独立加载后的 SHA256 不一致')

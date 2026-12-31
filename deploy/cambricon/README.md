@@ -181,14 +181,24 @@ modify a production service or Docker daemon.
    environment identity digest, so old probe receipts may trigger
    `MAGICMIND_IDENTITY_CHANGED`; refresh via the existing re-detection entry
    instead of bypassing identity validation.
+   New conversions serialize to `<name>_<chip>_<precision>.magicmind`
+   (`mlu370-s4-fp16.magicmind`). Historical `.mm_model` and `.mm` files keep
+   their original file name/path/bytes and must not be renamed or copied into
+   `.magicmind`; only actual `.magicmind` artifacts with bound deserialization
+   evidence may enter ChangLian publish review (and no ChangLian `.magicmind`
+   contract is assumed until independently confirmed).
    Production sync must update all of
    `platform_core/cambricon_runner.py`, `platform_core/cambricon_container.py`,
    `platform_core/cambricon_runtime.py`,
    `platform_core/cambricon_permissions.py`,
+   `platform_core/cambricon_artifact.py`,
    `tools/cambricon_runner_preflight.py`,
    `tools/cambricon_prepare_public_root.py` and the fixed
    `magicmind-entry.py`, then rewrite `DEPLOYMENT_CANDIDATE_SHA` and pass the
-   candidate-derived `--expected-files-digest`.
+   candidate-derived `--expected-files-digest`. Mixed versions are rejected by
+   the runner input/output filename contract; legacy files are never silently
+   overwritten or deleted. The entry script must use the output path supplied
+   by the runner and be re-installed from the verified candidate copy.
 
    The preflight only reads files and reports JSON; it does not modify the
    profile, socket, Docker daemon or service. It distinguishes and validates:
@@ -296,7 +306,7 @@ fi
 #    marker only after every file is installed. Preflight below compares the
 #    installed files and entry against the precomputed EXPECTED_FILES_DIGEST.
 for f in cambricon_runner.py cambricon_container.py cambricon_runtime.py \
-         cambricon_permissions.py; do
+         cambricon_permissions.py cambricon_artifact.py; do
   sudo install -o root -g root -m 0644 "$CANDIDATE_DIR/platform_core/$f" \
     "/opt/magicmind-runner/app/platform_core/$f"
 done
@@ -364,7 +374,7 @@ else
   sudo rm -f /opt/magicmind-runner/app/DEPLOYMENT_CANDIDATE_SHA
 fi
 for f in cambricon_runner.py cambricon_container.py cambricon_runtime.py \
-         cambricon_permissions.py; do
+         cambricon_permissions.py cambricon_artifact.py; do
   if [ -f "$BACKUP_DIR/app/platform_core/$f" ]; then
     sudo cp -a "$BACKUP_DIR/app/platform_core/$f" "/opt/magicmind-runner/app/platform_core/$f"
   else
