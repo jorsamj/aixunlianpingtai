@@ -1271,6 +1271,8 @@ async function setupExternalPtTraining(page: Page) {
   resolutionVersion: 'v1',
   resolutionAllowed: true,
   displayName: 'V1 正式PT',
+  omitDigestOnPreflight: false,
+  omitWeightOnPreflight: false,
  };
  const revision = {repository_revision:1,annotation_revision:1,usage_revision:1,negative_pool_revision:1,negative_confirmation_revision:1};
  const version = () => ({
@@ -1312,7 +1314,15 @@ async function setupExternalPtTraining(page: Page) {
   if(path==='/api/projects/p/jobs')return route.fulfill({json:[]});
   if(path.endsWith('/algorithms/a'))return route.fulfill({json:{ok:true,algorithm:asset()}});
   if(path.endsWith('/base-resolution'))return route.fulfill({json:resolution()});
-  if(path.endsWith('/training-preflight'))return route.fulfill({json:{ok:true,ready:true,source:'changlian',checked_at:'2026-12-31T00:00:00Z',algorithm:asset(),refreshed:false,drift_detected:false,drift_fields:[]}});
+  if(path.endsWith('/training-preflight')){
+   const preflightAsset:any=asset();
+   if(state.omitDigestOnPreflight||state.omitWeightOnPreflight){
+    preflightAsset.versions=preflightAsset.versions.map((row:any)=>({...row,
+     ...(state.omitDigestOnPreflight?{pretrained_sha256:undefined}:{}),
+     ...(state.omitWeightOnPreflight?{pretrained_source_weight_id:undefined}:{})}));
+   }
+   return route.fulfill({json:{ok:true,ready:true,source:'changlian',checked_at:'2026-12-31T00:00:00Z',algorithm:preflightAsset,refreshed:false,drift_detected:false,drift_fields:[]}});
+  }
   if(path.endsWith('/pretrained-bases'))return route.fulfill({json:{ok:true,items:[{version_id:'v1',version_name:'V1 正式PT',ready:true,security_status:'VERIFIED',sha256:state.digest,source_weight_id:state.weightId,task:'detect',class_count:1}]}});
   if(path.endsWith('/benchmark-reuse'))return route.fulfill({json:{available:false,reason:'首次训练无历史基准'}});
   if(path==='/api/training_options')return route.fulfill({json:{targets:[{id:'cpu',name:'隔离CPU',type:'local',status:'ready',framework:'ultralytics',algorithms:[{key:'yolo_detect',name:'Detect',base_model:'yolo11n.pt',default_imgsz:640}],base_models:[]}]}});
@@ -1398,6 +1408,35 @@ test('native training: imported verified PT submits through the formal base and 
  await expect(confirmation3.getByRole('alert')).toContainText('训练基座权重身份已变化');
  expect(state3.posts).toBe(0);
  await page3.close();
+
+ // Same version with external weight id changed: blocked as real identity change.
+ const page3b=await page.context().newPage();
+ const state3b=await setupExternalPtTraining(page3b);
+ await page3b.goto('/app/#/projects/p/training/create?algorithm=a');
+ await expect(page3b.locator('.base-card[aria-label="自动继承训练基座"]')).toContainText('V1 正式PT');
+ await pickExternalTrainingMaterials(page3b);
+ state3b.weightId='weight-v2';
+ await page3b.getByRole('button',{name:'核验并创建训练',exact:true}).click();
+ await page3b.getByRole('button',{name:'确认核验并创建',exact:true}).click();
+ const confirmation3b=page3b.getByRole('dialog',{name:'确认本次训练',exact:true});
+ await expect(confirmation3b.getByRole('alert')).toContainText('训练基座权重身份已变化');
+ expect(state3b.posts).toBe(0);
+ await page3b.close();
+
+ // One-sided missing identity fields from a different interface snapshot are not treated as mismatch;
+ // formal version/qualification stay authoritative and the server freeze/prepare still owns identity checks.
+ const page3c=await page.context().newPage();
+ const state3c=await setupExternalPtTraining(page3c);
+ await page3c.goto('/app/#/projects/p/training/create?algorithm=a');
+ await expect(page3c.locator('.base-card[aria-label="自动继承训练基座"]')).toContainText('V1 正式PT');
+ await pickExternalTrainingMaterials(page3c);
+ state3c.omitDigestOnPreflight=true;
+ state3c.omitWeightOnPreflight=true;
+ await page3c.getByRole('button',{name:'核验并创建训练',exact:true}).click();
+ await page3c.getByRole('button',{name:'确认核验并创建',exact:true}).click();
+ await expect.poll(()=>state3c.posts).toBe(1);
+ expect(state3c.payloads[0]).toMatchObject({base_version_id:'v1',algorithm_asset_id:'a'});
+ await page3c.close();
 
  // Revoked qualification blocks instead of treating the imported version as trainable.
  const page4=await page.context().newPage();
