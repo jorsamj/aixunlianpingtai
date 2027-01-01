@@ -1,5 +1,10 @@
 # 既有功能保护与 Vue 试点边界
 
+## 2027-01-02 · CL-R4 第三阶段定向收尾（`64e45716f` / `97e7d58ab`）
+- **创建回执双存储（P0-01）**：正式 recovery GET/release 合同、actor/project/algorithm/task/receiptScope 作用域、浏览器刷新仅从 sessionStorage 恢复、正常一致回执核验/释放、not_created 显式解除、in_progress/unknown 保护、正式后端接口与错误语义保持；**发现差异（已修复）**：旧实现优先信任内存缓存，真实提交同时写内存A/持久化A 后若持久化被替换为B，旧响应A会误删B并可能让页面进入旧 created/idle；现持久化回执为权威并核对作用域，内存A/持久化B保留B且旧响应 `receiptCurrent=false`，持久化为空/损坏/读取失败/清理失败均阻断不放开重复创建，旧 POST 成功/明确拒绝/自动恢复均不清理或覆盖新回执。
+- **母模型训练链浏览器定位（P0-02）**：普通训练素材图片卡片产品形态、公共负样本卡片/冻结、独立 Test 表格、Train/Test 隔离、母模型注册/选择/最终确认/PREPARE 原业务断言保持；**发现差异（已修复为测试适配）**：母模型链用例仍用旧表格 row 定位普通训练图片，现改为训练素材卡片内真实 `选择 train-gate-0.png` 复选框与文件名断言；未把卡片伪装成表格行、未恢复旧表格、未删除或降低原断言；独立 Test 因仍为表格保留原 row 定位。
+- **未验证边界**：Linux bubblewrap PREPARE/真实母模型完整链、真实训练/转换/发布/生产/硬件仍 `NOT_VERIFIED`/`HARDWARE_PENDING`；本地仅 T89 轻量卡片夹具与 JS 回执双存储反例，完整 CI 待新 SHA 结果。
+
 ## 2027-01-01 · CL-R4 第三阶段补充修复（`63d029a66` / `a1db053a7` / `43d54a4a2`）
 - **训练参数继承/恢复/非法值（P0-01/P0-02）**：快速/完整/复杂/自定义顺序、管理员有效预设、手动 640/800/960、历史继承 800、旧草稿可用值保留、精度/AMP 合同、Legacy 与 Vue 共用草稿和 payload 保持；**发现差异（已修复）**：旧共享函数把继承值当预设覆盖、把 `min=32` 控件钳制出的旧非法值静默改为 32、并把 user 的 null/0/负数/小数/NaN/越界当默认值 640；现继承值/用户值/旧草稿可用值按来源保护，自定义恢复默认实际恢复 preset/继承值/引擎默认并同时改数值与来源，user 空值提示必填，任何非法尺寸在页面/确认前阻断且 `train/start` POST=0；未改预设、后端参数合同或真实训练。
 - **训练创建恢复与回执（P0-03/P0-04）**：正式 recovery GET/release 合同、回执作用域（actor/project/algorithm/task/receiptScope）、not_created 显式 release、in_progress/unknown 保留回执、旧 hosts 只读兼容、任务安全核心保持；**发现差异（已修复）**：`recoverNativeTraining` 曾把 deleted/released 构造成 TRAINING 任务对象导致 `submitNativeTraining` 503 自动恢复显示 created；release 响应丢失后只读查询可能显示已解除但回执未清理；旧响应可能影响新回执；continue_training 已退役固定任务 ID 可再次进入创建。现 deleted/released 不再伪造任务、自动恢复与手动核验共用结构化状态，清理仅在正式允许且身份/作用域仍匹配时同时删除内存与 sessionStorage，清理失败不解锁，旧响应不改新回执，退役/已创建/未确认来源任务 ID 在 POST 前 fail-closed；保留原草稿与重新确认能力。

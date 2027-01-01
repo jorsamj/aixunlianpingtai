@@ -1,5 +1,13 @@
 # AI 开发接续入口
 
+## 2027-01-02 · CL-R4 第三阶段定向收尾：回执双存储一致性与母模型浏览器定位（基线 `1cd7326f8`）
+
+- **实现提交**：`64e45716f`（创建回执内存/持久化一致读取与清理、作用域元数据校验、旧响应不清理新回执、成功/拒绝/自动恢复路径保护）、`97e7d58ab`（母模型训练链浏览器用例按普通训练图片卡片语义定位 `train-gate-0.png`，独立 Test 表格定位保持不变；新增轻量 T89 卡片/冻结用例）。唯一分支 `feature/external-algorithm-publishing`；`VERSION.txt` 保持 `42.24.615`；四份保护未跟踪文档哈希匹配；未改 AGENTS、CI Workflow、正式后端 API/DB Schema、Task 安全核心、第一阶段 PT 保护或第二阶段迁移审计。
+- **P0-01 根因与修复**：`pendingTrainingCreation` 优先返回 `creationReceipts` 内存缓存，真实 `submitNativeTraining` 同时写内存A与 sessionStorageA 后，若恢复 GET 返回前 sessionStorage 被替换为B而内存仍为A，`receiptMatchesCurrent(A)` 仍为真，`clearTrainingCreation(A)` 删除持久化键导致B丢失。现持久化回执为权威：`readPersistentTrainingCreation` 每次读取并校验 projectId/algorithmId/canonical taskId/scope；内存为空持久化A（刷新）可正常恢复；内存A持久化B时返回B且同步内存，A旧响应 `receiptCurrent=false` 不清理/不切换；内存A持久化为空、持久化损坏、读取失败统一 fail-closed 阻断；`clearTrainingCreation` 清理前再次读取持久化并核对身份，删除后校验键已移除，失败抛错保留原回执；新回执记录 `scope` 元数据并校验，账号/项目/算法/作用域隔离；POST 成功/明确拒绝/503 自动恢复均不再允许旧回执响应清除或覆写新回执；自动恢复 `created` 额外要求 `receiptCurrent`，旧任务不会被当作当前创建成功。
+- **P0-02 根因与修复**：CI 失败仅因普通训练素材已由表格改为 `training-material-gallery` 图片卡片，用例仍使用 `getByRole('row')`；API/搜索/可选择素材/卡片渲染正常（轻量夹具 T89 证实目标卡片、复选框、搜索参数与 selection-reference 冻结均可用）。现将 `mother-model-training-chain.spec.mjs` 目标定位改为可见卡片 + `选择 train-gate-0.png` 复选框可访问名称 + 卡片文本断言；独立 Test 的 `getByRole('row')`（第446/719行）因仍使用表格保留未改。未把 article 伪装为 table row，未恢复旧表格，未削弱原冻结/负样本/独立 Test/PREPARE 断言。
+- **本地验证（LOCALLY_VERIFIED）**：新增 T81～T88 反例先红后绿；`node --test tests/frontend/training-create-clr4.test.mjs tests/frontend/training-draft.test.mjs tests/frontend/training-submit.test.mjs tests/frontend/native-training-create.test.mjs tests/frontend/training-draft-runtime.test.mjs` **125 passed**（本轮新增 7 个用例覆盖 T81～T88）；`npm run build` 通过；`frontend/tests/training-create-clr4.spec.ts` **17 passed**（含 T89 卡片定位/冻结与 T81/T82/T83 页面旧响应保护）；`mother-model-training-chain.spec.mjs --list` 2 tests 收集成功；Windows 本地受既有 `test.skip(process.platform!=='linux')` 限制未执行完整 Linux PREPARE/真实母模型链，完整链路交 GitHub-hosted CI。
+- **未验证边界**：真实训练/转换/发布/Worker、Linux bubblewrap PREPARE 集成链、生产数据库/服务、真实 GPU/板端仍 `NOT_VERIFIED`/`HARDWARE_PENDING`；推送后按最终准确 SHA 单次查询 CI，重点 Frontend Runtime Stabilization，并记录新 SHA 触发的 Training Create First Open。
+
 ## 2027-01-01 · CL-R4 第三阶段补充修复（基线 `471ec96c5`，TRAIN-T61～T80）
 
 - **实现提交**：`63d029a66`（继承图像尺寸/方案切换/自定义恢复默认/非法尺寸 fail-closed、Legacy 真实输入回归）、`a1db053a7`（`submitNativeTraining` 503 自动恢复 deleted/released 不进入 created、release 响应丢失统一 reconcile 清理、旧回执/退役 continue-training 身份保护）、`43d54a4a2`（加载期假空态与未确认默认值隐藏、方案默认/生效覆盖显示、最终确认分组与文案清理、素材统计收进范围详情、真实本地测试图片与补充截图）。唯一分支 `feature/external-algorithm-publishing`；`VERSION.txt` 保持 `42.24.615`；四份保护未跟踪文档哈希匹配；未改 AGENTS、CI Workflow、正式后端 API/DB Schema、Task 安全核心、第一阶段外部 PT 身份保护或第二阶段迁移审计模块。
