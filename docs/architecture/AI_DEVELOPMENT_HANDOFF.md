@@ -1,5 +1,16 @@
 # AI 开发接续入口
 
+## 2027-01-01 · CL-R4 独立审计后 P0/P1 收口（基线 `3921bc4ad`）
+
+- **实现提交**：`997a4558e`（P0 新增 ZIP 测试隔离共享任务库）、`9ab86b985`（P1 ZIP 终态/取消中历史重选与任务读取失败写守卫）、`70b5ea401`（A4 基座身份缺失/权重 ID 变化浏览器回归）。唯一分支 `feature/external-algorithm-publishing`；`VERSION.txt` 保持 `42.24.615`；四份保护文档哈希匹配；未改 Scheduler/TaskRepository/Worker 安全核心、CI Workflow、生产数据或其他会话内容。
+- **P0 根因与修复**：`tests/api/test_v19_multipart_controls.py` 新增的 3 个真实 isolated complete 用例在会话级共享 `tasks.sqlite3` 留下 `QUEUED` MATERIAL_IMPORT 任务，后续 `test_v19_multipart_background_finalize.py` 的 `Scheduler.run_once()` 先领取旧任务导致目标任务保持 QUEUED（4 个失败均同一根因：已有队列污染/调度优先旧任务；其它 3 个失败在同一共享库路径被后续验证）。为这 3 个测试增加 `isolated_material_tasks` fixture：临时 `TaskRepository`/`ArtifactStore` + 仅在本测试生命周期内 monkeypatch `app.shared_task_repository/shared_task_artifacts`，不删共享表、不改调度规则/断言/顺序。最小组合从 `1 passed, 1 failed` 变为 **2 passed**；三新用例 + 原后台首例/取消/坏 ZIP 共 **6 passed**。
+- **P1 ZIP 终态历史**：`_v19_multipart_job_state` 先区分 `done/failed/cancelled/canceled` 终态（即使保留 `finalize_execution_owner=worker` 也属历史，不再阻止同文件新上传或与活跃新任务组成多候选 409）；非终态 `cancel_requested` 与 merging/validating/selecting/queued/waiting/running 仍只读返回原任务；同文件历史 completed + 当前活跃候选只复用活跃任务。新增 `test_terminal_or_cancelling_history_does_not_block_fresh_upload` 覆盖 merging/validating/selecting/running、取消中、done、failed、cancelled、多候选与正常重新导入。
+- **P1 读取失败写守卫**：`_v19_read_multipart_job` 改用 `v19_read_job` 统一语义（缺失 404、损坏/读取异常/ID 不符 503）；PUT 仅在业务 job 可确认且状态 uploading 时写入（缺 job 404、不可确认 503、原分片/元数据不变）；显式续传缺失 job 409、异常读取原错误传播；自动重选遇到同文件候选 job 不可读不静默新建（404 映射 409、503 503）。新增 `test_put_and_reselect_reject_missing_corrupt_or_mismatched_job_without_writing`。
+- **A4 身份缺失边界**：前端身份摘要仅接受 64hex 可信 SHA，外部权重 ID 仅在非空时比较；两侧任一缺失/两空不视为已验证一致也不误报权重变化，正式版本/资格仍由 `creation_base` 与服务端冻结/TRAINING_PREPARE 保护；补真实 Chrome 覆盖权重 ID 明确变化阻断、两侧摘要/权重 ID 缺失时正常创建不误拒。
+- **B/C 补充只读结论**：B1 数据根/项目分库/任务库/模型产物/发布库/权重本地缓存/存储源/节点配置/绝对路径清单及迁移中心覆盖范围与缺口；B2 训练缓存（`data/cache/training-bundles/<project>/<snapshot>`，成功后 `publish_verified` 复制）、任务工作区（`task_runtime/artifacts/<task>/work/bundle`，Worker 创建/缓存恢复）、临时 `.training-bundle-copy` 清理、`TrainingWorkspaceLifecycle` 自动/手动清理与保护条件、`ModelVersionDetails`/Legacy 清理入口；B3 寒武纪型号身份在目录/Vue 收敛/资源合并/Payload/详情/产物/外发的保留与丢失点；B4 瑞芯微/算能/寒武纪字段级精度参数；B5 Vue 嵌入/独立/Legacy 最终确认调用链与缺口。细节见最终回执；未实施 B 批产品改造。
+- **验证（LOCALLY_VERIFIED）**：`python -m pytest -q tests/unit/test_zip_multipart.py tests/api/test_v19_multipart_controls.py` + 原后台首例/取消/坏 ZIP 轻量用例 **28 passed**（另最小组合 2 passed、三新用例+末尾三例 6 passed）；真实 Chrome `native-training.spec.ts -g "imported verified PT"` **1 passed**；未本地跑真实 Worker 子进程用例（交 GitHub CI，`NOT_VERIFIED`）。未修改 Vue 生产代码，无需重新构建；未执行全量 pytest/完整 Playwright/生产/硬件。
+- **CI**：本轮集中推送后按新准确 SHA 单次查询一次；`gh` 仍认证不可用则记录 `CI_PENDING / 查询 BLOCKED`，由项目指挥官连接复核。
+
 ## 2027-01-01 · CL-R4 第一阶段 A 批修复与 B/C 只读核查（基线 `eb51f3ff4`）
 
 - **实现提交**：`d4463fadf`（U04/U03 共享 ZIP 写入/锁/用途修复，`material_ingestion_service.py`、`zip_multipart.py`、`v19_import_runtime.py`、`zip-import-runtime.js`）、`f718fe587`（U04/U03 真实浏览器回归与只读回执转发）、`bda5687a5`（M03 并发失败收尾）、`cf73f5744`（U05 正式训练基座核对）、`aa99ea897`（M01 转换任务来源路由身份）。唯一分支 `feature/external-algorithm-publishing`；`VERSION.txt` 保持 `42.24.615`，四份受保护未跟踪文档哈希匹配，未改 Task 安全核心、数据库、CI workflow、PR 状态、算能/寒武纪转换核心或转换环境发现模块。
