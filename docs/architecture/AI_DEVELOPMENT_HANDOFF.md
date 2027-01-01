@@ -1,5 +1,13 @@
 # AI 开发接续入口
 
+## 2027-01-02 · CL-R4 第三阶段最终验收前定向修复（基线 `99937ddd6`）
+
+- **实现提交**：`c05278743`（POST 结果未知自动恢复绑定原始 receipt；release 响应丢失后重新核验同样绑定原 receipt）、`334624a18`（母模型训练链三处高级参数直属 summary 定位与嵌套参数来源独立折叠浏览器验证）。唯一分支 `feature/external-algorithm-publishing`；`VERSION.txt` 保持 `42.24.615`；四份保护未跟踪文档哈希匹配；未改 AGENTS、CI Workflow、正式后端/API/DB Schema、Task 安全核心、第一阶段 PT 保护或第二阶段迁移审计。
+- **FINAL-01 根因与修复**：旧 `submitNativeTraining` 503/未知异常后调用 `reconcileTrainingCreation(projectId, undefined, receiptScope)`，会重新读取当前待处理回执；若 POST A 在途期间持久化回执已替换为 B，恢复流程会查询 B：B created 会被当作 A 成功并清 B，B deleted/released 会清 B 并显示旧记录已解除。现 `queryTrainingCreationRecovery`/`reconcileTrainingCreation` 支持传入原始 `expectedReceipt`，恢复前先校验原始 projectId/algorithmId/taskId/scope 与当前持久化/内存一致；不一致、为空、损坏或读取失败均直接抛 `receiptMismatch`，不发起恢复 GET、不查询/清理/覆盖 B、不返回 B 任务、不重发 train/start 或 release。原始 A 未变化时仍可正常自动恢复 created/deleted/in_progress/unknown/not_created；GET 在途期间回执变 B 的既有 `receiptCurrent=false` 保护保留。release 响应丢失后的重新 GET 同样改为携带失败时原始 receipt，若期间已替换为 B 则阻断且保留 B。
+- **FINAL-02 根因与修复**：`advanced.locator('summary')` 同时匹配外层“高级参数”和嵌套“参数来源（展开查看）”两个 summary，造成 strict mode violation。现三处（第 471/505/748 行附近）统一改为 `details.training-advanced > summary` 按文本唯一定位外层直属 summary，先断言唯一并检查实际 `open` 状态再展开，避免已展开时误关闭；内层 `details.parameter-source-details > summary` 仍可独立展开/收起。未把 `article` 伪装为 row、未恢复旧表格、未使用 `first()/nth(0)` 掩盖、未删除参数来源或放宽业务断言；独立 Test 的 row 定位保持不变。
+- **本地验证（LOCALLY_VERIFIED）**：`node --test tests/frontend/training-create-clr4.test.mjs tests/frontend/native-training-create.test.mjs` **34 passed**（其中新增 FINAL-01 A～F 6 个真实 `submitNativeTraining` 反例先红后绿，覆盖 POST 在途替换 B 的 created/deleted/网络异常/原回执清除、A 正常自动恢复、GET 在途变化）；`npm run build` 通过；`frontend/tests/training-create-clr4.spec.ts` **19 passed**（含 release 丢包期间替换 B 的页面保护与 FINAL-02 高级参数外层唯一/内层参数来源独立/输入值刷新恢复）；`mother-model-training-chain.spec.mjs --list` 2 tests 收集成功。Windows 本地受既有 Linux `test.skip` 限制未执行完整 PREPARE 真实母模型链，交 GitHub-hosted CI。
+- **未验证边界**：完整 Linux 母模型训练/PREPARE 真实浏览器链、真实训练/转换/发布/Worker、生产数据库/服务、真实 GPU/板端保持 `NOT_VERIFIED`/`HARDWARE_PENDING`；推送后按最终准确 SHA 单次查询 CI，重点 Frontend Runtime Stabilization / Real Chrome runtime regressions 及实际触发的 push Workflow。
+
 ## 2027-01-02 · CL-R4 第三阶段定向收尾：回执双存储一致性与母模型浏览器定位（基线 `1cd7326f8`）
 
 - **实现提交**：`64e45716f`（创建回执内存/持久化一致读取与清理、作用域元数据校验、旧响应不清理新回执、成功/拒绝/自动恢复路径保护）、`97e7d58ab`（母模型训练链浏览器用例按普通训练图片卡片语义定位 `train-gate-0.png`，独立 Test 表格定位保持不变；新增轻量 T89 卡片/冻结用例）。唯一分支 `feature/external-algorithm-publishing`；`VERSION.txt` 保持 `42.24.615`；四份保护未跟踪文档哈希匹配；未改 AGENTS、CI Workflow、正式后端 API/DB Schema、Task 安全核心、第一阶段 PT 保护或第二阶段迁移审计。

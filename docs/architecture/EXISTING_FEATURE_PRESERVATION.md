@@ -1,5 +1,10 @@
 # 既有功能保护与 Vue 试点边界
 
+## 2027-01-02 · CL-R4 第三阶段最终验收前定向修复（`c05278743` / `334624a18`）
+- **训练创建未知结果恢复绑定（FINAL-01）**：正常创建成功、原始回执未变时 503 后自动找回 created、deleted/released 不误判成功、in_progress/unknown 待核验、not_created 显式 release、GET 在途变化保护、正式 release 与幂等/账号项目算法隔离保持；**发现差异（已修复）**：旧自动恢复在 POST 返回后才重新读取当前回执，POST A 在途被替换为 B 时会查询/清理/返回 B；现恢复函数支持传入原始 expected receipt，恢复前校验原始 project/algorithm/task/scope 与持久化/内存一致，不一致或不可确认直接 `receiptMismatch` 阻断，GET B/POST/release 均不增加，B 完整保留；release 响应丢失后重新核验同样携带原 receipt，防止查询/清理 B。
+- **母模型浏览器高级参数定位（FINAL-02）**：产品页面外层高级参数与内层参数来源折叠结构、参数值输入与恢复、完整母模型注册/选择/素材冻结/负样本/独立 Test/PREPARE 原业务断言保持；**发现差异（已修复为测试定位）**：三处 `advanced.locator('summary')` 同时匹配外层与嵌套参数来源 summary 引起 strict violation；现改为 `details.training-advanced > summary` 唯一外层直属定位并检查 open 状态后展开，内层参数来源保持独立折叠；未删参数来源、未使用 first/nth 掩盖、未放宽业务断言。
+- **未验证边界**：完整 Linux 母模型 PREPARE 浏览器链、真实训练/转换/发布/生产/硬件仍 `NOT_VERIFIED`/`HARDWARE_PENDING`；新准确 SHA CI 待查。
+
 ## 2027-01-02 · CL-R4 第三阶段定向收尾（`64e45716f` / `97e7d58ab`）
 - **创建回执双存储（P0-01）**：正式 recovery GET/release 合同、actor/project/algorithm/task/receiptScope 作用域、浏览器刷新仅从 sessionStorage 恢复、正常一致回执核验/释放、not_created 显式解除、in_progress/unknown 保护、正式后端接口与错误语义保持；**发现差异（已修复）**：旧实现优先信任内存缓存，真实提交同时写内存A/持久化A 后若持久化被替换为B，旧响应A会误删B并可能让页面进入旧 created/idle；现持久化回执为权威并核对作用域，内存A/持久化B保留B且旧响应 `receiptCurrent=false`，持久化为空/损坏/读取失败/清理失败均阻断不放开重复创建，旧 POST 成功/明确拒绝/自动恢复均不清理或覆盖新回执。
 - **母模型训练链浏览器定位（P0-02）**：普通训练素材图片卡片产品形态、公共负样本卡片/冻结、独立 Test 表格、Train/Test 隔离、母模型注册/选择/最终确认/PREPARE 原业务断言保持；**发现差异（已修复为测试适配）**：母模型链用例仍用旧表格 row 定位普通训练图片，现改为训练素材卡片内真实 `选择 train-gate-0.png` 复选框与文件名断言；未把卡片伪装成表格行、未恢复旧表格、未删除或降低原断言；独立 Test 因仍为表格保留原 row 定位。
