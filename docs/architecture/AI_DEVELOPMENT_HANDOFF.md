@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2027-01-01 · 只读发现展示与候选操作资格分离（基线 `7af73ad27`）
+
+- **实现提交**：`036e6447d`（唯一分支 `feature/external-algorithm-publishing`；`VERSION.txt` 保持 `42.24.615`，四份受保护未跟踪文档、AGENTS、CI workflow、PR 状态、素材回收、Task 安全核心及转换 Worker 修复未改）。
+- **补修根因与修复**：同一 `local-rk`、同一 `config_revision` 正常检测由 `checking → available` 时，上一版仍把关联资源全字段指纹变化当作展示失效而清空分页。现将「分页结果能否展示」与「候选能否编辑或保存」分离：分页/重试回执仅按请求项目与查询签名接受展示，不再因资源轮询/证据变化取消或清空列表；候选操作资格单独对照发现读取起点的资源快照指纹校验，关联配置修订、删除或证据变化时仅受影响候选失去编辑/保存资格并显示“请重新读取环境信息”提示，不发出保存请求。切项目、改筛选、翻页、显式检测、保存未知结果等原有失效保护、过期检查、服务端候选身份/版本复核及迟到旧响应丢弃保持。
+- **确定性回归（先旧后新）**：将两个分页交错用例的轮询回执改为同一 `local-rk`、同一 `config_revision`、`checking → available`，受控路由 + 测试时钟分别验证轮询先到与分页先到；旧静态构建两种顺序均复现 `100 → 0` 失败，重建后 `npx playwright test tests/native-conversion-discovery.spec.ts` **7 passed**（保留 7 条用例覆盖，验证 `100 → 1 → 100`、页码/计数、受影响候选禁用与提示、关联修订后保存零请求、查询/项目迟到响应丢弃）；`npm run build:app`（137 local resources）、`npx vue-tsc --noEmit`、`git diff --check` 通过。
+- **边界与 CI**：完整浏览器回归交 GitHub-hosted CI；推送后按最终准确 SHA 单次查询 Frontend Runtime Stabilization `frontend` Job 与 P1Z，受阻如实记录。
+
 ## 2027-01-01 · 模型转换环境后台轮询与只读发现分页竞态修复（基线 `9a4ed3055`）
 
 - **实现提交**：`7ca3389d7`（唯一分支 `feature/external-algorithm-publishing`；`VERSION.txt` 保持 `42.24.615`，四份受保护未跟踪文档、AGENTS、CI workflow、PR 状态、素材回收、Task 安全核心及已通过的转换 Worker 修复未改）。
