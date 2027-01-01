@@ -83,11 +83,11 @@ for(const pollOrder of ['poll-before-page','page-before-poll'] as const){
    await resourceGate.promise;
    if(!heldResourceRoute)throw new Error('后台资源轮询未发出请求');
    await heldResourceRoute.fulfill({json:{ok:true,items:[
-    {...resource,detection:{...resource.detection}},
-    {id:'unrelated-rk',name:'其他RKNN',kind:'rockchip',mode:'local',status:'ready',config_revision:'other-1',detection:{state:'available',checked_at:'2026-12-27T03:59:00Z'}},
+    {...resource,detection:{state:'available',checked_at:'2026-12-27T04:00:00Z'}},
    ]}});
    heldResourceRoute=null;
-   await expect(page.locator('.environment-summary > div').first().locator('dd')).toHaveText('2');
+   await expect(page.locator('.environment-grid')).toContainText('工具检测通过');
+   await expect(page.locator('.environment-summary > div').filter({hasText:'检测通过'}).locator('dd')).toHaveText('1');
   };
   previousGate=deferred();holdNextPrevious=true;
   await panel.getByRole('button',{name:'上一页',exact:true}).click();
@@ -112,7 +112,10 @@ for(const pollOrder of ['poll-before-page','page-before-poll'] as const){
   }
   await expect(panel).toContainText('当前页显示 100 条（偏移 0，每页 100）');
   await expect(panel).toContainText('只读发现匹配 101 / 共 101 个环境候选');
-  await expect(page.locator('.environment-summary > div').first().locator('dd')).toHaveText('2');
+  await expect(panel).toContainText('关联资源证据已变化');
+  await expect(panel).toContainText('请重新读取环境信息');
+  await expect(panel.getByRole('button',{name:'编辑已登记资源',exact:true}).first()).toBeDisabled();
+  await expect(page.locator('.environment-summary > div').first().locator('dd')).toHaveText('1');
   expect(writes).toEqual([]);
  });
 }
@@ -155,11 +158,19 @@ test('Vue discovery rejects a linked candidate after its resource revision chang
  await panel.getByRole('button',{name:'读取环境信息',exact:true}).click();
  await expect(panel.locator('[data-candidate-id]')).toHaveCount(1);
  await expect(panel.getByRole('button',{name:'编辑已登记资源',exact:true})).toBeEnabled();
+ await panel.getByRole('button',{name:'编辑已登记资源',exact:true}).click();
+ const editor=page.getByRole('dialog',{name:'编辑部署资源',exact:true});
+ await expect(editor).toBeVisible();
+ await editor.getByRole('textbox',{name:'备注',exact:true}).fill('关联资源变更前填写');
  resource={...resource,config_revision:'loc-2',name:'本机RKNN 已变更',detection:{state:'available',checked_at:'2026-12-27T04:00:00Z'}};
- await page.clock.runFor(3000);
+ await page.getByRole('button',{name:'刷新资源列表',exact:true}).evaluate((button:HTMLButtonElement)=>button.click());
  await expect.poll(()=>readCount).toBe(2);
- await expect(panel.locator('[data-candidate-id]')).toHaveCount(0);
- await expect(panel.getByRole('button',{name:'编辑已登记资源',exact:true})).toHaveCount(0);
+ await expect(page.locator('.environment-grid')).toContainText('本机RKNN 已变更');
+ await expect(panel.locator('[data-candidate-id]')).toHaveCount(1);
+ await expect(panel).toContainText('关联资源证据已变化');
+ await expect(panel.getByRole('button',{name:'编辑已登记资源',exact:true})).toBeDisabled();
+ await editor.getByRole('button',{name:'保存并返回',exact:true}).click();
+ await expect(editor.getByRole('alert')).toContainText('候选证据已过期或失效');
  expect(writes).toEqual([]);
 });
 
