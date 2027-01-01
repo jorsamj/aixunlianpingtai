@@ -8,6 +8,22 @@ import threading
 import time
 import zipfile
 
+import pytest
+
+
+@pytest.fixture
+def isolated_material_tasks(tmp_path, monkeypatch):
+    """Keep this test file's queued MATERIAL_IMPORT rows out of the shared CI task DB."""
+    import app as app_module
+    from platform_core.task_runtime import TaskRepository
+    from platform_core.task_runtime.artifacts import ArtifactStore
+
+    repository = TaskRepository(tmp_path / "task_runtime" / "tasks.sqlite3")
+    artifacts = ArtifactStore(tmp_path / "task_runtime" / "artifacts")
+    monkeypatch.setattr(app_module, "shared_task_repository", lambda: repository)
+    monkeypatch.setattr(app_module, "shared_task_artifacts", lambda: artifacts)
+    return repository
+
 
 def _project(client):
     response = client.post('/api/projects', json={
@@ -62,7 +78,7 @@ def _stored_bytes(project_id, upload_id):
     return job_file.read_bytes(), upload_file.read_bytes()
 
 
-def test_reselect_after_worker_delegation_is_read_only_and_complete_stays_idempotent(client, monkeypatch):
+def test_reselect_after_worker_delegation_is_read_only_and_complete_stays_idempotent(client, monkeypatch, isolated_material_tasks):
     import app as app_module
     project_id = _project(client)
     body, session, completed = _upload_part_and_complete(client, project_id, fingerprint='delegated-readonly')
@@ -102,7 +118,7 @@ def test_reselect_after_worker_delegation_is_read_only_and_complete_stays_idempo
     assert _task_count(project_id) == 1
 
 
-def test_complete_and_pause_are_serialized_in_both_orders(client):
+def test_complete_and_pause_are_serialized_in_both_orders(client, isolated_material_tasks):
     import app as app_module
     project_id = _project(client)
 
@@ -118,7 +134,7 @@ def test_complete_and_pause_are_serialized_in_both_orders(client):
     assert app_module.v19_read_job(project_id, session2['upload_id'])['status'] == 'paused'
 
 
-def test_finalize_admission_failure_windows_recover_same_task(client, monkeypatch):
+def test_finalize_admission_failure_windows_recover_same_task(client, monkeypatch, isolated_material_tasks):
     import app as app_module
     project_id = _project(client)
     repository = app_module.shared_task_repository()
