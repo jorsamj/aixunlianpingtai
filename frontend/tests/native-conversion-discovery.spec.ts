@@ -1,5 +1,223 @@
-import {expect,test,type Page} from '@playwright/test';
+import {expect,test,type Page,type Route} from '@playwright/test';
 import {resolve} from 'node:path';
+
+function deferred<T=void>(){
+ let resolve!: (value:T|PromiseLike<T>)=>void;
+ const promise=new Promise<T>(r=>{resolve=r});
+ return {promise,resolve};
+}
+
+async function serveApp(page:Page){
+ await page.route('**/app/**',route=>{
+  const name=new URL(route.request().url()).pathname.slice('/app/'.length)||'index.html';
+  return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'});
+ });
+}
+
+for(const pollOrder of ['poll-before-page','page-before-poll'] as const){
+ test(`Vue discovery keeps paged candidates across background resource poll (${pollOrder})`,async({page})=>{
+  await page.clock.install({time:new Date('2026-12-27T04:00:00Z')});
+  await serveApp(page);
+  const resource={id:'local-rk',name:'本机RKNN',kind:'rockchip',mode:'local',status:'ready',config_revision:'loc-1',
+   detection:{state:'checking',checked_at:'2026-12-27T03:59:00Z'}};
+  const observed='2026-12-27T00:00:00Z',expires='2026-12-29T00:00:00Z';
+  let resourceRequests=0;
+  let holdResources=false;
+  let heldResourceRoute:Route|null=null;
+  let resourceGate=deferred();
+  let holdNextPrevious=false;
+  let heldDiscoverRoute:Route|null=null;
+  let previousGate=deferred();
+  const writes:string[]=[];
+  const pagedItem=(candidateId:string)=>({candidate_id:candidateId,source:'local',mode:'local',kind:'rockchip',resource_id:'local-rk',node_id:'',environment_id:'local-rk',
+   display_name:'本机RKNN',sdk_version:'2.3.2',targets:['rockchip'],chip_capabilities:[],state:'available',reason_code:'',reason:'',
+   observed_at:observed,expires_at:expires,evidence_source:'local_cached_observation',selectable:true});
+  const pagePayload=(query:any,items:any[],offset:number,hasMore:boolean)=>({ok:true,project_id:'p',read_only:true,observed_at:observed,
+   query:{mode:query.mode??null,kind:query.kind??'',sdk_version:query.sdk_version??'',source:query.source??'',chip:query.chip??'',precision:query.precision??'',
+    resource_id:query.resource_id??'',node_id:query.node_id??'',environment_id:query.environment_id??'',live_remote:query.live_remote??false,limit:100,offset},
+   total:101,matched:101,page:{limit:100,offset,returned:items.length,has_more:hasMore},counts:{available:items.length,checking:0,not_checked:0,expired:0,unavailable:0},
+   failures:[],target_notices:[],items});
+  await page.route('**/api/**',async route=>{
+   const request=route.request(),path=new URL(request.url()).pathname;
+   if(request.method()!=='GET'&&!path.includes('/conversion-environment/discover'))writes.push(request.method()+' '+path);
+   if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
+   if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+   if(path.startsWith('/api/v66/projects/')&&path.endsWith('/conversion-environment/discover')){
+    const query=request.postDataJSON();
+    if(query.chip==='paged'&&(query.offset??0)>=100){
+     return route.fulfill({json:pagePayload(query,[pagedItem('ce_tail')],100,false)});
+    }
+    if(query.chip==='paged'){
+     const items=Array.from({length:100},(_,i)=>pagedItem('ce_local_'+i));
+     if(holdNextPrevious){
+      holdNextPrevious=false;heldDiscoverRoute=route;previousGate.resolve();
+      return;
+     }
+     return route.fulfill({json:pagePayload(query,items,0,true)});
+    }
+    return route.fulfill({json:pagePayload(query,[],0,false)});
+   }
+   if(path==='/api/v39/deploy/resources'){
+    resourceRequests++;
+    if(holdResources){
+     holdResources=false;heldResourceRoute=route;resourceGate.resolve();
+     return;
+    }
+    const items=[{...resource,detection:{...resource.detection}},{id:'unrelated-rk',name:'其他RKNN',kind:'rockchip',mode:'local',status:'ready',config_revision:'other-1',detection:{state:'available',checked_at:'2026-12-27T03:59:00Z'}}];
+    return route.fulfill({json:{ok:true,items:resourceRequests===1?[items[0]]:items}});
+   }
+   return route.fulfill({json:{ok:true,items:[]}});
+  });
+  await page.goto('/app/#/projects/p/conversion-environment');
+  await expect.poll(()=>resourceRequests).toBe(1);
+  const panel=page.getByLabel('转换环境只读发现');
+  await panel.getByRole('textbox',{name:'按目标芯片反查',exact:true}).fill('paged');
+  await panel.getByRole('button',{name:'读取环境信息',exact:true}).click();
+  await expect(panel.locator('[data-candidate-id]')).toHaveCount(100);
+  await panel.getByRole('button',{name:'下一页',exact:true}).click();
+  await expect(panel.locator('[data-candidate-id]')).toHaveCount(1);
+  await expect(panel).toContainText('当前页显示 1 条（偏移 100，每页 100）');
+  const pollOnce=async()=>{
+   resourceGate=deferred();holdResources=true;
+   await page.clock.runFor(3000);
+   await resourceGate.promise;
+   if(!heldResourceRoute)throw new Error('后台资源轮询未发出请求');
+   await heldResourceRoute.fulfill({json:{ok:true,items:[
+    {...resource,detection:{...resource.detection}},
+    {id:'unrelated-rk',name:'其他RKNN',kind:'rockchip',mode:'local',status:'ready',config_revision:'other-1',detection:{state:'available',checked_at:'2026-12-27T03:59:00Z'}},
+   ]}});
+   heldResourceRoute=null;
+   await expect(page.locator('.environment-summary > div').first().locator('dd')).toHaveText('2');
+  };
+  previousGate=deferred();holdNextPrevious=true;
+  await panel.getByRole('button',{name:'上一页',exact:true}).click();
+  await previousGate.promise;
+  if(pollOrder==='poll-before-page'){
+   await pollOnce();
+   heldDiscoverRoute!.fulfill({json:{ok:true,project_id:'p',read_only:true,observed_at:observed,
+    query:{mode:null,kind:'',sdk_version:'',source:'',chip:'paged',precision:'',resource_id:'',node_id:'',environment_id:'',live_remote:false,limit:100,offset:0},
+    total:101,matched:101,page:{limit:100,offset:0,returned:100,has_more:true},counts:{available:100,checking:0,not_checked:0,expired:0,unavailable:0},
+    failures:[],target_notices:[],items:Array.from({length:100},(_,i)=>pagedItem('ce_local_'+i))}});
+   heldDiscoverRoute=null;
+   await expect(panel.locator('[data-candidate-id]')).toHaveCount(100);
+  }else{
+   heldDiscoverRoute!.fulfill({json:{ok:true,project_id:'p',read_only:true,observed_at:observed,
+    query:{mode:null,kind:'',sdk_version:'',source:'',chip:'paged',precision:'',resource_id:'',node_id:'',environment_id:'',live_remote:false,limit:100,offset:0},
+    total:101,matched:101,page:{limit:100,offset:0,returned:100,has_more:true},counts:{available:100,checking:0,not_checked:0,expired:0,unavailable:0},
+    failures:[],target_notices:[],items:Array.from({length:100},(_,i)=>pagedItem('ce_local_'+i))}});
+   heldDiscoverRoute=null;
+   await expect(panel.locator('[data-candidate-id]')).toHaveCount(100);
+   await pollOnce();
+   await expect(panel.locator('[data-candidate-id]')).toHaveCount(100);
+  }
+  await expect(panel).toContainText('当前页显示 100 条（偏移 0，每页 100）');
+  await expect(panel).toContainText('只读发现匹配 101 / 共 101 个环境候选');
+  await expect(page.locator('.environment-summary > div').first().locator('dd')).toHaveText('2');
+  expect(writes).toEqual([]);
+ });
+}
+
+test('Vue discovery rejects a linked candidate after its resource revision changes',async({page})=>{
+ await page.clock.install({time:new Date('2026-12-27T04:00:00Z')});
+ await serveApp(page);
+ const writes:string[]=[];
+ let resource={id:'local-rk',name:'本机RKNN',kind:'rockchip',mode:'local',status:'ready',config_revision:'loc-1',remark:'',
+  detection:{state:'checking',checked_at:'2026-12-27T03:59:00Z'}};
+ let readCount=0;
+ await page.route('**/api/**',route=>{
+  const request=route.request(),path=new URL(request.url()).pathname;
+  if(request.method()!=='GET'&&!path.includes('/conversion-environment/discover'))writes.push(request.method()+' '+path);
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+  if(path.startsWith('/api/v66/projects/')&&path.endsWith('/conversion-environment/discover')){
+   const query=request.postDataJSON();
+   return route.fulfill({json:{ok:true,project_id:'p',read_only:true,observed_at:'2026-12-27T00:00:00Z',
+    query:{mode:query.mode??null,kind:query.kind??'',sdk_version:query.sdk_version??'',source:query.source??'',chip:query.chip??'',precision:query.precision??'',
+     resource_id:query.resource_id??'',node_id:query.node_id??'',environment_id:query.environment_id??'',live_remote:query.live_remote??false,limit:100,offset:0},
+    total:1,matched:1,page:{limit:100,offset:0,returned:1,has_more:false},counts:{available:1,checking:0,not_checked:0,expired:0,unavailable:0},failures:[],target_notices:[],
+    items:[{candidate_id:'ce_linked',source:'local',mode:'local',kind:'rockchip',resource_id:'local-rk',node_id:'',environment_id:'local-rk',
+     display_name:'本机RKNN',sdk_version:'2.3.2',targets:['rockchip'],chip_capabilities:[],state:'available',reason_code:'',reason:'',
+     observed_at:'2026-12-27T00:00:00Z',expires_at:'2026-12-29T00:00:00Z',evidence_source:'local_cached_observation',selectable:true}]}});
+  }
+  if(path==='/api/v39/deploy/resources'){
+   readCount++;
+   return route.fulfill({json:{ok:true,items:[{...resource,detection:{...resource.detection}}]}});
+  }
+  if(path==='/api/v39/deploy/resources/local-rk'&&request.method()==='PUT'){
+   const body=request.postDataJSON();
+   return route.fulfill({json:{...resource,...body}});
+  }
+  return route.fulfill({json:{ok:true,items:[]}});
+ });
+ await page.goto('/app/#/projects/p/conversion-environment');
+ await expect.poll(()=>readCount).toBe(1);
+ const panel=page.getByLabel('转换环境只读发现');
+ await panel.getByRole('button',{name:'读取环境信息',exact:true}).click();
+ await expect(panel.locator('[data-candidate-id]')).toHaveCount(1);
+ await expect(panel.getByRole('button',{name:'编辑已登记资源',exact:true})).toBeEnabled();
+ resource={...resource,config_revision:'loc-2',name:'本机RKNN 已变更',detection:{state:'available',checked_at:'2026-12-27T04:00:00Z'}};
+ await page.clock.runFor(3000);
+ await expect.poll(()=>readCount).toBe(2);
+ await expect(panel.locator('[data-candidate-id]')).toHaveCount(0);
+ await expect(panel.getByRole('button',{name:'编辑已登记资源',exact:true})).toHaveCount(0);
+ expect(writes).toEqual([]);
+});
+
+test('Vue discovery drops late responses after query or project switch',async({page})=>{
+ await page.clock.setFixedTime(new Date('2026-12-27T04:00:00Z'));
+ await serveApp(page);
+ const writes:string[]=[];
+ const pendingRoutes:Route[]=[];
+ const item=(candidateId:string,resourceId:string)=>({candidate_id:candidateId,source:'local',mode:'local',kind:'rockchip',resource_id:resourceId,node_id:'',environment_id:resourceId,
+  display_name:candidateId,sdk_version:'2.3.2',targets:['rockchip'],chip_capabilities:[],state:'available',reason_code:'',reason:'',
+  observed_at:'2026-12-27T00:00:00Z',expires_at:'2026-12-29T00:00:00Z',evidence_source:'local_cached_observation',selectable:true});
+ const payload=(project:string,candidate:ReturnType<typeof item>,query:any)=>({ok:true,project_id:project,read_only:true,observed_at:'2026-12-27T00:00:00Z',
+  query:{mode:query.mode??null,kind:query.kind??'',sdk_version:query.sdk_version??'',source:query.source??'',chip:query.chip??'',precision:query.precision??'',
+   resource_id:query.resource_id??'',node_id:query.node_id??'',environment_id:query.environment_id??'',live_remote:query.live_remote??false,limit:100,offset:0},
+  total:1,matched:1,page:{limit:100,offset:0,returned:1,has_more:false},counts:{available:1,checking:0,not_checked:0,expired:0,unavailable:0},failures:[],target_notices:[],items:[candidate]});
+ await page.route('**/api/**',async route=>{
+  const request=route.request(),path=new URL(request.url()).pathname;
+  if(request.method()!=='GET'&&!path.includes('/conversion-environment/discover'))writes.push(request.method()+' '+path);
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'},{id:'q',name:'项目 Q'}]});
+  if(path.startsWith('/api/v66/projects/')&&path.endsWith('/conversion-environment/discover')){
+   const projectId=path.split('/')[4];
+   const query=request.postDataJSON();
+   if(query.chip==='slow'&&projectId==='p'){pendingRoutes.push(route);return;}
+   if(projectId==='q')return route.fulfill({json:payload('q',item('ce_q','q-rk'),query)});
+   return route.fulfill({json:payload('p',item('ce_fast','p-rk'),query)});
+  }
+  if(path==='/api/v39/deploy/resources'){
+   return route.fulfill({json:{ok:true,items:[{id:'p-rk',name:'P RKNN',kind:'rockchip',mode:'local',status:'ready',config_revision:'p-1',detection:{state:'available',checked_at:'2026-12-27T03:59:00Z'}}]}});
+  }
+  return route.fulfill({json:{ok:true,items:[]}});
+ });
+ await page.goto('/app/#/projects/p/conversion-environment');
+ const panel=page.getByLabel('转换环境只读发现');
+ const chip=panel.getByRole('textbox',{name:'按目标芯片反查',exact:true});
+ await chip.fill('slow');
+ await panel.getByRole('button',{name:'读取环境信息',exact:true}).click();
+ await expect.poll(()=>pendingRoutes.length).toBe(1);
+ const querySlow=pendingRoutes.shift()!;
+ await chip.fill('fast');
+ await panel.getByRole('button',{name:'读取环境信息',exact:true}).click();
+ await expect(panel.locator('[data-candidate-id="ce_fast"]')).toHaveCount(1);
+ await querySlow.fulfill({json:payload('p',item('ce_slow','p-rk'),{chip:'slow'})}).catch(()=>{});
+ await expect(panel.locator('[data-candidate-id="ce_fast"]')).toHaveCount(1);
+ await expect(panel.locator('[data-candidate-id="ce_slow"]')).toHaveCount(0);
+ await chip.fill('slow');
+ await panel.getByRole('button',{name:'读取环境信息',exact:true}).click();
+ await expect.poll(()=>pendingRoutes.length).toBe(1);
+ const projectSlow=pendingRoutes.shift()!;
+ await page.goto('/app/#/projects/q/conversion-environment');
+ await chip.fill('ignored');
+ await panel.getByRole('button',{name:'读取环境信息',exact:true}).click();
+ await expect(panel.locator('[data-candidate-id="ce_q"]')).toHaveCount(1);
+ await projectSlow.fulfill({json:payload('p',item('ce_slow','p-rk'),{chip:'slow'})}).catch(()=>{});
+ await expect(panel.locator('[data-candidate-id="ce_q"]')).toHaveCount(1);
+ await expect(panel.locator('[data-candidate-id="ce_slow"]')).toHaveCount(0);
+ expect(writes).toEqual([]);
+});
 
 for (const mode of ['agent', 'local'] as const) {
  test(`Vue ${mode} discovery rejects a candidate that expires in the resource editor`, async ({page}, info) => {

@@ -124,6 +124,7 @@ async function save(configuration:ResourceSavePayload){
     const status=(error as {httpStatus?:number})?.httpStatus;
     if(status&&status>=400&&status<500){actionError.value=failureText(error);return}
     editing.value=false;selected.value=null;selectedCandidate.value=null;
+    invalidateDiscovery();
     actionError.value=`未收到有效保存回执，请先核对已重新读取的资源列表再修改。${failureText(error)}`;
     await load();
   }finally{saving.value=false}
@@ -188,7 +189,6 @@ function startNewFromDiscoveryCandidate(item:ConversionDiscoveryCandidate){
  selected.value={id:'',name:`${item.display_name} 的转换资源`,kind:item.kind,mode:'agent',remark:''};
  editing.value=true;
 }
-watch(resources,()=>{invalidateDiscovery()});
 watch(()=>props.projectId,()=>{
  actionError.value='';
  if(!saving.value){editing.value=false;selected.value=null;selectedCandidate.value=null}
@@ -210,7 +210,7 @@ watch(()=>props.projectId,()=>{
     <el-alert v-if="checkErrors['local-batch']" :title="checkErrors['local-batch']" type="error" :closable="false"/>
     <el-alert v-if="notice" :title="notice" type="info" :closable="false"/>
     <ConversionEnvironmentDiscovery ref="discoveryPanel" :project-id="projectId" :modes="modes"
-     :locked="locked" :resource-list-failed="!!reads.errors.resources"
+     :resources="resources" :locked="locked" :resource-list-failed="!!reads.errors.resources"
      @edit-candidate="chooseDiscoveredResource" @new-candidate="startNewFromDiscoveryCandidate"
      @notice="notice=$event" @rejected="actionError=$event"/>
     <dl v-if="resources.length" class="environment-summary" aria-label="转换资源概览">
