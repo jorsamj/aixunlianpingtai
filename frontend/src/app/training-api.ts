@@ -2,7 +2,7 @@ import {readIteration,readTrainingSource,type IterationSource} from '../api/trai
 import {request} from './http';
 import type {AlgorithmSummary, ModelVersion} from '../types/model-browse';
 import {withRequestDeadline} from '../../../static/modules/api.js';
-import {trainingBaseVersionFromAlgorithm, trainingDraftToRequest} from '../../../static/modules/training-draft.js';
+import {trainingDraftToRequest} from '../../../static/modules/training-draft.js';
 import {
   benchmarkReuseContext, buildTrainingStartPayload, collectTrainingAdmissionBlockers,
   isCanonicalTrainingTaskId, supplementCandidateContext, validateTrainingCreatedResponse,
@@ -104,6 +104,85 @@ export interface TrainingPreflight {
   algorithm: TrainingAsset;
   drift_detected?: boolean;
   drift_fields?: string[];
+}
+
+export interface TrainingBaseResolution {
+  ok?: boolean;
+  project_id?: string;
+  algorithm_id?: string;
+  external?: boolean;
+  creation_base?: Record<string, unknown>;
+  latest_version?: Record<string, unknown> | null;
+  latest_trainable_version?: Record<string, unknown> | null;
+  effective_base_version?: Record<string, unknown> | null;
+  blocked_reason?: string;
+  latest_block_detail?: string;
+  version_count?: number;
+}
+
+export interface TrainingBaseIdentity {
+  projectId: string;
+  algorithmId: string;
+  versionId: string;
+  digest: string;
+  weightId: string;
+  allowed: boolean;
+}
+
+function trustedTrainingDigest(value: unknown) {
+  const raw = String(value || '').trim().toLowerCase();
+  return /^[0-9a-f]{64}$/.test(raw) ? raw : '';
+}
+
+export function trainingBaseIdentity(
+  projectId: string, algorithmId: string, asset: any, creationBase: any,
+): TrainingBaseIdentity {
+  const versionId = String(creationBase?.version_id || '').trim();
+  const versions = Array.isArray(asset?.versions) ? asset.versions : [];
+  const version = versions.find((row: any) =>
+    String(row?.id || row?.version_id || '').trim() === versionId) || {};
+  return {
+    projectId: String(projectId || ''),
+    algorithmId: String(algorithmId || ''),
+    versionId,
+    digest: trustedTrainingDigest(
+      version?.pretrained_sha256 || version?.model_sha256 || version?.sha256 || version?.model_file?.sha256,
+    ),
+    weightId: String(
+      version?.pretrained_source_weight_id || version?.external_weight_id || '',
+    ).trim(),
+    allowed: creationBase?.allowed === true,
+  };
+}
+
+export function formalTrainingBase(creationBase: any) {
+  const creation = creationBase && typeof creationBase === 'object' ? creationBase : null;
+  if (!creation) {
+    return {hasAny: false, hasPrevious: false, blocked: true, versionId: '', error: '无法读取正式训练基座'};
+  }
+  const versionId = String(creation.version_id || '').trim();
+  if (creation.allowed === true) {
+    return {hasAny: true, hasPrevious: Boolean(versionId), blocked: false, versionId};
+  }
+  return {
+    hasAny: true, hasPrevious: false, blocked: true, versionId: '',
+    error: String(creation.message || creation.code || '正式训练基座不可用'),
+  };
+}
+
+export async function loadTrainingBaseResolution(
+  projectId: string, algorithmId: string, signal?: AbortSignal,
+) {
+  const result = await request<TrainingBaseResolution>(
+    `/api/v63/external-algorithm-platform/projects/${encodeURIComponent(projectId)}/algorithms/${encodeURIComponent(algorithmId)}/base-resolution`,
+    {signal},
+  );
+  if (!result || typeof result !== 'object' || result.ok === false ||
+      (result.project_id && String(result.project_id) !== String(projectId)) ||
+      (result.algorithm_id && String(result.algorithm_id) !== String(algorithmId))) {
+    throw new Error('正式训练基座响应身份不一致');
+  }
+  return result;
 }
 
 export interface TrainingAsset extends AlgorithmSummary {
@@ -439,6 +518,7 @@ interface NativeTrainingSubmission {
   fixedRequestId?: string;
   source?: IterationSource;
   serverPresets?: Record<string, any> | null;
+  expectedBaseIdentity?: TrainingBaseIdentity | null;
 }
 
 interface CompatibilityResult {
@@ -454,7 +534,7 @@ export async function submitNativeTraining(options: NativeTrainingSubmission) {
   const {
     projectId, receiptScope, asset, draft, target, engine, devices, trainSummary, trainRevision,
     testSummary, testRevision, backgroundConfirmed, benchmark, stillCurrent, signal, fixedPreview, fixedRequestId,
-    serverPresets,
+    serverPresets, expectedBaseIdentity,
   } = options;
   const ensureCurrent = () => {
     if (signal?.aborted || !stillCurrent()) throw new DOMException('训练配置或窗口已变化，本次检查已取消', 'AbortError');
@@ -470,8 +550,37 @@ export async function submitNativeTraining(options: NativeTrainingSubmission) {
     fresh = (await checkTrainingPreflight(projectId, fresh.id, signal)).algorithm;
   }
   ensureCurrent();
-  const base = trainingBaseVersionFromAlgorithm(fresh);
-  if (base.blocked || base.versionId !== draft.baseVersionId) throw new Error('当前可训练版本已变化，请重新核对训练配置');
+  let baseResolution: TrainingBaseResolution;
+  try {
+    baseResolution = await loadTrainingBaseResolution(projectId, fresh.id, signal);
+  } catch (cause) {
+    if (signal?.aborted) throw cause;
+    throw new Error('无法读取正式训练基座，请重新读取训练创建页后再试');
+  }
+  ensureCurrent();
+  const creationBase = baseResolution.creation_base || {};
+  const base = formalTrainingBase(creationBase);
+  const draftBaseId = String(draft.baseVersionId || '').trim();
+  if (creationBase.allowed !== true || base.blocked) {
+    throw new Error(String(creationBase.message || '当前训练基座尚未就绪，请重新核对训练配置'));
+  }
+  if (base.versionId !== draftBaseId) throw new Error('当前可训练版本已变化，请重新核对训练配置');
+  if (!expectedBaseIdentity ||
+      expectedBaseIdentity.projectId !== String(projectId) ||
+      expectedBaseIdentity.algorithmId !== String(fresh.id) ||
+      expectedBaseIdentity.allowed !== true) {
+    throw new Error('训练基座确认信息已失效，请重新读取训练创建页后再试');
+  }
+  if (expectedBaseIdentity.versionId !== base.versionId) {
+    throw new Error('当前可训练版本已变化，请重新核对训练配置');
+  }
+  const currentIdentity = trainingBaseIdentity(projectId, fresh.id, fresh, creationBase);
+  if ((expectedBaseIdentity.digest && currentIdentity.digest &&
+       expectedBaseIdentity.digest !== currentIdentity.digest) ||
+      (expectedBaseIdentity.weightId && currentIdentity.weightId &&
+       expectedBaseIdentity.weightId !== currentIdentity.weightId)) {
+    throw new Error('训练基座权重身份已变化，请重新核对训练配置');
+  }
   validateTrainingDevice(draft, devices, target);
   const fixed = draft.splitMode === 'fixed_zip_train_val_test';
   const blockers = collectTrainingAdmissionBlockers({draft, base, target}).filter((row: {code:string}) => !fixed || row.code !== 'materials');

@@ -1,4 +1,4 @@
-import {test,expect} from '@playwright/test';
+import {test,expect,type Page} from '@playwright/test';
 import {resolve} from 'node:path';
 import {uxSample} from './ux-sample-evidence';
 
@@ -1258,6 +1258,161 @@ test('native training: algorithm pagination uses the submitted query', async ({p
  await expect(picker.getByRole('button', {name:/检查焊缝/})).toBeEnabled();
  await expect(picker.locator('.algorithm-pages')).toBeHidden();
  expect(reads).toEqual([['', '1'], ['', '2'], ['检查焊缝', '1'], ['检查焊缝', '1']]);
+});
+
+async function setupExternalPtTraining(page: Page) {
+ const state = {
+  posts: 0,
+  payloads: [] as any[],
+  digest: 'c'.repeat(64),
+  weightId: 'weight-v1',
+  versionId: 'v1',
+  blocked: false,
+  resolutionVersion: 'v1',
+  resolutionAllowed: true,
+  displayName: 'V1 正式PT',
+ };
+ const revision = {repository_revision:1,annotation_revision:1,usage_revision:1,negative_pool_revision:1,negative_confirmation_revision:1};
+ const version = () => ({
+  id:'v1',version_name:state.displayName,version_no:'1',source_type:'EXTERNAL_IMPORT',
+  training_status:'IMPORTED',artifact_verified:false,trainable:false,
+  pretrained_ready:true,pretrained_security_status:'VERIFIED',
+  pretrained_sha256:state.digest,pretrained_source_weight_id:state.weightId,
+  pretrained_model_path:'/opt/models/best-v1.pt',pretrained_framework:'ultralytics',
+  model_name:'best-v1.pt',label_schema:[{code:'smoke',class_id:0}],
+ });
+ const asset = () => ({
+  id:'a',name:'新畅联外部算法',algorithm_type:'yolo_ultralytics',
+  source_type:'EXTERNAL_IMPORT',provider_type:'CHANG_LIAN',
+  current_version_id:'v1',versions:[version()],
+ });
+ const resolution = () => state.resolutionAllowed
+  ? {ok:true,project_id:'p',algorithm_id:'a',external:true,version_count:1,
+     latest_version:{version_id:state.resolutionVersion,version_name:'V1 正式PT'},
+     latest_trainable_version:{version_id:state.resolutionVersion},
+     effective_base_version:{version_id:state.resolutionVersion},
+     blocked_reason:'',latest_block_detail:'',unorderable_version_ids:[],
+     creation_base:{allowed:true,version_id:state.resolutionVersion,code:'',message:'',solution:'',
+      pretrained_ready:true,security_status:'VERIFIED',training_status:'IMPORTED',artifact_verified:false,
+      file_name:'best-v1.pt',model_name:'best-v1.pt',size_bytes:1024}}
+  : {ok:true,project_id:'p',algorithm_id:'a',external:true,version_count:1,
+     latest_version:{version_id:state.resolutionVersion,version_name:'V1 正式PT'},
+     latest_trainable_version:null,effective_base_version:null,
+     blocked_reason:'LATEST_NOT_TRAINABLE',latest_block_detail:'PT_NOT_READY',unorderable_version_ids:[],
+     creation_base:{allowed:false,version_id:'',code:'TRAINING_EXTERNAL_BASE_UNAVAILABLE',
+      message:'新畅联算法最新正式 PT 不可用，不能自动降级到其他版本',solution:'请重新同步并核验最新 PT 后再创建训练。'}};
+ await page.route('**/app/**',route=>{
+  const name=new URL(route.request().url()).pathname.slice(5)||'index.html';
+  return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'});
+ });
+ await page.route('**/api/**',async route=>{
+  const request=route.request(),url=new URL(request.url()),path=url.pathname,data=request.postDataJSON?.();
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'tester'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离项目'}]});
+  if(path==='/api/projects/p/jobs')return route.fulfill({json:[]});
+  if(path.endsWith('/algorithms/a'))return route.fulfill({json:{ok:true,algorithm:asset()}});
+  if(path.endsWith('/base-resolution'))return route.fulfill({json:resolution()});
+  if(path.endsWith('/training-preflight'))return route.fulfill({json:{ok:true,ready:true,source:'changlian',checked_at:'2026-12-31T00:00:00Z',algorithm:asset(),refreshed:false,drift_detected:false,drift_fields:[]}});
+  if(path.endsWith('/pretrained-bases'))return route.fulfill({json:{ok:true,items:[{version_id:'v1',version_name:'V1 正式PT',ready:true,security_status:'VERIFIED',sha256:state.digest,source_weight_id:state.weightId,task:'detect',class_count:1}]}});
+  if(path.endsWith('/benchmark-reuse'))return route.fulfill({json:{available:false,reason:'首次训练无历史基准'}});
+  if(path==='/api/training_options')return route.fulfill({json:{targets:[{id:'cpu',name:'隔离CPU',type:'local',status:'ready',framework:'ultralytics',algorithms:[{key:'yolo_detect',name:'Detect',base_model:'yolo11n.pt',default_imgsz:640}],base_models:[]}]}});
+  if(path==='/api/v62/training-devices')return route.fulfill({json:{ok:true,recommended:'auto',options:[{id:'auto',label:'自动',available:true}]}});
+  if(path==='/api/system/recommendation')return route.fulfill({json:{device:'cpu',batch:1,workers:0}});
+  if(path.endsWith('/training-materials/revision'))return route.fulfill({json:revision});
+  if(path.endsWith('/training-materials/page')){
+   const pageNumber=Number(data?.page||1);
+   const id=pageNumber===1?'one':'two';
+   return route.fulfill({json:{...revision,items:[{id,filename:id+'.jpg',annotation_state:'annotated',box_count:1,selectable:true}],page:pageNumber,page_size:40,has_next:pageNumber===1,total:2,total_pages:2}});
+  }
+  if(path.endsWith('/selection-summary'))return route.fulfill({json:{...revision,requested_count:2,matched_count:2,eligible_count:2,pending_annotation_count:0,selection_reference:false,positive_label_codes:['smoke'],label_counts:{smoke:2},selection_validation:{...revision,requested_count:2,eligible_count:2,excluded_count:0,unknown_count:0}}});
+  if(path.endsWith('/compatibility'))return route.fulfill({json:{compatible:true,issue_count:0,issue_counts:{},material_revision:1,annotation_revision:1}});
+  if(path.endsWith('/transfer-plan'))return route.fulfill({json:{ok:true,preview:null}});
+  if(path.endsWith('/train/start')){
+   state.posts++;state.payloads.push(data);
+   return route.fulfill({json:{ok:true,task:{task_id:data.task_id,kind:'TRAINING',task_type:'TRAINING',status:'QUEUED',project_id:'p'}}});
+  }
+  if(path==='/api/system/version')return route.fulfill({json:{version:'42.24.592'}});
+  throw new Error('Unexpected API '+path);
+ });
+ return state;
+}
+
+async function pickExternalTrainingMaterials(page: Page){
+ const picker=page.locator('.training-materials');
+ await page.getByRole('button',{name:/选择训练素材/}).click();
+ await picker.getByRole('button',{name:'选择本页',exact:true}).click();
+ await picker.getByRole('button',{name:'下一页',exact:true}).click();
+ await expect(picker).toContainText('two.jpg');
+ await picker.getByRole('button',{name:'选择本页',exact:true}).click();
+ await expect(picker).toContainText('已选 2 张');
+ await picker.getByRole('button',{name:'确认选择',exact:true}).click();
+ await expect(picker).toBeHidden();
+ await page.locator('label.el-checkbox').filter({has:page.getByRole('checkbox',{name:'smoke',exact:true})}).click();
+ await expect(page.getByRole('checkbox',{name:'smoke',exact:true})).toBeChecked();
+}
+
+test('native training: imported verified PT submits through the formal base and blocks real version or weight changes', async ({page},info)=>{
+ const state=await setupExternalPtTraining(page);
+ await page.goto('/app/#/projects/p/training/create?algorithm=a');
+ const card=page.locator('.base-card[aria-label="自动继承训练基座"]');
+ await expect(card).toBeVisible();
+ await expect(card).toContainText('V1 正式PT');
+ await expect(card).toContainText('best-v1.pt');
+ await expect(page.locator('.el-form-item').filter({hasText:'母模型'})).toHaveCount(0);
+ await expect(page.getByText(/当前可训练版本已变化/)).toHaveCount(0);
+ await pickExternalTrainingMaterials(page);
+ await page.screenshot({path:resolve('../artifacts/test-runs/cl-r4-external-pt-ready.png'),animations:'disabled'});
+ state.displayName='V1 仅显示名称更新';
+ await page.getByRole('button',{name:'核验并创建训练',exact:true}).click();
+ await page.getByRole('button',{name:'确认核验并创建',exact:true}).click();
+ await expect.poll(()=>state.posts).toBe(1);
+ expect(state.payloads[0]).toMatchObject({base_version_id:'v1',algorithm_asset_id:'a'});
+
+ // The real current version changes before confirmation: blocked with draft retained.
+ const page2=await page.context().newPage();
+ const state2=await setupExternalPtTraining(page2);
+ await page2.goto('/app/#/projects/p/training/create?algorithm=a');
+ await expect(page2.locator('.base-card[aria-label="自动继承训练基座"]')).toContainText('V1 正式PT');
+ await pickExternalTrainingMaterials(page2);
+ state2.resolutionVersion='v2';
+ await page2.getByRole('button',{name:'核验并创建训练',exact:true}).click();
+ await page2.getByRole('button',{name:'确认核验并创建',exact:true}).click();
+ const confirmation2=page2.getByRole('dialog',{name:'确认本次训练',exact:true});
+ await expect(confirmation2.getByRole('alert')).toContainText('当前可训练版本已变化');
+ expect(state2.posts).toBe(0);
+ await confirmation2.getByRole('button',{name:'返回修改',exact:true}).click();
+ await expect(page2.getByRole('button',{name:/选择训练素材.*正样本组 2 张/})).toBeVisible();
+ await page2.screenshot({path:resolve('../artifacts/test-runs/cl-r4-external-pt-version-changed.png'),animations:'disabled'});
+ await page2.close();
+
+ // Same version but trusted weight identity changes: blocked; display-only changes do not block.
+ const page3=await page.context().newPage();
+ const state3=await setupExternalPtTraining(page3);
+ await page3.goto('/app/#/projects/p/training/create?algorithm=a');
+ await expect(page3.locator('.base-card[aria-label="自动继承训练基座"]')).toContainText('V1 正式PT');
+ await pickExternalTrainingMaterials(page3);
+ state3.digest='d'.repeat(64);
+ await page3.getByRole('button',{name:'核验并创建训练',exact:true}).click();
+ await page3.getByRole('button',{name:'确认核验并创建',exact:true}).click();
+ const confirmation3=page3.getByRole('dialog',{name:'确认本次训练',exact:true});
+ await expect(confirmation3.getByRole('alert')).toContainText('训练基座权重身份已变化');
+ expect(state3.posts).toBe(0);
+ await page3.close();
+
+ // Revoked qualification blocks instead of treating the imported version as trainable.
+ const page4=await page.context().newPage();
+ const state4=await setupExternalPtTraining(page4);
+ await page4.goto('/app/#/projects/p/training/create?algorithm=a');
+ await expect(page4.locator('.base-card[aria-label="自动继承训练基座"]')).toContainText('V1 正式PT');
+ await pickExternalTrainingMaterials(page4);
+ state4.resolutionAllowed=false;
+ await page4.getByRole('button',{name:'核验并创建训练',exact:true}).click();
+ await page4.getByRole('button',{name:'确认核验并创建',exact:true}).click();
+ const confirmation4=page4.getByRole('dialog',{name:'确认本次训练',exact:true});
+ await expect(confirmation4.getByRole('alert')).toContainText('最新正式 PT 不可用');
+ expect(state4.posts).toBe(0);
+ await page4.screenshot({path:resolve('../artifacts/test-runs/cl-r4-external-pt-blocked.png'),animations:'disabled'});
+ await page4.close();
 });
 
 test('native training: exact historical Train is rechecked and submitted by frozen reference', async ({page}) => {

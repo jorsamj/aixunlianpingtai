@@ -8,6 +8,7 @@ from platform_core.training_create_service import (
     resolve_algorithm_asset,
     resolve_base_admission,
 )
+from platform_core.external_algorithm_platform import resolve_base_from_versions
 
 
 class Payload:
@@ -233,6 +234,95 @@ def test_read_api_publishes_the_same_creation_base_as_creation(tmp_path):
     empty = service.resolve_training_base(project_id="p", algorithm_id="ext-none")
     assert empty["creation_base"]["allowed"] is True
     assert empty["creation_base"]["version_id"] == ""
+
+
+def test_imported_verified_pt_is_the_formal_base_without_local_training_success(tmp_path):
+    from platform_core.algorithms import save_algorithms
+    from platform_core.external_algorithm_platform import ExternalAlgorithmPlatformService
+
+    path = tmp_path / "projects" / "p" / "algorithms.json"
+    path.parent.mkdir(parents=True)
+    save_algorithms(path, [{
+        "id": "ext", "name": "新畅联导入", "source_type": "EXTERNAL_IMPORT",
+        "current_version_id": "v1", "versions": [{
+            "id": "v1", "version_name": "V1", "version_no": "1",
+            "source_type": "EXTERNAL_IMPORT",
+            "training_status": "IMPORTED", "artifact_verified": False,
+            "pretrained_ready": True, "pretrained_security_status": "VERIFIED",
+            "pretrained_sha256": "c" * 64, "pretrained_source_weight_id": "weight-1",
+            "external_version_id": "ext-v1", "pretrained_framework": "ultralytics",
+            "label_schema": [{"code": "fire", "class_id": 0}],
+        }],
+    }])
+    service = ExternalAlgorithmPlatformService(
+        data_dir=tmp_path, secret_store_factory=lambda: None)
+    resolution = service.resolve_training_base(project_id="p", algorithm_id="ext")
+    creation = resolution["creation_base"]
+    assert creation["allowed"] is True
+    assert creation["version_id"] == "v1"
+    assert creation["pretrained_ready"] is True
+    assert creation["security_status"] == "VERIFIED"
+    assert creation["training_status"] == "IMPORTED"
+    assert creation["artifact_verified"] is False
+
+    algorithm = {
+        "id": "ext", "source_type": "EXTERNAL_IMPORT",
+        "current_version_id": "v1",
+        "versions": [{
+            "id": "v1", "version_name": "V1", "version_no": "1",
+            "source_type": "EXTERNAL_IMPORT",
+            "training_status": "IMPORTED", "artifact_verified": False,
+            "pretrained_ready": True, "pretrained_security_status": "VERIFIED",
+            "pretrained_sha256": "c" * 64, "pretrained_source_weight_id": "weight-1",
+        }],
+    }
+    assert resolve_base_admission(
+        asset_algorithm=algorithm, payload=Payload("v1"), reference_version_id="v1",
+    ) == "v1"
+    assert resolve_base_admission(
+        asset_algorithm=algorithm, payload=Payload(), reference_version_id="v1",
+    ) == "v1"
+    with pytest.raises(HTTPException) as error:
+        resolve_base_admission(
+            asset_algorithm=algorithm, payload=Payload("v0"), reference_version_id="v1",
+        )
+    assert code(error) == "TRAINING_BASE_NOT_CURRENT"
+
+    blocked = {
+        **algorithm,
+        "versions": [{
+            **algorithm["versions"][0],
+            "pretrained_ready": False, "pretrained_security_status": "PENDING",
+        }],
+    }
+    blocked_resolution = resolve_base_from_versions(blocked["versions"])
+    assert blocked_resolution["blocked_reason"] == "NO_TRAINABLE_VERSION"
+    with pytest.raises(HTTPException) as error:
+        resolve_base_admission(
+            asset_algorithm=blocked, payload=Payload("v1"), reference_version_id="v1",
+            resolution=blocked_resolution,
+        )
+    assert code(error) == "TRAINING_EXTERNAL_BASE_UNAVAILABLE"
+
+    conflict = {
+        **algorithm,
+        "versions": [{
+            **algorithm["versions"][0],
+            "pretrained_source_conflict": True,
+            "external_weights": [
+                {"weight_id": "weight-1", "role": "pt", "download_status": "DOWNLOADED"},
+                {"weight_id": "weight-2", "role": "pt", "download_status": "DOWNLOADED"},
+            ],
+        }],
+    }
+    conflict_resolution = resolve_base_from_versions(conflict["versions"])
+    assert conflict_resolution["blocked_reason"] == "NO_TRAINABLE_VERSION"
+    with pytest.raises(HTTPException) as error:
+        resolve_base_admission(
+            asset_algorithm=conflict, payload=Payload("v1"), reference_version_id="v1",
+            resolution=conflict_resolution,
+        )
+    assert code(error) == "TRAINING_EXTERNAL_BASE_UNAVAILABLE"
 
 
 def test_creation_uses_the_admission_through_the_asset_resolver():

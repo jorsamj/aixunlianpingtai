@@ -14,7 +14,7 @@ import TrainingCreationConfirmation from './TrainingCreationConfirmation.vue';
 import TrainingAlgorithmPicker from './TrainingAlgorithmPicker.vue';
 import {previewMatchesOutputLabels,type AdvancedOutputLabel,type TransferPreview} from './training-output-labels';
 import {removeResolvedTrainingMaterials} from '../../../static/modules/training-material-summary-runtime.js';
-import {createTrainingDraft,trainingConfigurationDefaults,trainingInheritedDefaults,trainingInheritedActual,trainingBaseVersionFromAlgorithm,trainingDraftToRequest} from '../../../static/modules/training-draft.js';
+import {createTrainingDraft,trainingConfigurationDefaults,trainingInheritedDefaults,trainingInheritedActual,trainingDraftToRequest} from '../../../static/modules/training-draft.js';
 import {trainingModePreset,trainingModePresetFrom,buildTrainingStartPayload,validateTrainingDevice} from '../../../static/modules/training-submit.js';
 import * as trainingApi from './training-api';
 import {localizedReason,verificationReasonText,verificationStatusLabel} from './verification-reasons';
@@ -66,7 +66,7 @@ const positive=ref<PickerSelection>({ids:[],count:0}),negative=ref<PickerSelecti
 const historicalEvidence=ref<{versionId:string;taskId:string;snapshotId:string;count:number;positiveRef:string}|null>(null);
 const poolEvidence=ref<Awaited<ReturnType<typeof trainingApi.previewTrainingNegatives>>|null>(null);
 const pretrainedBases=ref<any[]>([]);
-const baseResolution=ref<any>(null),baseBlocked=ref<{code:string;message:string;solution:string}|null>(null),baseMode=ref<"authoritative"|"blocked"|"mother">("mother"),serverPresets=ref<any>(null);
+const baseResolution=ref<any>(null),confirmedBaseIdentity=ref<trainingApi.TrainingBaseIdentity|null>(null),baseBlocked=ref<{code:string;message:string;solution:string}|null>(null),baseMode=ref<"authoritative"|"blocked"|"mother">("mother"),serverPresets=ref<any>(null);
 const creationBase=computed<any>(()=>baseResolution.value?.creation_base||null);
 const draftScope=computed(()=>JSON.stringify([receiptScope,creationBase.value?.version_id||'']));
 const draftStorageKey=computed(()=>'native-training:'+draftScope.value);
@@ -274,7 +274,7 @@ const parameterSources=computed(()=>{
     {label:'基座历史 epochs',value:String(inheritedActual.value.epochs??'未取得'),source:'继承基座（历史 actual）'},
   ];
 });
-const target=computed(()=>targets.value.find(row=>String(row.id)===targetId.value)),engine=computed(()=>target.value?.algorithms?.find((row:any)=>String(row.key)===engineKey.value)),base=computed(()=>trainingBaseVersionFromAlgorithm(asset.value||{})),preset=computed(()=>trainingModePresetFrom(draft.trainingMode,Boolean(draft.baseVersionId),serverPresets.value));
+const target=computed(()=>targets.value.find(row=>String(row.id)===targetId.value)),engine=computed(()=>target.value?.algorithms?.find((row:any)=>String(row.key)===engineKey.value)),base=computed(()=>trainingApi.formalTrainingBase(creationBase.value)),preset=computed(()=>trainingModePresetFrom(draft.trainingMode,Boolean(draft.baseVersionId),serverPresets.value));
 const trainingModeLabels:Record<string,string>={quick:'快速',full:'完整',complex:'复杂',custom:'自定义'};
 // Step 3 confirms the real submitted scope, not a decorative summary: split mode,
 // frozen material references, base identity and the common parameters that the
@@ -712,7 +712,7 @@ async function load(){
    .catch(()=>{if(current())pretrainedBases.value=[]});
   const [response,resolution,options,benchmarkView]=await Promise.all([
    request<{algorithm:any}>(`/api/v12/projects/${project}/algorithms/${algorithm}`,{signal}),
-   request(`${baseRoot}/base-resolution`,{signal}).catch(()=>null),
+   trainingApi.loadTrainingBaseResolution(projectId,algorithmId,signal).catch(()=>null),
    trainingApi.loadTrainingOptions(projectId,algorithmId,signal),
    trainingApi.loadTrainingBenchmark(projectId,algorithmId,signal)
     .catch((cause:Error)=>({available:false,reason:'固定 Test 基准读取失败，请刷新后再启用复用：'+cause.message})),
@@ -720,6 +720,9 @@ async function load(){
   if(!current())return;
   asset.value=response.algorithm;
   baseResolution.value=resolution;
+  confirmedBaseIdentity.value=resolution
+    ?trainingApi.trainingBaseIdentity(projectId,algorithmId,response.algorithm,resolution.creation_base)
+    :null;
   applyCreationBase(resolution);
   Object.assign(draft.config,defaults,{imgsz:null},trainingInheritedDefaults(asset.value));
   targets.value=options.targets||[];
@@ -881,7 +884,7 @@ async function submit(){
   result.value=await trainingApi.submitNativeTraining({
    projectId,receiptScope,source,asset:asset.value,draft:JSON.parse(signature),target:target.value,engine:engine.value,devices:devices.value,
    trainSummary:train.value.summary,trainRevision:train.value.revision,testSummary:test.value.summary,testRevision:test.value.revision,
-   backgroundConfirmed:submittedBackground,benchmark:benchmark.value,fixedPreview:fixedPreview.value,fixedRequestId:fixedRequestId.value,serverPresets:serverPresets.value,
+   backgroundConfirmed:submittedBackground,benchmark:benchmark.value,fixedPreview:fixedPreview.value,fixedRequestId:fixedRequestId.value,serverPresets:serverPresets.value,expectedBaseIdentity:confirmedBaseIdentity.value,
    stillCurrent:()=>!controller.signal.aborted&&JSON.stringify(draft)===signature&&
     (!submittedBackground||(backgroundConfirmed.value&&backgroundConfirmationScope.value===submittedBackgroundScope&&trainingScopeIdentity.value===submittedBackgroundScope)),
    signal:controller.signal,
