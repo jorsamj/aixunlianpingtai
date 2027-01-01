@@ -1,5 +1,17 @@
 # AI 开发接续入口
 
+## 2027-01-01 · CL-R4 最终定向补漏（基线 `9f6eb3eaf`）
+
+- **实现提交**：`154343254`（前端取消中 ZIP 会话只读守卫）、`b5fa1636e`（A4 可信训练基座身份跨读取保留）。唯一分支 `feature/external-algorithm-publishing`；`VERSION.txt` 保持 `42.24.615`；四份保护文档哈希匹配；未改后端任务安全核心、公开 API、数据库、CI Workflow、受保护文件或其他业务领域。
+- **P1 取消中 ZIP 重选**：真实复现 `uploadZipMultipartJob` 在 `status=uploading/paused + cancel_requested=true` 时因 `zipSessionReadOnlyJob` 只看状态而继续 `onSession` 并发起 PUT。现将 `job.cancel_requested` 判定提前到 uploading/paused 普通可恢复判断之前；取消中任务只读返回原 `{upload_id, job}`，零 PUT、零 complete、零 onSession/进度/阶段回调、不建立临时上传控制器、不重复取消原任务。`uploadZipMultipartJob`、单文件 `uploadInSlot`、批量 `uploadBatch`、预创建会话与任务中心恢复（`promptResume`/`resumeFromFile`/`resumeTransfer`）均复用 `zipSessionReadOnlyJob`。正常未取消 uploading/paused 仍走原恢复逻辑。未改后端取消流程/任务安全核心。
+- **A4 外部 PT 可信身份降级**：核实后端 `/api/v12/.../algorithms/{id}` 与 `/api/v63/.../training-preflight` 当前均读取本地算法镜像，单次静态请求通常同形，但两次独立 GET 可受镜像更新影响且字段缺失并非协议保证；原 `submitNativeTraining` 用预检 `algorithm` 覆盖 `fresh` 会丢弃 `loadTrainingAsset` 已观察到的身份变化。现保留两次读取快照并分别与页面确认的非空摘要/外部权重 ID 比较；预检缺失不再清除资产读取到的明确变化，全量缺失仍不冒充已验证，继续由 `creation_base` 资格、服务端冻结合同与 `TRAINING_PREPARE` 负责。未新增字段/重哈希接口、未放开 `IMPORTED`、未改训练执行安全核心。
+- **验证（LOCALLY_VERIFIED）**：
+  - `node --test tests/frontend/zip-multipart-upload.test.mjs` **20 passed**（先补反例确认改前失败）与 `node --test tests/frontend/zip-import-durable-runtime.test.mjs` **39 passed**；新增上传函数取消中 uploading/paused、正常未取消恢复，以及单文件/批量控制器只读保护。
+  - `npm run build`（`vue-tsc --noEmit` + 独立 SPA/Catalog 构建与离线校验通过）。
+  - 真实 Chrome：`native-training.spec.ts -g "incomplete preflight cannot overwrite"` 改前失败（场景 A 未阻断）→ 改后 **1 passed**；`native-training.spec.ts -g "imported verified PT"` **1 passed**；`native-zip-import-ownership.spec.ts -g "reselecting a (delegated|cancelling uploading) ZIP"` **2 passed**（实际命令为同时运行上述 3 条定向浏览器回归，3 passed）。
+  - 未重跑 Python ZIP 用例、真实训练/转换、真实 Worker 子进程、生产/硬件；浏览器仅隔离夹具与受控 XHR/路由。
+- **CI**：集中推送后按新准确 SHA 单次查询；`gh` 仍未认证则记录查询 BLOCKED / `CI_PENDING`。
+
 ## 2027-01-01 · CL-R4 独立审计后 P0/P1 收口（基线 `3921bc4ad`）
 
 - **实现提交**：`997a4558e`（P0 新增 ZIP 测试隔离共享任务库）、`9ab86b985`（P1 ZIP 终态/取消中历史重选与任务读取失败写守卫）、`70b5ea401`（A4 基座身份缺失/权重 ID 变化浏览器回归）。唯一分支 `feature/external-algorithm-publishing`；`VERSION.txt` 保持 `42.24.615`；四份保护文档哈希匹配；未改 Scheduler/TaskRepository/Worker 安全核心、CI Workflow、生产数据或其他会话内容。
