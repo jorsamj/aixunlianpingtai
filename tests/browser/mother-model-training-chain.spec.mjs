@@ -466,9 +466,12 @@ test('a real registered and verified non-default mother model reaches the isolat
       await input.press('Tab',{timeout:10000});
       await expect(input).toHaveValue(value,{timeout:10000});
     }
-    // Batch 位于折叠的高级参数区，必须先展开真实可见的 summary，不能假设它在常用参数里。
-    const advanced=training.locator('details.training-advanced').filter({hasText:'高级参数'}).first();
-    await advanced.locator('summary').click();
+    // Batch 位于折叠的高级参数区，必须先展开真实可见的直属 summary，不能把嵌套的“参数来源”当作高级参数开关。
+    const advancedSummary=training.locator('details.training-advanced > summary').filter({hasText:'高级参数'});
+    await expect(advancedSummary).toHaveCount(1);
+    const advanced=advancedSummary.locator('..');
+    if(!(await advanced.evaluate(node=>node.open)))await advancedSummary.click();
+    await expect(advanced).toHaveAttribute('open','');
     const batch=advanced.locator('.el-form-item').filter({has:page.getByText('Batch',{exact:true})}).getByRole('spinbutton');
     await expect(batch).toBeVisible({timeout:10000});
     await batch.fill('1',{timeout:10000});
@@ -499,8 +502,11 @@ test('a real registered and verified non-default mother model reaches the isolat
     await expect(restoredCommon).toBeVisible({timeout:10000});
     for(const [label,value] of [['Epochs','1'],['图像尺寸','96']])
       await expect(restoredCommon.locator('.el-form-item').filter({has:page.getByText(label,{exact:true})}).getByRole('spinbutton')).toHaveValue(value,{timeout:10000});
-    const restoredAdvanced=training.locator('details.training-advanced').filter({hasText:'高级参数'}).first();
-    await restoredAdvanced.locator('summary').click({timeout:10000});
+    const restoredAdvancedSummary=training.locator('details.training-advanced > summary').filter({hasText:'高级参数'});
+    await expect(restoredAdvancedSummary).toHaveCount(1);
+    const restoredAdvanced=restoredAdvancedSummary.locator('..');
+    if(!(await restoredAdvanced.evaluate(node=>node.open)))await restoredAdvancedSummary.click({timeout:10000});
+    await expect(restoredAdvanced).toHaveAttribute('open','');
     await expect(restoredAdvanced.locator('.el-form-item').filter({has:page.getByText('Batch',{exact:true})}).getByRole('spinbutton')).toHaveValue('1',{timeout:10000});
     await expect(restoredAdvanced.locator('.el-form-item').filter({has:page.getByText('Workers',{exact:true})}).getByRole('spinbutton')).toHaveValue('0',{timeout:10000});
   }
@@ -738,8 +744,11 @@ test('a real registered and verified non-default mother model reaches the isolat
         await input.press('Tab',{timeout:10000});
         await expect(input).toHaveValue(value,{timeout:10000});
       }
-      const secondAdvanced=training.locator('details.training-advanced').filter({hasText:'高级参数'}).first();
-      await secondAdvanced.locator('summary').click();
+      const secondAdvancedSummary=training.locator('details.training-advanced > summary').filter({hasText:'高级参数'});
+      await expect(secondAdvancedSummary).toHaveCount(1);
+      const secondAdvanced=secondAdvancedSummary.locator('..');
+      if(!(await secondAdvanced.evaluate(node=>node.open)))await secondAdvancedSummary.click();
+      await expect(secondAdvanced).toHaveAttribute('open','');
       for(const [field,value] of [['Batch','1'],['Workers','0']]){
         const input=secondAdvanced.locator('.el-form-item').filter({has:page.getByText(field,{exact:true})}).getByRole('spinbutton');
         await input.fill(value,{timeout:10000});

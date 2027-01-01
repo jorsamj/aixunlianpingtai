@@ -348,6 +348,50 @@ test('CL-R4 TRAIN-T89 ordinary train material cards locate train-gate-0.png and 
  await expect(dialog.getByRole('button',{name:/正样本组 2 张/})).toBeVisible();
 });
 
+test('CL-R4 FINAL-02 advanced parameter outer summary is unique and nested parameter source stays independent',async({page})=>{
+ const seed={
+  draft:{algorithmId:'a',trainingMode:'custom',history_policy:'new_for_algorithm',materialIds:['img1','img2'],newLabelCodes:['smoke'],config:{model:'yolo11n.pt'},resource:{strategy:'manual',batch:8,workers:2,cache:false,device:'cpu'}},
+  train:seededTrain,positive:{ids:['img1','img2'],count:2},negative:{ids:[],count:0},test:{ids:[],count:0},
+ };
+ const f=await mountVue(page,{seedDraft:seed});
+ await page.goto('/app/#/projects/p/training/create?algorithm=a&dialog=1');
+ let dialog=page.getByRole('dialog',{name:'创建训练任务',exact:true});
+ await dialog.getByRole('button',{name:'2 训练方案',exact:true}).click();
+ const outerSummary=dialog.locator('details.training-advanced > summary').filter({hasText:'高级参数'});
+ await expect(outerSummary).toHaveCount(1);
+ const outer=outerSummary.locator('..');
+ await expect(outer).not.toHaveAttribute('open','');
+ await outerSummary.click();
+ await expect(outer).toHaveAttribute('open','');
+ const source=dialog.locator('details.parameter-source-details');
+ await expect(source).toHaveCount(1);
+ const sourceSummary=source.locator(':scope > summary');
+ await expect(sourceSummary).toContainText('参数来源');
+ await expect(source).not.toHaveAttribute('open','');
+ await sourceSummary.click();
+ await expect(source).toHaveAttribute('open','');
+ await expect(source.locator('.parameter-sources')).toContainText('图像尺寸');
+ await sourceSummary.click();
+ await expect(source).not.toHaveAttribute('open','');
+ await expect(outer).toHaveAttribute('open','');
+ const batch=outer.locator('.el-form-item').filter({has:page.getByText('Batch',{exact:true})}).getByRole('spinbutton');
+ await batch.fill('1');
+ await batch.press('Tab');
+ await expect(batch).toHaveValue('1');
+ await expect.poll(()=>page.evaluate(key=>sessionStorage.getItem(key),draftKey)).toContain('"batch":1');
+ await page.reload();
+ dialog=page.getByRole('dialog',{name:'创建训练任务',exact:true});
+ await expect(dialog).toBeVisible();
+ await dialog.getByRole('button',{name:'2 训练方案',exact:true}).click();
+ const restoredSummary=dialog.locator('details.training-advanced > summary').filter({hasText:'高级参数'});
+ await expect(restoredSummary).toHaveCount(1);
+ const restored=restoredSummary.locator('..');
+ if(!(await restored.evaluate(node=>node.open)))await restoredSummary.click();
+ await expect(restored).toHaveAttribute('open','');
+ const restoredBatch=restored.locator('.el-form-item').filter({has:page.getByText('Batch',{exact:true})}).getByRole('spinbutton');
+ await expect(restoredBatch).toHaveValue('1');
+});
+
 test('CL-R4 TRAIN-T26/T29/T30/T33/T39/T41/T42/T44/T45/T46/T79 modes, manual 640 consistency and final confirmation',async({page},info)=>{
  const f=await mountVue(page,{seedDraft:{
   draft:{algorithmId:'a',trainingMode:'full',history_policy:'new_for_algorithm',materialIds:['img1','img2'],newLabelCodes:['smoke'],config:{model:'yolo11n.pt',imgsz:640},imgszSource:'user',resource:{device:'cpu'}},
