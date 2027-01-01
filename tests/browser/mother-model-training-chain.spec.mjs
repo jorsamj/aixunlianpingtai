@@ -412,7 +412,13 @@ test('a real registered and verified non-default mother model reaches the isolat
   const picker=page.getByRole('dialog',{name:'选择训练素材',exact:true});
   await picker.getByRole('textbox',{name:'图片名称',exact:true}).fill('train-gate');
   await picker.getByRole('button',{name:'搜索',exact:true}).click();
-  await expect(picker.getByRole('row').filter({hasText:'train-gate-0.png'})).toBeVisible();
+  const targetCheckbox=picker.getByRole('checkbox',{name:'选择 train-gate-0.png',exact:true});
+  await expect(targetCheckbox).toBeEnabled();
+  const targetCard=picker.locator('.training-material-gallery article').filter({
+    has: page.getByRole('checkbox',{name:'选择 train-gate-0.png',exact:true}),
+  });
+  await expect(targetCard).toBeVisible();
+  await expect(targetCard).toContainText('train-gate-0.png');
   const freeze=received('POST',`/api/v62/projects/${project}/training-materials/selection-reference`);
   await picker.getByRole('button',{name:'冻结全部筛选结果',exact:true}).click();
   const receipt=await freeze;

@@ -317,6 +317,34 @@ test('CL-R4 TRAIN-T78 real local images show cards, labels, preview, failure and
  await expect(landscapeCheckbox).toBeChecked();
 });
 
+test('CL-R4 TRAIN-T89 ordinary train material cards locate train-gate-0.png and freeze filtered selection',async({page})=>{
+ const rows=[
+  {id:'gate0',filename:'train-gate-0.png',width:320,height:200,thumbnail_url:'/api/v62/projects/p/training-materials/gate0/thumbnail',annotation_state:'annotated',box_count:1,selectable:true,labels:['smoke']},
+  {id:'gate1',filename:'train-gate-1.png',width:200,height:320,thumbnail_url:'/api/v62/projects/p/training-materials/gate1/thumbnail',annotation_state:'annotated',box_count:1,selectable:true,labels:['smoke']},
+ ];
+ const f=await mountVue(page,{rows});
+ await page.goto('/app/#/projects/p/training/create?algorithm=a&dialog=1');
+ const dialog=page.getByRole('dialog',{name:'创建训练任务',exact:true});
+ await dialog.getByRole('button',{name:/选择训练素材.*正样本组/}).click();
+ const picker=page.locator('.training-materials');
+ await expect(picker).toBeVisible();
+ await picker.getByRole('textbox',{name:'图片名称',exact:true}).fill('train-gate');
+ await picker.getByRole('button',{name:'搜索',exact:true}).click();
+ await expect.poll(()=>f.pageBodies.at(-1)?.query).toBe('train-gate');
+ const targetCheckbox=picker.getByRole('checkbox',{name:'选择 train-gate-0.png',exact:true});
+ await expect(targetCheckbox).toBeEnabled();
+ const targetCard=picker.locator('.training-material-gallery article').filter({
+  has: page.getByRole('checkbox',{name:'选择 train-gate-0.png',exact:true}),
+ });
+ await expect(targetCard).toBeVisible();
+ await expect(targetCard).toContainText('train-gate-0.png');
+ await picker.getByRole('button',{name:'冻结全部筛选结果',exact:true}).click();
+ await expect(picker.locator('.frozen-range')).toContainText('已冻结 2 张');
+ await picker.getByRole('button',{name:'确认选择',exact:true}).click();
+ await expect(picker).toBeHidden();
+ await expect(dialog.getByRole('button',{name:/正样本组 2 张/})).toBeVisible();
+});
+
 test('CL-R4 TRAIN-T26/T29/T30/T33/T39/T41/T42/T44/T45/T46/T79 modes, manual 640 consistency and final confirmation',async({page},info)=>{
  const f=await mountVue(page,{seedDraft:{
   draft:{algorithmId:'a',trainingMode:'full',history_policy:'new_for_algorithm',materialIds:['img1','img2'],newLabelCodes:['smoke'],config:{model:'yolo11n.pt',imgsz:640},imgszSource:'user',resource:{device:'cpu'}},
