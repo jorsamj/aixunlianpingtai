@@ -13,9 +13,11 @@ from platform_core.annotation_repository import AnnotationRepository
 from platform_core.external_algorithm_publish import ExternalPublicationRepository
 from platform_core.material_repository import MaterialRepository
 from platform_core.model_artifacts import ModelArtifactRepository
+from platform_core.snapshots import build_snapshot, persist_dataset_revision, persist_snapshot
 from platform_core.storage.source_repository import StorageSourceRepository
 from platform_core.task_runtime import ArtifactStore, TaskRepository
 from platform_core.training_material_usage import TrainingMaterialUsage
+from platform_core.training_splits import SplitManifest, SplitMode
 
 
 def _connect(path: Path) -> sqlite3.Connection:
@@ -138,6 +140,64 @@ def seed_annotations(project_dir: Path, *, annotations: list[dict[str, Any]]) ->
     finally:
         db.close()
     finalize_sqlite(project_dir / "annotations.sqlite3")
+
+
+def seed_training_snapshot(
+    project_dir: Path,
+    *,
+    images: list[dict[str, Any]],
+    label_schema: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Create one real V3 frozen snapshot using the existing snapshot Owner."""
+    schema = label_schema or [{"code": "smoke", "class_id": 0}]
+    ids: dict[str, list[str]] = {"train": [], "validation": [], "test": []}
+    content_hashes: dict[str, str] = {}
+    groups: dict[str, str] = {}
+    normalized: list[dict[str, Any]] = []
+    for raw in images:
+        image = dict(raw)
+        image_id = str(image["id"])
+        role = str(image.get("role") or "train")
+        if role not in ids:
+            raise ValueError(f"unsupported split role: {role}")
+        if "boxes" not in image and image.get("annotation_state") != "confirmed_empty":
+            image["boxes"] = [{"label": "smoke", "x1": 1, "y1": 1, "x2": 2, "y2": 2}]
+        image.setdefault("annotation_state", "annotated" if image.get("boxes") else "confirmed_empty")
+        image.setdefault("annotation_scope", ["smoke"] if image.get("annotation_state") == "annotated" else ["*"])
+        content_hash = str(image.get("content_sha256") or "").strip().lower()
+        if not content_hash:
+            raise ValueError("snapshot test image requires content_sha256")
+        if not image.get("annotation_hash"):
+            image["annotation_hash"] = "gt-1"
+        ids[role].append(image_id)
+        content_hashes[image_id] = content_hash
+        groups[image_id] = image_id
+        normalized.append(image)
+    total = sum(len(value) for value in ids.values())
+    manifest = SplitManifest(
+        mode=SplitMode.INDEPENDENT_TEST_SET,
+        ids={role: tuple(values) for role, values in ids.items()},
+        counts={"train": len(ids["train"]), "validation": len(ids["validation"]), "test": len(ids["test"]), "total": total},
+        requested={},
+        actual_ratios={},
+        groups=groups,
+        content_hashes=content_hashes,
+        test_seed=0,
+        validation_seed=0,
+    )
+    snapshot = build_snapshot(normalized, manifest, schema)
+    persist_snapshot(project_dir / "snapshots", snapshot)
+    persist_dataset_revision(project_dir / "dataset_revisions", snapshot)
+    return snapshot
+
+
+def training_freeze_document(snapshot: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "snapshot_id": str(snapshot["snapshot_id"]),
+        "dataset_revision_id": str(snapshot.get("dataset_revision_id") or ""),
+        "images": [dict(row) for row in (snapshot.get("images") or []) if isinstance(row, dict)],
+        "label_schema": [dict(row) for row in (snapshot.get("label_schema") or []) if isinstance(row, dict)],
+    }
 
 
 def seed_algorithms(project_dir: Path, *, algorithms: list[dict[str, Any]]) -> None:
@@ -294,7 +354,8 @@ def seed_model_artifacts(root: Path, *, artifacts: list[dict[str, Any]]) -> None
                  str(row.get("version_id") or "v1"), str(row.get("artifact_kind") or "converted"),
                  str(row.get("target") or "rknn"), str(row.get("chip_code") or "rk3588"),
                  str(row.get("conversion_job_id") or ""), str(row.get("file_name") or "model.rknn"),
-                 str(row.get("source_path") or ""), str(row.get("sha256") or "a" * 64),
+                 str(row.get("source_path") or ""),
+                 str(row["sha256"]) if row.get("sha256") is not None else "a" * 64,
                  int(row.get("size_bytes") or 0), str(row.get("storage_source_id") or "default_local"),
                  str(row.get("object_key") or ""), "", str(row.get("storage_status") or "UPLOADED"),
                  "", None, json.dumps(row.get("metadata") or {}), "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"),
@@ -357,10 +418,20 @@ def default_instance(root: Path, *, project_id: str = "p1", with_gt: bool = True
         seed_annotations(project_dir, annotations=[{"image_id": "img1", "digest": "gt-1", "version": 1}])
     else:
         seed_annotations(project_dir, annotations=[])
+    content_hash = hashlib.sha256(b"image-one").hexdigest()
+    snapshot = seed_training_snapshot(project_dir, images=[{
+        "id": "img1", "role": "train", "content_sha256": content_hash,
+        "annotation_hash": "gt-1", "annotation_state": "annotated",
+        "annotation_scope": ["smoke"],
+    }])
+    snapshot_id = str(snapshot["snapshot_id"])
+    freeze = training_freeze_document(snapshot)
     seed_algorithms(project_dir, algorithms=[{
         "id": "a", "name": "算法甲", "source_type": "LOCAL",
         "versions": [{"id": "v1", "training_job_id": "task-done", "training_status": "SUCCEEDED",
-                      "artifact_verified": True, "trainable": True}],
+                      "artifact_verified": True, "trainable": True,
+                      "payload": {"snapshot_id": snapshot_id,
+                                  "dataset_revision_id": str(snapshot.get("dataset_revision_id") or "")}}],
     }])
     task_status = "RUNNING" if active_task else "SUCCEEDED"
     seed_tasks(root, tasks=[{
@@ -369,10 +440,15 @@ def default_instance(root: Path, *, project_id: str = "p1", with_gt: bool = True
         "lease_token": "lease-secret" if active_task else None,
         "lease_expires_at": "2099-01-01T00:00:00Z" if active_task else None,
         "finished_at": None if active_task else "2026-01-01T01:00:00Z",
-        "payload": {"algorithm_asset_id": "a", "snapshot_id": "snap-1", "input_freeze_ref": "input-freeze.json"},
+        "payload": {
+            "algorithm_asset_id": "a", "snapshot_id": snapshot_id,
+            "dataset_revision_id": str(snapshot.get("dataset_revision_id") or ""),
+            "input_freeze_ref": "input-freeze.json",
+        },
+        "extra_artifacts": {"input-freeze.json": freeze},
     }], usage=[{
         "project_id": project_id, "algorithm_id": "a", "task_id": "task-done",
-        "snapshot_id": "snap-1", "image_id": "img1", "role": "train",
+        "snapshot_id": snapshot_id, "image_id": "img1", "role": "train",
         "annotation_hash": "gt-1", "evidence": 2, "generation": 1,
     }], coverage=[(project_id, "a", True)])
     return root

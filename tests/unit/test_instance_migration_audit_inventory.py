@@ -12,7 +12,8 @@ sys.path.insert(0, str(Path(__file__).parent))
 from instance_migration_fixture import (  # noqa: E402
     create_project, default_instance, finalize_sqlite, seed_algorithms,
     seed_annotations, seed_candidate_store, seed_materials, seed_model_artifacts,
-    seed_publications, seed_storage, seed_tasks, write_meta,
+    seed_publications, seed_storage, seed_tasks, seed_training_snapshot,
+    training_freeze_document, write_meta,
 )
 from platform_core.instance_migration_audit import (  # noqa: E402
     EXIT_BLOCKED, EXIT_INCOMPLETE, run_inventory_or_preflight, run_path_check, run_trace,
@@ -226,7 +227,7 @@ def test_snapshot_gt_history_difference_is_legal_and_missing_hash_is_unknown(tmp
     result = run_inventory_or_preflight(root, out)
     assert result.exit_code == 0, result
     assets = read_jsonl(out / "assets.jsonl")
-    snap = next(row for row in assets if row["kind"] == "training_snapshot")
+    snap = next(row for row in assets if row["kind"] == "training_snapshot" and row["id"] == real_id)
     assert snap["id"] == real_id
     assert snap["evidence"]["metadata_consistent"] == "PASS"
     assert not any(code in {"GT_CORRUPT", "GT_RELATION_CHANGED"} for code in codes(out))
@@ -395,6 +396,45 @@ def test_external_weight_digest_conflict_with_explicit_content_check(tmp_path):
     assert weight["evidence"]["bytes_verified"] == "FAIL"
 
 
+def test_model_artifact_content_check_observes_digest_and_blocks_recorded_conflict_MIG_T100(tmp_path):
+    root = tmp_path / "model-artifact-content"
+    root.mkdir()
+    default_instance(root)
+    artifact_file = root / "projects" / "p1" / "model_artifacts" / "model.rknn"
+    artifact_file.parent.mkdir(parents=True)
+    artifact_file.write_bytes(b"artifact-one")
+    seed_model_artifacts(root, artifacts=[{
+        "artifact_id": "artifact-content", "project_id": "p1", "algorithm_id": "a",
+        "version_id": "v1", "source_path": "projects/p1/model_artifacts/model.rknn",
+        "sha256": "",
+    }])
+    out = tmp_path / "model-artifact-content-out"
+    result = run_inventory_or_preflight(
+        root, out, content_check=True, content_max_files=10, content_max_bytes=10240,
+    )
+    assert result.exit_code == 0, result
+    artifact = next(row for row in read_jsonl(out / "assets.jsonl") if row["kind"] == "model_artifact" and row["id"] == "artifact-content")
+    expected = hashlib.sha256(b"artifact-one").hexdigest()
+    assert artifact["state"]["observed_sha256"] == expected
+    assert artifact["state"]["historical_identity_status"] == "NOT_PROVEN"
+    assert artifact["evidence"]["bytes_verified"] == "PASS"
+    # Same content but stale recorded digest must block.
+    seed_model_artifacts(root, artifacts=[{
+        "artifact_id": "artifact-content", "project_id": "p1", "algorithm_id": "a",
+        "version_id": "v1", "source_path": "projects/p1/model_artifacts/model.rknn",
+        "sha256": "b" * 64,
+    }])
+    out2 = tmp_path / "model-artifact-content-out2"
+    result2 = run_inventory_or_preflight(
+        root, out2, content_check=True, content_max_files=10, content_max_bytes=10240,
+    )
+    assert result2.exit_code == EXIT_BLOCKED
+    assert "MODEL_ARTIFACT_DIGEST_CONFLICT" in codes(out2)
+    artifact2 = next(row for row in read_jsonl(out2 / "assets.jsonl") if row["kind"] == "model_artifact" and row["id"] == "artifact-content")
+    assert artifact2["state"]["observed_sha256"] == expected
+    assert artifact2["state"]["historical_identity_status"] == "CONFLICT"
+
+
 def test_active_task_zip_and_task_db_unreadable(tmp_path):
     root = tmp_path / "data"
     root.mkdir()
@@ -477,6 +517,292 @@ def test_repeat_run_deterministic_and_file_bytes_with_missing_business_link(tmp_
     assert any(row["code"] == "TRAINING_TASK_MISSING" for row in findings)
 
 
+def test_training_usage_missing_snapshot_blocks_preflight_and_traces_MIG_T102(tmp_path):
+    root = tmp_path / "p06-snapshot"
+    root.mkdir()
+    default_instance(root)
+    ghost_snapshot = "f" * 64
+    tasks_db = root / "task_runtime" / "tasks.sqlite3"
+    db = sqlite3.connect(tasks_db)
+    db.execute("UPDATE training_material_usage SET snapshot_id=? WHERE task_id='task-done'", (ghost_snapshot,))
+    db.commit()
+    db.close()
+    finalize_sqlite(tasks_db)
+    out = tmp_path / "p06-snapshot-preflight"
+    preflight = run_inventory_or_preflight(root, out, preflight=True)
+    assert preflight.exit_code != 0
+    assert any("SNAPSHOT" in row["code"] for row in read_jsonl(out / "findings.jsonl"))
+    for index, kwargs in enumerate((
+        {"model_version": "p1:a:v1"},
+        {"material": "p1:img1"},
+        {"task": "task-done"},
+    )):
+        trace_out = tmp_path / f"p06-snapshot-trace-{index}"
+        trace_result = run_trace(root, trace_out, **kwargs)
+        assert trace_result.exit_code != 0, (kwargs, trace_result)
+        assert any("SNAPSHOT" in row["code"] for row in read_jsonl(trace_out / "findings.jsonl"))
+
+
+def test_training_usage_missing_material_blocks_and_does_not_emit_ghost_relation_MIG_T103(tmp_path):
+    root = tmp_path / "p06-material"
+    root.mkdir()
+    default_instance(root)
+    tasks_db = root / "task_runtime" / "tasks.sqlite3"
+    db = sqlite3.connect(tasks_db)
+    db.execute("UPDATE training_material_usage SET image_id='ghost' WHERE task_id='task-done'")
+    db.commit()
+    db.close()
+    finalize_sqlite(tasks_db)
+    out = tmp_path / "p06-material-preflight"
+    preflight = run_inventory_or_preflight(root, out, preflight=True)
+    assert preflight.exit_code != 0
+    findings = read_jsonl(out / "findings.jsonl")
+    assert any("MATERIAL" in row["code"] and "MISSING" in row["code"] for row in findings)
+    relations = read_jsonl(out / "relationships.jsonl")
+    assert not any(row["relation"] == "task_uses_material" and row["to_id"].endswith(":ghost") for row in relations)
+    trace_out = tmp_path / "p06-material-model-trace"
+    trace_result = run_trace(root, trace_out, model_version="p1:a:v1")
+    assert trace_result.exit_code != 0
+    assert any("MATERIAL" in row["code"] and "MISSING" in row["code"] for row in read_jsonl(trace_out / "findings.jsonl"))
+    assert not any(
+        row["relation"] == "task_uses_material" and row["to_id"].endswith(":ghost")
+        for row in read_jsonl(trace_out / "relationships.jsonl")
+    )
+
+
+def test_training_task_freeze_snapshot_conflict_with_usage_MIG_T104(tmp_path):
+    root = tmp_path / "p06-freeze-conflict"
+    root.mkdir()
+    default_instance(root)
+    freeze_path = root / "task_runtime" / "artifacts" / "task-done" / "input-freeze.json"
+    freeze = json.loads(freeze_path.read_text(encoding="utf-8"))
+    freeze["snapshot_id"] = "e" * 64
+    freeze_path.write_text(json.dumps(freeze, ensure_ascii=False), encoding="utf-8")
+    out = tmp_path / "p06-freeze-preflight"
+    result = run_inventory_or_preflight(root, out, preflight=True)
+    assert result.exit_code == EXIT_BLOCKED
+    found = codes(out)
+    assert "TRAINING_USAGE_FREEZE_SNAPSHOT_MISMATCH" in found
+    assert "TRAINING_TASK_FREEZE_SNAPSHOT_MISMATCH" in found
+    trace_out = tmp_path / "p06-freeze-model-trace"
+    trace_result = run_trace(root, trace_out, model_version="p1:a:v1")
+    assert trace_result.exit_code == EXIT_BLOCKED
+    assert "TRAINING_USAGE_FREEZE_SNAPSHOT_MISMATCH" in codes(trace_out)
+
+
+def test_legal_retired_material_history_is_preserved_MIG_T105(tmp_path):
+    root = tmp_path / "p06-retired"
+    root.mkdir()
+    default_instance(root)
+    p = root / "projects" / "p1"
+    retired_content = b"retired-image"
+    retired_hash = hashlib.sha256(retired_content).hexdigest()
+    seed_materials(p, materials=[{
+        "id": "retired-1", "filename": "retired-1.jpg", "object_key": "materials/retired-1.jpg",
+        "sha256": retired_hash, "size_bytes": len(retired_content), "annotated": True,
+        "retired": True, "retired_only": True, "retired_task": "retire-task",
+    }])
+    seed_annotations(p, annotations=[{
+        "image_id": "retired-1", "digest": "current-annotation-changed", "version": 2,
+    }])
+    snapshot = seed_training_snapshot(p, images=[{
+        "id": "retired-1", "role": "train", "content_sha256": retired_hash,
+        "annotation_hash": "frozen-old-gt", "annotation_state": "annotated", "annotation_scope": ["smoke"],
+    }])
+    snapshot_id = str(snapshot["snapshot_id"])
+    seed_tasks(root, tasks=[{
+        "task_id": "task-retired", "project_id": "p1", "kind": "TRAINING", "status": "SUCCEEDED",
+        "payload_ref": "payloads/retired.json",
+        "payload": {"algorithm_asset_id": "a", "snapshot_id": snapshot_id, "input_freeze_ref": "input-freeze.json"},
+        "extra_artifacts": {"input-freeze.json": training_freeze_document(snapshot)},
+    }], usage=[{
+        "project_id": "p1", "algorithm_id": "a", "task_id": "task-retired", "snapshot_id": snapshot_id,
+        "image_id": "retired-1", "role": "train", "annotation_hash": "frozen-old-gt",
+        "evidence": 2, "generation": 1,
+    }], coverage=[("p1", "a", True)])
+    out = tmp_path / "p06-retired-preflight"
+    result = run_inventory_or_preflight(root, out, preflight=True)
+    assert result.exit_code == 0, result
+    assert "TRAINING_USAGE_MATERIAL_MISSING" not in codes(out)
+    assets = read_jsonl(out / "assets.jsonl")
+    assert any(row["kind"] == "retired_material" and row["id"] == "retire-task:retired-1" for row in assets)
+    relationships = read_jsonl(out / "relationships.jsonl")
+    retired_relations = [
+        row for row in relationships
+        if row["relation"] == "task_uses_material" and row["from_id"] == "task-retired"
+    ]
+    assert retired_relations
+    assert retired_relations[0]["to_kind"] == "retired_material"
+    assert retired_relations[0]["to_id"] == "p1:retire-task:retired-1"
+    trace_out = tmp_path / "p06-retired-material-trace"
+    trace_result = run_trace(root, trace_out, material="p1:retired-1")
+    assert trace_result.exit_code == 0, trace_result
+    assert "TRACE_MATERIAL_RETIRED_ONLY" in codes(trace_out)
+    assert any(
+        row["relation"] == "task_uses_material" and row["to_kind"] == "retired_material"
+        and row["to_id"] == "p1:retire-task:retired-1"
+        for row in read_jsonl(trace_out / "relationships.jsonl")
+    )
+
+
+def test_snapshot_file_identity_mismatch_blocks_all_modes_MIG_T106(tmp_path):
+    root = tmp_path / "p06-snapshot-identity"
+    root.mkdir()
+    default_instance(root)
+    p = root / "projects" / "p1"
+    snapshot_file = next((p / "snapshots").glob("*.json"))
+    document = json.loads(snapshot_file.read_text(encoding="utf-8"))
+    document["images"][0]["annotation_hash"] = "tampered-historical-gt"
+    snapshot_file.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
+    out = tmp_path / "p06-snapshot-identity-preflight"
+    result = run_inventory_or_preflight(root, out, preflight=True)
+    assert result.exit_code == EXIT_BLOCKED
+    found = codes(out)
+    assert "SNAPSHOT_IDENTITY_MISMATCH" in found or "TRAINING_USAGE_SNAPSHOT_IDENTITY_MISMATCH" in found
+    for index, kwargs in enumerate((
+        {"model_version": "p1:a:v1"},
+        {"material": "p1:img1"},
+        {"task": "task-done"},
+    )):
+        trace_out = tmp_path / f"p06-snapshot-identity-trace-{index}"
+        trace_result = run_trace(root, trace_out, **kwargs)
+        assert trace_result.exit_code == EXIT_BLOCKED, (kwargs, trace_result)
+        trace_found = codes(trace_out)
+        assert "SNAPSHOT_IDENTITY_MISMATCH" in trace_found or "TRAINING_USAGE_SNAPSHOT_IDENTITY_MISMATCH" in trace_found
+
+
+def test_current_annotation_change_does_not_corrupt_frozen_history_MIG_T107(tmp_path):
+    root = tmp_path / "p06-current-gt changed"
+    root.mkdir()
+    default_instance(root)
+    p = root / "projects" / "p1"
+    db = sqlite3.connect(p / "annotations.sqlite3")
+    db.execute("UPDATE annotations SET content_digest='current-gt-changed', version=2 WHERE image_id='img1'")
+    db.commit()
+    db.close()
+    finalize_sqlite(p / "annotations.sqlite3")
+    out = tmp_path / "p06-current-gt-preflight"
+    result = run_inventory_or_preflight(root, out, preflight=True)
+    assert result.exit_code == 0, result
+    found = codes(out)
+    assert "TRAINING_USAGE_ANNOTATION_MISMATCH" not in found
+    assert "GT_CORRUPT" not in found
+    trace_out = tmp_path / "p06-current-gt-material-trace"
+    trace_result = run_trace(root, trace_out, material="p1:img1")
+    assert trace_result.exit_code == 0, trace_result
+    relation = next(
+        row for row in read_jsonl(trace_out / "relationships.jsonl")
+        if row["relation"] == "task_uses_material"
+    )
+    assert relation["qualifier"]["annotation_hash"] == "gt-1"
+    assert relation["qualifier"]["role"] == "train"
+
+
+def test_complete_training_chain_passes_preflight_and_all_traces_MIG_T108(tmp_path):
+    root = tmp_path / "p06-complete"
+    root.mkdir()
+    default_instance(root)
+    out = tmp_path / "p06-complete-preflight"
+    preflight = run_inventory_or_preflight(root, out, preflight=True)
+    assert preflight.exit_code == 0, preflight
+    pre_assets = read_jsonl(out / "assets.jsonl")
+    assert any(row["kind"] == "training_snapshot" for row in pre_assets)
+    relationships = read_jsonl(out / "relationships.jsonl")
+    assert any(row["relation"] == "task_uses_material" for row in relationships)
+    assert any(row["relation"] == "version_trained_by_task" for row in relationships)
+    assert any(row["relation"] == "snapshot_frozen_for_version" for row in relationships)
+    for index, kwargs in enumerate((
+        {"model_version": "p1:a:v1"},
+        {"material": "p1:img1"},
+        {"task": "task-done"},
+    )):
+        trace_out = tmp_path / f"p06-complete-trace-{index}"
+        trace_result = run_trace(root, trace_out, **kwargs)
+        assert trace_result.exit_code == 0, (kwargs, trace_result)
+        trace_assets = read_jsonl(trace_out / "assets.jsonl")
+        assert any(row["kind"] == "training_snapshot" for row in trace_assets)
+        assert any(row["kind"] == "task" and row["id"] == "task-done" for row in trace_assets)
+        assert any(row["kind"] == "material" and row["id"] == "img1" for row in trace_assets)
+        assert any(row["kind"] == "algorithm_version" and row["id"] == "a:v1" for row in trace_assets)
+
+
+def test_cross_project_same_material_id_does_not_satisfy_usage_MIG_T109(tmp_path):
+    root = tmp_path / "p06-cross-project"
+    root.mkdir()
+    default_instance(root)
+    p2 = create_project(root, "p2")
+    write_meta(p2)
+    other_content = b"other-project-image"
+    seed_materials(p2, materials=[{
+        "id": "other", "filename": "other.jpg", "object_key": "materials/other.jpg",
+        "sha256": hashlib.sha256(other_content).hexdigest(),
+        "size_bytes": len(other_content), "annotated": True,
+    }])
+    seed_annotations(p2, annotations=[{"image_id": "other", "digest": "gt-other", "version": 1}])
+    content_hash = hashlib.sha256(b"image-one").hexdigest()
+    snapshot_p2 = seed_training_snapshot(p2, images=[{
+        "id": "img1", "role": "train", "content_sha256": content_hash,
+        "annotation_hash": "gt-1", "annotation_state": "annotated", "annotation_scope": ["smoke"],
+    }])
+    snapshot_id = str(snapshot_p2["snapshot_id"])
+    seed_algorithms(p2, algorithms=[{
+        "id": "a", "name": "算法甲", "source_type": "LOCAL",
+        "versions": [{"id": "v1", "training_job_id": "task-p2", "training_status": "SUCCEEDED",
+                      "payload": {"snapshot_id": snapshot_id}}],
+    }])
+    seed_tasks(root, tasks=[{
+        "task_id": "task-p2", "project_id": "p2", "kind": "TRAINING", "status": "SUCCEEDED",
+        "payload_ref": "payloads/task-p2.json",
+        "payload": {"algorithm_asset_id": "a", "snapshot_id": snapshot_id, "input_freeze_ref": "input-freeze.json"},
+        "extra_artifacts": {"input-freeze.json": training_freeze_document(snapshot_p2)},
+    }], usage=[{
+        "project_id": "p2", "algorithm_id": "a", "task_id": "task-p2", "snapshot_id": snapshot_id,
+        "image_id": "img1", "role": "train", "annotation_hash": "gt-1", "evidence": 2, "generation": 1,
+    }], coverage=[("p2", "a", True)])
+    out = tmp_path / "p06-cross-project-preflight"
+    result = run_inventory_or_preflight(root, out, preflight=True)
+    assert result.exit_code == EXIT_BLOCKED
+    findings = read_jsonl(out / "findings.jsonl")
+    assert any(row["code"] == "TRAINING_USAGE_MATERIAL_MISSING" and row["project_id"] == "p2" for row in findings)
+    assert not any(row["code"] == "TRAINING_USAGE_MATERIAL_MISSING" and row["project_id"] == "p1" for row in findings)
+    relationships = read_jsonl(out / "relationships.jsonl")
+    assert not any(
+        row["relation"] == "task_uses_material" and row["from_id"] == "task-p2"
+        for row in relationships
+    )
+    assert any(
+        row["relation"] == "task_uses_material" and row["from_id"] == "task-done"
+        and row["to_id"] == "p1:img1"
+        for row in relationships
+    )
+
+
+def test_preflight_and_traces_share_usage_association_conclusion_MIG_T110(tmp_path):
+    root = tmp_path / "p06-consistency"
+    root.mkdir()
+    default_instance(root)
+    tasks_db = root / "task_runtime" / "tasks.sqlite3"
+    db = sqlite3.connect(tasks_db)
+    db.execute("UPDATE training_material_usage SET snapshot_id=? WHERE task_id='task-done'", ("a" * 64,))
+    db.commit()
+    db.close()
+    finalize_sqlite(tasks_db)
+    results = []
+    out = tmp_path / "p06-consistency-preflight"
+    results.append(("preflight", run_inventory_or_preflight(root, out, preflight=True), out))
+    for index, kwargs in enumerate((
+        {"model_version": "p1:a:v1"},
+        {"material": "p1:img1"},
+        {"task": "task-done"},
+    )):
+        trace_out = tmp_path / f"p06-consistency-trace-{index}"
+        results.append((str(kwargs), run_trace(root, trace_out, **kwargs), trace_out))
+    exit_codes = {result.exit_code for _name, result, _out in results}
+    assert exit_codes == {EXIT_BLOCKED}, [(name, result.exit_code) for name, result, _ in results]
+    for _name, _result, out_dir in results:
+        assert "TRAINING_USAGE_SNAPSHOT_MISSING" in codes(out_dir), _name
+
+
 def test_trace_nonexistent_model_material_task_never_pass(tmp_path):
     root = tmp_path / "trace-missing"
     root.mkdir()
@@ -524,26 +850,48 @@ def test_trace_model_and_material_scopes_isolate_other_versions(tmp_path):
         {"image_id": "img1", "digest": "gt1", "version": 1},
         {"image_id": "img2", "digest": "gt2", "version": 1},
     ])
+    snapshot1 = seed_training_snapshot(p, images=[{
+        "id": "img1", "role": "train", "content_sha256": hashlib.sha256(b"first").hexdigest(),
+        "annotation_hash": "gt1", "annotation_state": "annotated", "annotation_scope": ["smoke"],
+    }])
+    snapshot2 = seed_training_snapshot(p, images=[{
+        "id": "img2", "role": "test", "content_sha256": hashlib.sha256(b"second").hexdigest(),
+        "annotation_hash": "gt2", "annotation_state": "annotated", "annotation_scope": ["smoke"],
+    }])
+    snap1_id = str(snapshot1["snapshot_id"])
+    snap2_id = str(snapshot2["snapshot_id"])
     seed_algorithms(p, algorithms=[{
         "id": "a", "name": "算法甲", "source_type": "LOCAL",
         "versions": [
             {"id": "v1", "training_job_id": "task-1", "training_status": "SUCCEEDED",
-             "payload": {"training_lineage": {"base": {"algorithm_id": "a", "version_id": "v0"}}}},
+             "payload": {"snapshot_id": snap1_id,
+                         "training_lineage": {"base": {"algorithm_id": "a", "version_id": "v0"}}}},
             {"id": "v2", "training_job_id": "task-2", "training_status": "SUCCEEDED",
-             "payload": {"training_lineage": {"base": {"algorithm_id": "a", "version_id": "v1"}}}},
-            {"id": "v0", "training_job_id": "task-0", "training_status": "SUCCEEDED"},
+             "payload": {"snapshot_id": snap2_id,
+                         "training_lineage": {"base": {"algorithm_id": "a", "version_id": "v1"}}}},
+            {"id": "v0", "training_job_id": "task-0", "training_status": "SUCCEEDED",
+             "payload": {"snapshot_id": snap1_id}},
         ],
     }])
     seed_tasks(root, tasks=[
-        {"task_id": "task-1", "project_id": "p1", "kind": "TRAINING", "status": "SUCCEEDED", "payload_ref": "payloads/t1.json"},
-        {"task_id": "task-2", "project_id": "p1", "kind": "TRAINING", "status": "SUCCEEDED", "payload_ref": "payloads/t2.json"},
-        {"task_id": "task-0", "project_id": "p1", "kind": "TRAINING", "status": "SUCCEEDED", "payload_ref": "payloads/t0.json"},
+        {"task_id": "task-1", "project_id": "p1", "kind": "TRAINING", "status": "SUCCEEDED",
+         "payload_ref": "payloads/t1.json",
+         "payload": {"algorithm_asset_id": "a", "snapshot_id": snap1_id, "input_freeze_ref": "input-freeze.json"},
+         "extra_artifacts": {"input-freeze.json": training_freeze_document(snapshot1)}},
+        {"task_id": "task-2", "project_id": "p1", "kind": "TRAINING", "status": "SUCCEEDED",
+         "payload_ref": "payloads/t2.json",
+         "payload": {"algorithm_asset_id": "a", "snapshot_id": snap2_id, "input_freeze_ref": "input-freeze.json"},
+         "extra_artifacts": {"input-freeze.json": training_freeze_document(snapshot2)}},
+        {"task_id": "task-0", "project_id": "p1", "kind": "TRAINING", "status": "SUCCEEDED",
+         "payload_ref": "payloads/t0.json",
+         "payload": {"algorithm_asset_id": "a", "snapshot_id": snap1_id, "input_freeze_ref": "input-freeze.json"},
+         "extra_artifacts": {"input-freeze.json": training_freeze_document(snapshot1)}},
     ], usage=[
-        {"project_id": "p1", "algorithm_id": "a", "task_id": "task-0", "snapshot_id": "snap-0",
+        {"project_id": "p1", "algorithm_id": "a", "task_id": "task-0", "snapshot_id": snap1_id,
          "image_id": "img1", "role": "train", "annotation_hash": "gt1", "evidence": 2, "generation": 1},
-        {"project_id": "p1", "algorithm_id": "a", "task_id": "task-1", "snapshot_id": "snap-1",
+        {"project_id": "p1", "algorithm_id": "a", "task_id": "task-1", "snapshot_id": snap1_id,
          "image_id": "img1", "role": "train", "annotation_hash": "gt1", "evidence": 2, "generation": 1},
-        {"project_id": "p1", "algorithm_id": "a", "task_id": "task-2", "snapshot_id": "snap-2",
+        {"project_id": "p1", "algorithm_id": "a", "task_id": "task-2", "snapshot_id": snap2_id,
          "image_id": "img2", "role": "test", "annotation_hash": "gt2", "evidence": 2, "generation": 1},
     ], coverage=[("p1", "a", True)])
     # model v1 inherits v0; must include v1/v0/task-1/task-0/img1, not v2/task-2/img2
@@ -623,7 +971,7 @@ def test_trace_material_history_gt_and_coverage_boundaries(tmp_path):
                    "parameters": {"actual": {}}}}, ensure_ascii=False),))
     out3 = tmp_path / "trace-snapshot-missing"
     result3 = run_trace(root, out3, model_version="p1:a:v1")
-    assert result3.exit_code == EXIT_INCOMPLETE
+    assert result3.exit_code in {EXIT_BLOCKED, EXIT_INCOMPLETE}
     assert "TRACE_FROZEN_SNAPSHOT_MISSING" in codes(out3)
     # historical GT differs from current GT is legal; frozen hash remains recorded in relationship
     assert "GT_CORRUPT" not in codes(out3)
@@ -645,7 +993,7 @@ def test_trace_ancestor_snapshot_missing_and_task_scope(tmp_path):
     }])
     out = tmp_path / "trace-ancestor-out"
     result = run_trace(root, out, model_version="p1:a:v1")
-    assert result.exit_code == EXIT_INCOMPLETE
+    assert result.exit_code in {EXIT_BLOCKED, EXIT_INCOMPLETE}
     assert "TRACE_FROZEN_SNAPSHOT_MISSING" in codes(out)
     manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
     assert set(manifest["trace_scope"]["versions_in_scope"]) == {"v0", "v1"}

@@ -122,6 +122,8 @@ def asset_record(
     classification: str = "unknown_retain",
     evidence_map: Mapping[str, str] | None = None,
     observed_path: str = "",
+    observed_sha256: str | None = None,
+    observed_size_bytes: int | None = None,
 ) -> dict[str, Any]:
     if classification not in CLASSIFICATIONS:
         raise ValueError(f"invalid classification: {classification}")
@@ -129,7 +131,7 @@ def asset_record(
     if evidence_map:
         ev.update(evidence_map)
     ev["runtime_restore_verified"] = "NOT_VERIFIED"
-    return {
+    record = {
         "kind": str(kind),
         "scope": str(scope),
         "stable_key": stable_key or stable_asset_key(kind, scope, asset_id),
@@ -142,6 +144,10 @@ def asset_record(
         "evidence": ev,
         "observed_path": str(observed_path or ""),
     }
+    if observed_sha256 is not None or observed_size_bytes is not None:
+        record["observed_sha256"] = observed_sha256
+        record["observed_size_bytes"] = observed_size_bytes
+    return record
 
 
 def relationship_record(

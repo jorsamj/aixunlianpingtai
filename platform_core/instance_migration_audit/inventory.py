@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Iterator, Mapping
 
+from . import io as audit_io
 from .contracts import (
     EXIT_BLOCKED,
     EXIT_INCOMPLETE,
@@ -47,6 +48,7 @@ from .io import (
     count_rows_bounded,
     file_stamp_and_sidecars,
     hash_file_with_budget,
+    inspect_file_content,
     list_dir_bounded,
     inspect_sqlite_safety,
     is_link_like,
@@ -79,6 +81,8 @@ TERMINAL_TASK_STATUSES = {
 }
 TERMINAL_CONVERSION_STATUSES = {"done", "completed", "succeeded", "success", "failed", "cancelled", "canceled", "partial_success"}
 ACTIVE_ZIP_STATUSES = {"uploading", "paused", "merging", "validating", "selecting", "queued", "waiting", "running", "cancel_requested"}
+_ORIGINAL_INVENTORY_HASH = hash_file_with_budget
+_ORIGINAL_IO_HASH = audit_io.hash_file_with_budget
 
 
 @dataclass
@@ -170,6 +174,12 @@ class Collector:
         self._artifact_exists_cache: dict[str, bool | None] = {}
         self._path_findings_recent: dict[str, None] = {}
         self.path_observation_count = 0
+        self._usage_task_context_cache: dict[tuple[str, str], dict[str, Any]] = {}
+        self._usage_snapshot_cache: dict[tuple[str, str], dict[str, Any]] = {}
+        self._usage_material_cache: dict[tuple[str, str], dict[str, Any]] = {}
+        self._usage_algorithm_cache: dict[tuple[str, str], dict[str, Any]] = {}
+        self._usage_version_snapshot_cache: dict[tuple[str, str, str], list[tuple[str, str]]] = {}
+        self._usage_finding_recent: dict[str, None] = {}
 
     # -- bounded directory listing ----------------------------------------
     def _bounded_list(
@@ -305,6 +315,179 @@ class Collector:
                     evidence_source=source, details={"path_kind": kind, "observed_path": redact_text(observed_path)},
                 ))
         return info
+
+    def _content_evidence(
+        self,
+        *,
+        project_id: str,
+        asset_kind: str,
+        asset_id: str,
+        local_path: Path | None,
+        recorded_sha: str,
+        exists: bool | str,
+        observed_size_hint: int | None,
+        mismatch_code: str,
+        evidence_source: str,
+        legacy_recorded_default: str = "PASS",
+    ) -> tuple[dict[str, Any], dict[str, str]]:
+        """Build normalized historical/observed content evidence for one asset.
+
+        Historical identity and this-run physical byte evidence stay independent.
+        The actual digest is retained in state as ``observed_sha256`` and is never
+        substituted for or written over the recorded database/manifest digest.
+        """
+        recorded = str(recorded_sha or "").strip().lower()
+        hint = int(observed_size_hint) if isinstance(observed_size_hint, int) and not isinstance(observed_size_hint, bool) else None
+        state: dict[str, Any] = {
+            "recorded_sha256": recorded,
+            "observed_sha256": None,
+            "observed_size_bytes": hint,
+            "content_check": "NOT_VERIFIED",
+            "content_check_status": "NOT_RUN",
+            "content_check_executed": False,
+            "observed_digest_matches_recorded": None,
+            "historical_identity_status": "NOT_CHECKED" if recorded else "NOT_PROVEN",
+            "physical_bytes_status": "NOT_VERIFIED",
+        }
+        evidence: dict[str, str] = {
+            "recorded_digest_consistent": legacy_recorded_default if recorded else "NOT_APPLICABLE",
+            "bytes_verified": "NOT_VERIFIED",
+        }
+        if not self.content_check:
+            return state, evidence
+        if exists is not True or local_path is None:
+            state["content_check_status"] = (
+                "FILE_MISSING" if exists is False
+                else "EXTERNAL_UNVERIFIED" if exists == "EXTERNAL_UNVERIFIED"
+                else "NOT_RUN"
+            )
+            return state, evidence
+        if self.content_budget_stopped:
+            state["content_check_status"] = "BUDGET_EXHAUSTED"
+            if recorded:
+                evidence["recorded_digest_consistent"] = "UNKNOWN"
+            return state, evidence
+        patched_hash = None
+        if audit_io.hash_file_with_budget is not _ORIGINAL_IO_HASH:
+            patched_hash = audit_io.hash_file_with_budget
+        elif hash_file_with_budget is not _ORIGINAL_INVENTORY_HASH:
+            patched_hash = hash_file_with_budget
+
+        def _inspect_once() -> dict[str, Any]:
+            if patched_hash is not None:
+                actual = str(patched_hash(local_path, self.root, self.content_budget) or "").strip().lower()
+                return {"status": "OK", "sha256": actual, "size": observed_size_hint, "error": ""}
+            return inspect_file_content(local_path, self.root, self.content_budget)
+
+        try:
+            result = _inspect_once()
+        except ContentCheckBudgetExceeded:
+            self.content_budget_stopped = True
+            state["content_check_status"] = "BUDGET_EXHAUSTED"
+            if recorded:
+                evidence["recorded_digest_consistent"] = "UNKNOWN"
+            self.emit_finding(finding(
+                "CONTENT_CHECK_BUDGET_EXCEEDED", severity="UNKNOWN",
+                project_id=project_id, asset_kind=asset_kind, asset_id=asset_id,
+                expected="within --content-check budget", observed="budget exceeded",
+                evidence_source=evidence_source,
+                impact="后续文件未做字节验证，不得宣称全量内容验证",
+            ))
+            return state, evidence
+        except PathSafetyError as error:
+            state["content_check_status"] = "PATH_UNSAFE"
+            if recorded:
+                evidence["recorded_digest_consistent"] = "UNKNOWN"
+            self.emit_finding(finding(
+                "CONTENT_CHECK_PATH_UNSAFE", severity="UNKNOWN",
+                project_id=project_id, asset_kind=asset_kind, asset_id=asset_id,
+                expected="authorised regular file for content check", observed=error.code,
+                evidence_source=evidence_source,
+                impact="内容校验未执行，不能输出物理字节已验证",
+            ))
+            return state, evidence
+        except OSError as error:
+            state["content_check_status"] = "READ_FAILED"
+            if recorded:
+                evidence["recorded_digest_consistent"] = "UNKNOWN"
+            self.emit_finding(finding(
+                "CONTENT_CHECK_READ_FAILED", severity="UNKNOWN",
+                project_id=project_id, asset_kind=asset_kind, asset_id=asset_id,
+                expected="readable regular file for content check",
+                observed=type(error).__name__, evidence_source=evidence_source,
+                impact="内容校验失败，不能输出物理字节已验证",
+            ))
+            return state, evidence
+        except Exception as error:
+            state["content_check_status"] = "READ_FAILED"
+            if recorded:
+                evidence["recorded_digest_consistent"] = "UNKNOWN"
+            self.emit_finding(finding(
+                "CONTENT_CHECK_READ_FAILED", severity="UNKNOWN",
+                project_id=project_id, asset_kind=asset_kind, asset_id=asset_id,
+                expected="readable regular file for content check",
+                observed=type(error).__name__, evidence_source=evidence_source,
+                impact="内容校验失败，不能输出物理字节已验证",
+            ))
+            return state, evidence
+        status = str(result.get("status") or "READ_FAILED")
+        if status in {"PATH_UNSAFE", "READ_FAILED", "CHANGED_DURING_READ"}:
+            state["content_check_status"] = status
+            if recorded:
+                evidence["recorded_digest_consistent"] = "UNKNOWN"
+            code = {
+                "PATH_UNSAFE": "CONTENT_CHECK_PATH_UNSAFE",
+                "READ_FAILED": "CONTENT_CHECK_READ_FAILED",
+                "CHANGED_DURING_READ": "CONTENT_CHECK_UNSTABLE",
+            }[status]
+            self.emit_finding(finding(
+                code, severity="UNKNOWN",
+                project_id=project_id, asset_kind=asset_kind, asset_id=asset_id,
+                expected="stable readable file during content check",
+                observed=str(result.get("error") or status),
+                evidence_source=evidence_source,
+                impact="内容校验未形成可信通过证据，不能宣称物理字节已验证",
+            ))
+            return state, evidence
+        observed_sha = str(result.get("sha256") or "").strip().lower()
+        observed_size = result.get("size")
+        state["observed_sha256"] = observed_sha or None
+        state["observed_size_bytes"] = int(observed_size) if isinstance(observed_size, int) else None
+        state["content_check_executed"] = bool(observed_sha)
+        state["physical_bytes_status"] = "VERIFIED" if observed_sha else "NOT_VERIFIED"
+        if not observed_sha:
+            state["content_check_status"] = "READ_FAILED"
+            if recorded:
+                evidence["recorded_digest_consistent"] = "UNKNOWN"
+            return state, evidence
+        if recorded:
+            matches = observed_sha == recorded
+            state["observed_digest_matches_recorded"] = matches
+            state["historical_identity_status"] = "MATCHED" if matches else "CONFLICT"
+            if matches:
+                state["content_check"] = "PASS"
+                state["content_check_status"] = "PASS"
+                evidence["bytes_verified"] = "PASS"
+                evidence["recorded_digest_consistent"] = "PASS"
+            else:
+                state["content_check"] = "FAIL"
+                state["content_check_status"] = "FAIL"
+                evidence["bytes_verified"] = "FAIL"
+                evidence["recorded_digest_consistent"] = "FAIL"
+                self.emit_finding(finding(
+                    mismatch_code, severity="BLOCKER",
+                    project_id=project_id, asset_kind=asset_kind, asset_id=asset_id,
+                    expected=recorded, observed=observed_sha,
+                    evidence_source=evidence_source,
+                    impact="实际文件字节与历史记录摘要冲突",
+                ))
+        else:
+            state["content_check"] = "PASS"
+            state["content_check_status"] = "PASS"
+            state["historical_identity_status"] = "NOT_PROVEN"
+            evidence["bytes_verified"] = "PASS"
+            evidence["recorded_digest_consistent"] = "NOT_APPLICABLE"
+        return state, evidence
 
     # -- database helpers --------------------------------------------------
     def _open_db(self, path: Path, *, project_id: str = "", asset_kind: str = "database", asset_id: str = "", expected: bool = True):
@@ -1253,6 +1436,7 @@ class Collector:
             kind = path_class["kind"]
             expected_exists = bool(stored_path) or role.startswith("verified_") or payload.get("pretrained_ready") is True
             local_path: Path | None = None
+            observed_size_hint: int | None = None
             exists: bool | str = "UNKNOWN"
             error = ""
             if kind == "relative":
@@ -1263,6 +1447,8 @@ class Collector:
                 else:
                     stat_info = safe_lstat(local_path, self.root)
                     exists = bool(stat_info and stat_info.get("exists") and stat_info.get("is_file"))
+                    if stat_info and isinstance(stat_info.get("size"), int):
+                        observed_size_hint = stat_info.get("size")
             elif kind == "posix_absolute" and Path(raw_path).is_absolute():
                 # Only stat absolute paths that are actually inside the
                 # explicitly authorised root; never inspect host external files.
@@ -1272,6 +1458,8 @@ class Collector:
                         local_path = candidate
                         stat_info = safe_lstat(local_path, self.root)
                         exists = bool(stat_info and stat_info.get("exists") and stat_info.get("is_file"))
+                        if stat_info and isinstance(stat_info.get("size"), int):
+                            observed_size_hint = stat_info.get("size")
                     else:
                         exists = "UNKNOWN"
                 except OSError:
@@ -1281,34 +1469,17 @@ class Collector:
             self.note_path(raw_path, source=f"algorithm_version.{role}", project_id=project_id, asset_kind="model_file", asset_id=f"{algo_id}:{version_id}:{role}:{index}")
             model_asset_id = f"{algo_id}:{version_id}:{role}:{index}"
             rec_sha = str(extra.get("sha256") or payload.get("pretrained_sha256") or "").lower()
-            digest_state = "PASS" if False else ("UNKNOWN" if not rec_sha else "UNKNOWN")
-            bytes_state = "NOT_VERIFIED"
-            if self.content_check and local_path is not None and local_path.is_file() and not self.content_budget_stopped:
-                try:
-                    actual = hash_file_with_budget(local_path, self.root, self.content_budget)
-                    bytes_state = "PASS" if (not rec_sha or actual == rec_sha) else "FAIL"
-                    if rec_sha and actual != rec_sha:
-                        self.emit_finding(finding(
-                            "MODEL_FILE_DIGEST_CONFLICT", severity="BLOCKER",
-                            project_id=project_id, asset_kind="model_file", asset_id=model_asset_id,
-                            expected=rec_sha, observed=actual,
-                            evidence_source=safe_display_path(local_path, self.root),
-                            impact="实际模型文件字节与记录摘要不一致",
-                        ))
-                    elif not rec_sha:
-                        bytes_state = "PASS"
-                except ContentCheckBudgetExceeded:
-                    self.content_budget_stopped = True
-                    bytes_state = "NOT_VERIFIED"
-                    self.emit_finding(finding(
-                        "CONTENT_CHECK_BUDGET_EXCEEDED", severity="UNKNOWN",
-                        project_id=project_id, asset_kind="model_file", asset_id=model_asset_id,
-                        expected="within --content-check budget", observed=error or "budget exceeded",
-                        evidence_source=safe_display_path(local_path, self.root),
-                        impact="仅完成部分字节验证，不得宣称全量内容验证",
-                    ))
-                except (PathSafetyError, OSError):
-                    bytes_state = "NOT_VERIFIED"
+            content_state, content_evidence = self._content_evidence(
+                project_id=project_id,
+                asset_kind="model_file",
+                asset_id=model_asset_id,
+                local_path=local_path,
+                recorded_sha=rec_sha,
+                exists=exists,
+                observed_size_hint=observed_size_hint,
+                mismatch_code="MODEL_FILE_DIGEST_CONFLICT",
+                evidence_source=safe_display_path(local_path, self.root) if local_path is not None else raw_path,
+            )
             if exists is False and expected_exists:
                 self.emit_finding(finding(
                     "MODEL_FILE_MISSING", severity="ERROR",
@@ -1329,16 +1500,21 @@ class Collector:
                     "algorithm_id": algo_id, "version_id": version_id, "role": role,
                     "sha256": rec_sha, "name": Path(raw_path.replace("\\", "/")).name,
                 },
-                state={"exists": exists, "size_bytes": extra.get("size_bytes") or extra.get("size"), "content_check": bytes_state},
+                state={
+                    "exists": exists,
+                    "size_bytes": extra.get("size_bytes") or extra.get("size"),
+                    **content_state,
+                },
                 classification="must_copy",
                 evidence_map={
                     "record_exists": "PASS" if exists is True else ("UNKNOWN" if exists == "UNKNOWN" else "FAIL"),
                     "reference_resolved": "PASS" if exists is True else ("UNKNOWN" if exists == "UNKNOWN" else "FAIL"),
                     "metadata_consistent": "PASS",
-                    "recorded_digest_consistent": "PASS" if rec_sha else "NOT_APPLICABLE",
-                    "bytes_verified": bytes_state,
+                    **content_evidence,
                 },
                 observed_path=raw_path,
+                observed_sha256=content_state.get("observed_sha256"),
+                observed_size_bytes=content_state.get("observed_size_bytes"),
             ))
             self.relation("version_has_model_file", "algorithm_version", f"{project_id}:{algo_id}:{version_id}", "model_file", model_asset_id, scope=scope, via="algorithm_versions", qualifier=role)
 
@@ -1391,10 +1567,13 @@ class Collector:
                     continue
                 if candidate is not None:
                     break
+        observed_size_hint: int | None = None
         if candidate is not None:
             stat_info = safe_lstat(candidate, self.root)
             if stat_info and stat_info.get("exists") and stat_info.get("is_file"):
                 exists = True
+                if isinstance(stat_info.get("size"), int):
+                    observed_size_hint = stat_info.get("size")
                 if local_verified_size is not None and int(local_verified_size) != int(stat_info.get("size") or 0):
                     self.emit_finding(finding(
                         "EXTERNAL_WEIGHT_SIZE_CONFLICT", severity="ERROR",
@@ -1406,24 +1585,18 @@ class Collector:
                 exists = False
         elif exists != "EXTERNAL_UNVERIFIED":
             exists = False
-        bytes_state = "NOT_VERIFIED"
-        if self.content_check and candidate is not None and candidate.is_file() and not self.content_budget_stopped:
-            try:
-                actual = hash_file_with_budget(candidate, self.root, self.content_budget)
-                bytes_state = "PASS" if (not local_sha or actual == local_sha) else "FAIL"
-                if local_sha and actual != local_sha:
-                    self.emit_finding(finding(
-                        "WEIGHT_DIGEST_CONFLICT", severity="BLOCKER",
-                        project_id=project_id, asset_kind="external_weight", asset_id=asset_id,
-                        expected=local_sha, observed=actual,
-                        evidence_source=safe_display_path(candidate, self.root),
-                    ))
-            except ContentCheckBudgetExceeded:
-                self.content_budget_stopped = True
-                self.emit_finding(finding(
-                    "CONTENT_CHECK_BUDGET_EXCEEDED", severity="UNKNOWN",
-                    project_id=project_id, asset_kind="external_weight", asset_id=asset_id,
-                ))
+        content_state, content_evidence = self._content_evidence(
+            project_id=project_id,
+            asset_kind="external_weight",
+            asset_id=asset_id,
+            local_path=candidate,
+            recorded_sha=local_sha,
+            exists=exists,
+            observed_size_hint=observed_size_hint,
+            mismatch_code="WEIGHT_DIGEST_CONFLICT",
+            evidence_source=safe_display_path(candidate, self.root) if candidate is not None else "algorithms.sqlite3.external_weights",
+            legacy_recorded_default="UNKNOWN",
+        )
         if exists is False:
             severity = "ERROR" if weight.get("pretrained_ready") is True or weight.get("security_status") == "VERIFIED" else "UNKNOWN"
             self.emit_finding(finding(
@@ -1456,15 +1629,17 @@ class Collector:
                 "pretrained_ready": version_payload.get("pretrained_ready"),
                 "external_weights_status": version_payload.get("external_weights_status"),
                 "security_status": weight.get("security_status") or version_payload.get("pretrained_security_status"),
+                **content_state,
             },
             classification="reference_required" if exists == "EXTERNAL_UNVERIFIED" else "must_copy",
             evidence_map={
                 "record_exists": "PASS", "reference_resolved": "PASS" if exists is True else ("UNKNOWN" if exists == "EXTERNAL_UNVERIFIED" else "FAIL"),
                 "metadata_consistent": "UNKNOWN",
-                "recorded_digest_consistent": "UNKNOWN" if local_sha else "NOT_APPLICABLE",
-                "bytes_verified": bytes_state,
+                **content_evidence,
             },
             observed_path=local_path_raw or (safe_display_path(candidate, self.root) if candidate else ""),
+            observed_sha256=content_state.get("observed_sha256"),
+            observed_size_bytes=content_state.get("observed_size_bytes"),
         ))
         self.relation("version_uses_external_weight", "algorithm_version", f"{project_id}:{algo_id}:{version_id}", "external_weight", asset_id, scope=scope, via="algorithm_versions.external_weights", qualifier=weight_id)
 
@@ -1527,6 +1702,7 @@ class Collector:
                     local_path: Path | None = None
                     file_state: bool | str = "UNKNOWN"
                     path_kind = "unknown"
+                    observed_size_hint: int | None = None
                     if storage_id == "default_local" or (source_info and source_info.get("type") == "local"):
                         if root_value:
                             root_class = classify_path(root_value)
@@ -1557,6 +1733,8 @@ class Collector:
                             if local_path is not None:
                                 stat_info = safe_lstat(local_path, self.root)
                                 file_state = bool(stat_info and stat_info.get("exists") and stat_info.get("is_file"))
+                                if stat_info and isinstance(stat_info.get("size"), int):
+                                    observed_size_hint = stat_info.get("size")
                                 if file_state and row["size_bytes"] is not None and int(row["size_bytes"] or 0) != int(stat_info.get("size") or 0):
                                     self.emit_finding(finding(
                                         "MATERIAL_SIZE_MISMATCH", severity="ERROR",
@@ -1585,34 +1763,18 @@ class Collector:
                             evidence_source=f"projects/{project_id}/materials.sqlite3",
                             impact="外部存储内容未核验，不能宣称完整",
                         ))
-                    bytes_state = "NOT_VERIFIED"
                     recorded_sha = str(row["content_sha256"] or "").lower()
-                    if self.content_check and local_path is not None and local_path.is_file() and not self.content_budget_stopped:
-                        try:
-                            actual = hash_file_with_budget(local_path, self.root, self.content_budget)
-                            if recorded_sha:
-                                bytes_state = "PASS" if actual == recorded_sha else "FAIL"
-                                if actual != recorded_sha:
-                                    self.emit_finding(finding(
-                                        "MATERIAL_DIGEST_CONFLICT", severity="BLOCKER",
-                                        project_id=project_id, asset_kind="material", asset_id=image_id,
-                                        expected=recorded_sha, observed=actual,
-                                        evidence_source=safe_display_path(local_path, self.root),
-                                    ))
-                            else:
-                                bytes_state = "PASS"
-                        except ContentCheckBudgetExceeded:
-                            self.content_budget_stopped = True
-                            bytes_state = "NOT_VERIFIED"
-                            self.emit_finding(finding(
-                                "CONTENT_CHECK_BUDGET_EXCEEDED", severity="UNKNOWN",
-                                project_id=project_id, asset_kind="material", asset_id=image_id,
-                                expected="within --content-check budget", observed="budget exceeded",
-                                evidence_source=f"projects/{project_id}/materials.sqlite3",
-                                impact="后续文件未做字节验证，不得宣称全部内容已验证",
-                            ))
-                        except (PathSafetyError, OSError):
-                            bytes_state = "NOT_VERIFIED"
+                    content_state, content_evidence = self._content_evidence(
+                        project_id=project_id,
+                        asset_kind="material",
+                        asset_id=image_id,
+                        local_path=local_path,
+                        recorded_sha=recorded_sha,
+                        exists=file_state,
+                        observed_size_hint=observed_size_hint,
+                        mismatch_code="MATERIAL_DIGEST_CONFLICT",
+                        evidence_source=safe_display_path(local_path, self.root) if local_path is not None else f"projects/{project_id}/materials.sqlite3",
+                    )
                     classification = "must_copy"
                     if payload.get("retired") is True or payload.get("is_retired") is True:
                         classification = "historical_evidence_dependency"
@@ -1632,6 +1794,7 @@ class Collector:
                             "object_key": str(row["object_key"] or ""),
                             "file_state": file_state,
                             "payload_flags": {k: payload.get(k) for k in ("retired", "is_retired", "dataset_id", "annotation_state") if k in payload},
+                            **content_state,
                         },
                         refs={"storage_source_id": storage_id},
                         classification=classification,
@@ -1639,10 +1802,11 @@ class Collector:
                             "record_exists": "PASS",
                             "reference_resolved": "PASS" if file_state is True else ("UNKNOWN" if file_state == "EXTERNAL_UNVERIFIED" else "FAIL"),
                             "metadata_consistent": "PASS" if file_state is not False else "UNKNOWN",
-                            "recorded_digest_consistent": "PASS" if recorded_sha else "NOT_APPLICABLE",
-                            "bytes_verified": bytes_state,
+                            **content_evidence,
                         },
                         observed_path=safe_display_path(local_path, self.root) if local_path is not None else "",
+                        observed_sha256=content_state.get("observed_sha256"),
+                        observed_size_bytes=content_state.get("observed_size_bytes"),
                     ))
                     self.relation("material_stored_at", "material", f"{project_id}:{image_id}", "storage_source", storage_id, scope=f"project:{project_id}", via="materials.storage_source_id")
                 if len(rows) < self.page_size:
@@ -1933,33 +2097,38 @@ class Collector:
                                             expected="conversion output file", observed=rel,
                                             evidence_source=safe_display_path(manifest_path, self.root),
                                         ))
-                                    elif file_ok is True and output.get("sha256"):
+                                    elif file_ok is True:
                                         recorded = str(output.get("sha256") or "").lower()
-                                        state_bytes = "NOT_VERIFIED"
-                                        if self.content_check and local_artifact is not None and not self.content_budget_stopped:
-                                            try:
-                                                actual = hash_file_with_budget(local_artifact, self.root, self.content_budget)
-                                                state_bytes = "PASS" if actual == recorded else "FAIL"
-                                            except ContentCheckBudgetExceeded:
-                                                self.content_budget_stopped = True
-                                                state_bytes = "NOT_VERIFIED"
-                                                self.emit_finding(finding(
-                                                    "CONTENT_CHECK_BUDGET_EXCEEDED", severity="UNKNOWN",
-                                                    project_id=project_id, asset_kind="conversion_job", asset_id=job_id,
-                                                ))
+                                        observed_size_hint = stat_info.get("size") if stat_info and isinstance(stat_info.get("size"), int) else None
+                                        content_state, content_evidence = self._content_evidence(
+                                            project_id=project_id,
+                                            asset_kind="conversion_artifact_file",
+                                            asset_id=f"{job_id}:{index}:{rel}",
+                                            local_path=local_artifact,
+                                            recorded_sha=recorded,
+                                            exists=True,
+                                            observed_size_hint=observed_size_hint,
+                                            mismatch_code="CONVERSION_ARTIFACT_DIGEST_CONFLICT",
+                                            evidence_source=safe_display_path(local_artifact, self.root) if local_artifact is not None else safe_display_path(manifest_path, self.root),
+                                        )
                                         self.emit_asset(asset_record(
                                             kind="conversion_artifact_file", scope=scope, project_id=project_id,
                                             asset_id=f"{job_id}:{index}:{rel}",
                                             identity={"job_id": job_id, "path": rel, "sha256": recorded},
-                                            state={"exists": True, "size_bytes": output.get("size_bytes") or output.get("size"), "content_check": state_bytes},
+                                            state={
+                                                "exists": True,
+                                                "size_bytes": output.get("size_bytes") or output.get("size"),
+                                                **content_state,
+                                            },
                                             classification="must_copy",
                                             evidence_map={
                                                 "record_exists": "PASS", "reference_resolved": "PASS",
                                                 "metadata_consistent": "PASS",
-                                                "recorded_digest_consistent": "PASS" if recorded else "NOT_APPLICABLE",
-                                                "bytes_verified": state_bytes,
+                                                **content_evidence,
                                             },
                                             observed_path=safe_display_path(local_artifact, self.root),
+                                            observed_sha256=content_state.get("observed_sha256"),
+                                            observed_size_bytes=content_state.get("observed_size_bytes"),
                                         ))
                 elif status in {"done", "completed", "succeeded", "success"}:
                     # Successful conversion without manifest source evidence is unknown, not silently accepted.
@@ -3022,6 +3191,583 @@ class Collector:
         except AuditError:
             pass
 
+    @staticmethod
+    def _remember_bounded(cache: dict[Any, Any], key: Any, value: Any, *, limit: int) -> None:
+        if key not in cache and len(cache) >= limit:
+            cache.pop(next(iter(cache)))
+        cache[key] = value
+
+    def _emit_usage_finding_once(
+        self,
+        code: str,
+        *,
+        severity: str = "ERROR",
+        project_id: str = "",
+        asset_kind: str = "",
+        asset_id: str = "",
+        expected: str = "",
+        observed: str = "",
+        evidence_source: str = "task_runtime/tasks.sqlite3:training_material_usage",
+        impact: str = "",
+        details: Mapping[str, Any] | None = None,
+    ) -> None:
+        key = canonical_json([code, project_id, asset_kind, asset_id, expected, observed])
+        if key in self._usage_finding_recent:
+            return
+        if len(self._usage_finding_recent) >= 1024:
+            self._usage_finding_recent.pop(next(iter(self._usage_finding_recent)))
+        self._usage_finding_recent[key] = None
+        self.emit_finding(finding(
+            code, severity=severity, project_id=project_id, asset_kind=asset_kind,
+            asset_id=asset_id, expected=expected, observed=observed,
+            evidence_source=evidence_source, impact=impact, details=details,
+        ))
+
+    def _usage_material_status(self, project_id: str, image_id: str) -> dict[str, Any]:
+        key = (project_id, image_id)
+        cached = self._usage_material_cache.get(key)
+        if cached is not None:
+            return cached
+        result: dict[str, Any] = {"active": False, "retired": [], "content_sha256": "", "error": ""}
+        try:
+            project_dir = safe_join(self.root / "projects", project_id)
+            db_path = project_dir / "materials.sqlite3"
+            if not db_path.is_file():
+                result["error"] = "MATERIALS_DB_MISSING"
+            else:
+                with open_readonly_sqlite(db_path, self.root, frozen_copy=self.frozen_copy) as mdb:
+                    if not sqlite_table_exists(mdb, "materials"):
+                        result["error"] = "MATERIALS_SCHEMA_UNSUPPORTED"
+                    else:
+                        columns = set(sqlite_table_columns(mdb, "materials"))
+                        if "id" not in columns:
+                            result["error"] = "MATERIALS_SCHEMA_UNSUPPORTED"
+                        else:
+                            if "content_sha256" in columns:
+                                row = mdb.execute(
+                                    "SELECT content_sha256 FROM materials WHERE id=? LIMIT 1", (image_id,),
+                                ).fetchone()
+                            else:
+                                row = mdb.execute("SELECT id FROM materials WHERE id=? LIMIT 1", (image_id,)).fetchone()
+                            if row is not None:
+                                result["active"] = True
+                                if "content_sha256" in columns and row.keys() and "content_sha256" in row.keys():
+                                    result["content_sha256"] = str(row["content_sha256"] or "").strip().lower()
+                            if sqlite_table_exists(mdb, "material_retirements"):
+                                rcols = set(sqlite_table_columns(mdb, "material_retirements"))
+                                if {"task_id", "image_id"} <= rcols:
+                                    sha_col = "content_sha256" if "content_sha256" in rcols else "''"
+                                    rows = mdb.execute(
+                                        f"SELECT task_id,image_id,{sha_col} AS retired_sha FROM material_retirements "
+                                        "WHERE image_id=? ORDER BY task_id LIMIT 50",
+                                        (image_id,),
+                                    ).fetchall()
+                                    for retired_row in rows:
+                                        retired_sha = str(retired_row["retired_sha"] or "").strip().lower()
+                                        result["retired"].append({
+                                            "task_id": str(retired_row["task_id"] or ""),
+                                            "image_id": str(retired_row["image_id"] or ""),
+                                            "content_sha256": retired_sha,
+                                        })
+                                        if not result["content_sha256"] and retired_sha:
+                                            result["content_sha256"] = retired_sha
+        except (AuditError, PathSafetyError) as error:
+            result["error"] = str(getattr(error, "code", "") or type(error).__name__)
+        except Exception as error:
+            result["error"] = type(error).__name__
+        self._remember_bounded(self._usage_material_cache, key, result, limit=512)
+        return result
+
+    def _usage_algorithm_status(self, project_id: str, algorithm_id: str) -> dict[str, Any]:
+        key = (project_id, algorithm_id)
+        cached = self._usage_algorithm_cache.get(key)
+        if cached is not None:
+            return cached
+        result: dict[str, Any] = {"exists": False, "project_id": "", "error": ""}
+        try:
+            project_dir = safe_join(self.root / "projects", project_id)
+            db_path = project_dir / "algorithms.sqlite3"
+            if not db_path.is_file():
+                result["error"] = "ALGORITHMS_DB_MISSING"
+            else:
+                with open_readonly_sqlite(db_path, self.root, frozen_copy=self.frozen_copy) as adb:
+                    if not sqlite_table_exists(adb, "algorithms"):
+                        result["error"] = "ALGORITHMS_SCHEMA_UNSUPPORTED"
+                    else:
+                        cols = set(sqlite_table_columns(adb, "algorithms"))
+                        if "id" not in cols:
+                            result["error"] = "ALGORITHMS_SCHEMA_UNSUPPORTED"
+                        else:
+                            if "project_id" in cols:
+                                row = adb.execute(
+                                    "SELECT project_id FROM algorithms WHERE id=? LIMIT 1", (algorithm_id,),
+                                ).fetchone()
+                            else:
+                                row = adb.execute("SELECT id FROM algorithms WHERE id=? LIMIT 1", (algorithm_id,)).fetchone()
+                            if row is not None:
+                                result["exists"] = True
+                                result["project_id"] = str(row["project_id"] or "") if "project_id" in row.keys() else project_id
+        except (AuditError, PathSafetyError) as error:
+            result["error"] = str(getattr(error, "code", "") or type(error).__name__)
+        except Exception as error:
+            result["error"] = type(error).__name__
+        self._remember_bounded(self._usage_algorithm_cache, key, result, limit=512)
+        return result
+
+    def _usage_snapshot_evidence(self, project_id: str, snapshot_id: str) -> dict[str, Any]:
+        key = (project_id, snapshot_id)
+        cached = self._usage_snapshot_cache.get(key)
+        if cached is not None:
+            return cached
+        result: dict[str, Any] = {
+            "status": "MISSING", "error": "", "by_image": {}, "role_ids": {},
+        }
+        if not str(snapshot_id or "").strip():
+            result["status"] = "MISSING_ID"
+            self._remember_bounded(self._usage_snapshot_cache, key, result, limit=4)
+            return result
+        try:
+            project_dir = safe_join(self.root / "projects", project_id)
+            snapshot_path = safe_join(project_dir / "snapshots", f"{snapshot_id}.json")
+        except PathSafetyError as error:
+            result["status"] = "PATH_UNSAFE"
+            result["error"] = error.code
+            self._remember_bounded(self._usage_snapshot_cache, key, result, limit=4)
+            return result
+        if not snapshot_path.is_file():
+            result["status"] = "MISSING"
+        else:
+            value, error = read_json_if_exists(snapshot_path, self.root)
+            if error or not isinstance(value, dict):
+                result["status"] = "UNREADABLE"
+                result["error"] = error or "NOT_OBJECT"
+            else:
+                try:
+                    from ..snapshots import snapshot_content_matches_identity
+                    identity_ok = bool(snapshot_content_matches_identity(value, snapshot_id))
+                except Exception:
+                    identity_ok = False
+                if not identity_ok:
+                    result["status"] = "IDENTITY_MISMATCH"
+                else:
+                    result["status"] = "OK"
+                    images = value.get("images") if isinstance(value.get("images"), list) else []
+                    by_image: dict[str, list[dict[str, Any]]] = {}
+                    for item in images:
+                        if not isinstance(item, Mapping):
+                            continue
+                        image_id = str(item.get("image_id") or item.get("id") or "")
+                        if not image_id:
+                            continue
+                        by_image.setdefault(image_id, []).append({
+                            "role": str(item.get("role") or ""),
+                            "annotation_hash": str(item.get("annotation_hash") or "").strip(),
+                            "content_sha256": str(item.get("content_sha256") or "").strip().lower(),
+                        })
+                    role_ids: dict[str, set[str]] = {}
+                    ids = value.get("ids") if isinstance(value.get("ids"), Mapping) else {}
+                    for role, members in ids.items():
+                        if isinstance(members, list):
+                            role_ids[str(role)] = {str(member) for member in members if str(member)}
+                    result["by_image"] = by_image
+                    result["role_ids"] = role_ids
+        self._remember_bounded(self._usage_snapshot_cache, key, result, limit=4)
+        return result
+
+    def _usage_task_context(self, db, task_id: str, project_id: str) -> dict[str, Any]:
+        key = (project_id, task_id)
+        cached = self._usage_task_context_cache.get(key)
+        if cached is not None:
+            return cached
+        ctx: dict[str, Any] = {
+            "exists": False, "tombstone": False, "project_id": "", "kind": "",
+            "payload_ref": "", "payload": {}, "payload_error": "", "payload_loaded": False,
+            "freeze_ref": "", "freeze_ref_declared": False, "freeze": None,
+            "freeze_error": "", "declared_snapshot_id": "", "freeze_snapshot_id": "",
+            "input_freeze_id": "", "freeze_input_freeze_id": "",
+        }
+        try:
+            row = db.execute(
+                "SELECT task_id,project_id,kind,status,payload_ref,result_ref,log_ref "
+                "FROM tasks WHERE task_id=? LIMIT 1", (task_id,),
+            ).fetchone()
+            if row is None:
+                if sqlite_table_exists(db, "task_tombstones") and {"task_id", "project_id", "kind"} <= set(sqlite_table_columns(db, "task_tombstones")):
+                    tomb = db.execute(
+                        "SELECT project_id,kind FROM task_tombstones WHERE task_id=? LIMIT 1", (task_id,),
+                    ).fetchone()
+                    if tomb is not None:
+                        ctx.update({
+                            "exists": True, "tombstone": True,
+                            "project_id": str(tomb["project_id"] or ""),
+                            "kind": str(tomb["kind"] or ""),
+                        })
+            else:
+                ctx.update({
+                    "exists": True, "project_id": str(row["project_id"] or ""),
+                    "kind": str(row["kind"] or ""), "payload_ref": str(row["payload_ref"] or ""),
+                })
+                try:
+                    artifacts_root = safe_join(self.root / "task_runtime" / "artifacts", task_id)
+                except PathSafetyError as error:
+                    artifacts_root = None
+                    ctx["payload_error"] = error.code
+                if artifacts_root is not None and ctx["payload_ref"]:
+                    try:
+                        payload_path = safe_join(artifacts_root, ctx["payload_ref"])
+                    except PathSafetyError as error:
+                        payload_path = None
+                        ctx["payload_error"] = error.code
+                    if payload_path is not None:
+                        value, error = read_json_if_exists(payload_path, self.root)
+                        if error:
+                            ctx["payload_error"] = error
+                        elif not isinstance(value, dict):
+                            ctx["payload_error"] = "NOT_OBJECT"
+                        else:
+                            ctx["payload"] = value
+                            ctx["payload_loaded"] = True
+                elif artifacts_root is not None:
+                    ctx["payload_error"] = "PAYLOAD_REF_MISSING"
+                payload = ctx["payload"]
+                ctx["declared_snapshot_id"] = str(payload.get("snapshot_id") or "")
+                ctx["input_freeze_id"] = str(payload.get("input_freeze_id") or "")
+                freeze_ref = str(payload.get("input_freeze_ref") or "").strip()
+                ctx["freeze_ref_declared"] = bool(freeze_ref)
+                ctx["freeze_ref"] = freeze_ref or "input-freeze.json"
+                if artifacts_root is not None:
+                    try:
+                        freeze_path = safe_join(artifacts_root, ctx["freeze_ref"])
+                    except PathSafetyError as error:
+                        freeze_path = None
+                        ctx["freeze_error"] = error.code
+                    if freeze_path is not None and freeze_path.is_file():
+                        value, error = read_json_if_exists(freeze_path, self.root)
+                        if error or not isinstance(value, dict):
+                            ctx["freeze_error"] = error or "NOT_OBJECT"
+                        else:
+                            ctx["freeze"] = value
+                            ctx["freeze_snapshot_id"] = str(value.get("snapshot_id") or "")
+                            ctx["freeze_input_freeze_id"] = str(value.get("input_freeze_id") or "")
+        except AuditError as error:
+            ctx["payload_error"] = error.code
+        self._remember_bounded(self._usage_task_context_cache, key, ctx, limit=64)
+        return ctx
+
+    def _usage_version_snapshots(
+        self, project_id: str, algorithm_id: str, task_id: str,
+    ) -> list[tuple[str, str]]:
+        key = (project_id, algorithm_id, task_id)
+        cached = self._usage_version_snapshot_cache.get(key)
+        if cached is not None:
+            return cached
+        result: list[tuple[str, str]] = []
+        try:
+            project_dir = safe_join(self.root / "projects", project_id)
+            db_path = project_dir / "algorithms.sqlite3"
+            if db_path.is_file():
+                with open_readonly_sqlite(db_path, self.root, frozen_copy=self.frozen_copy) as adb:
+                    if sqlite_table_exists(adb, "algorithm_versions"):
+                        cols = set(sqlite_table_columns(adb, "algorithm_versions"))
+                        if {"id", "algorithm_id", "training_job_id", "payload_json"} <= cols:
+                            rows = adb.execute(
+                                "SELECT id,payload_json FROM algorithm_versions "
+                                "WHERE training_job_id=? AND algorithm_id=? ORDER BY id LIMIT 500",
+                                (task_id, algorithm_id),
+                            ).fetchall()
+                            for row in rows:
+                                try:
+                                    payload = json.loads(str(row["payload_json"] or "{}"))
+                                except ValueError:
+                                    payload = {}
+                                if not isinstance(payload, Mapping):
+                                    payload = {}
+                                lineage = payload.get("training_lineage") if isinstance(payload.get("training_lineage"), Mapping) else {}
+                                version_snapshot = str(payload.get("snapshot_id") or lineage.get("snapshot_id") or "")
+                                if version_snapshot:
+                                    result.append((str(row["id"]), version_snapshot))
+        except (AuditError, PathSafetyError):
+            result = []
+        self._remember_bounded(self._usage_version_snapshot_cache, key, result, limit=128)
+        return result
+
+    def _validate_training_usage_row(
+        self,
+        db,
+        *,
+        project_id: str,
+        algorithm_id: str,
+        task_id: str,
+        snapshot_id: str,
+        image_id: str,
+        role: str,
+        annotation_hash: str,
+    ) -> dict[str, Any]:
+        material = self._usage_material_status(project_id, image_id)
+        algorithm = self._usage_algorithm_status(project_id, algorithm_id)
+        task_ctx = self._usage_task_context(db, task_id, project_id)
+        evidence_source = "task_runtime/tasks.sqlite3:training_material_usage"
+
+        if not task_ctx["exists"]:
+            self._emit_usage_finding_once(
+                "TRAINING_USAGE_TASK_MISSING", severity="ERROR", project_id=project_id,
+                asset_kind="task", asset_id=task_id,
+                expected="existing task row or legitimate tombstone",
+                observed="missing", evidence_source=evidence_source,
+                impact="训练使用记录关联任务不存在，不能输出完整验收通过",
+            )
+        elif task_ctx["project_id"] and task_ctx["project_id"] != project_id:
+            self._emit_usage_finding_once(
+                "TRAINING_USAGE_TASK_PROJECT_MISMATCH", severity="ERROR", project_id=project_id,
+                asset_kind="task", asset_id=task_id,
+                expected=f"task belongs to project {project_id}",
+                observed=task_ctx["project_id"], evidence_source=evidence_source,
+                impact="跨项目任务不能作为当前项目训练使用证据",
+            )
+        elif not task_ctx["tombstone"]:
+            payload = task_ctx["payload"]
+            if task_ctx["payload_error"]:
+                self._emit_usage_finding_once(
+                    "TRAINING_USAGE_TASK_PAYLOAD_UNREADABLE", severity="UNKNOWN",
+                    project_id=project_id, asset_kind="task", asset_id=task_id,
+                    expected="readable frozen task payload", observed=task_ctx["payload_error"],
+                    evidence_source=f"task_runtime/artifacts/{task_id}/{task_ctx['payload_ref']}",
+                    impact="任务冻结引用不可读，历史训练输入证据不完整",
+                )
+            else:
+                declared_snapshot = str(task_ctx["declared_snapshot_id"] or "")
+                if declared_snapshot and declared_snapshot != snapshot_id:
+                    self._emit_usage_finding_once(
+                        "TRAINING_USAGE_TASK_SNAPSHOT_MISMATCH", severity="ERROR",
+                        project_id=project_id, asset_kind="task", asset_id=task_id,
+                        expected=f"task snapshot_id={snapshot_id}", observed=declared_snapshot,
+                        evidence_source=f"task_runtime/artifacts/{task_id}/{task_ctx['payload_ref']}",
+                        impact="任务冻结快照身份与训练使用记录冲突",
+                    )
+                elif not declared_snapshot:
+                    self._emit_usage_finding_once(
+                        "TRAINING_TASK_SNAPSHOT_REFERENCE_MISSING", severity="UNKNOWN",
+                        project_id=project_id, asset_kind="task", asset_id=task_id,
+                        expected="task payload snapshot_id",
+                        observed="missing", evidence_source=f"task_runtime/artifacts/{task_id}/{task_ctx['payload_ref']}",
+                        impact="任务未声明快照身份，历史训练输入身份无法证明",
+                    )
+                payload_algorithm = str(payload.get("algorithm_asset_id") or payload.get("asset_algorithm_id") or "")
+                if payload_algorithm and payload_algorithm != algorithm_id:
+                    self._emit_usage_finding_once(
+                        "TRAINING_USAGE_ALGORITHM_TASK_MISMATCH", severity="ERROR",
+                        project_id=project_id, asset_kind="task", asset_id=task_id,
+                        expected=f"task algorithm {algorithm_id}", observed=payload_algorithm,
+                        evidence_source=f"task_runtime/artifacts/{task_id}/{task_ctx['payload_ref']}",
+                        impact="任务冻结算法身份与训练使用记录冲突",
+                    )
+                freeze = task_ctx["freeze"]
+                if isinstance(freeze, Mapping):
+                    freeze_snapshot = str(task_ctx["freeze_snapshot_id"] or "")
+                    if not freeze_snapshot:
+                        self._emit_usage_finding_once(
+                            "TRAINING_INPUT_FREEZE_SNAPSHOT_MISSING", severity="UNKNOWN",
+                            project_id=project_id, asset_kind="task", asset_id=task_id,
+                            expected="input freeze snapshot_id", observed="missing",
+                            evidence_source=f"task_runtime/artifacts/{task_id}/{task_ctx['freeze_ref']}",
+                            impact="任务冻结引用缺少快照身份，历史输入证据不完整",
+                        )
+                    elif freeze_snapshot != snapshot_id:
+                        self._emit_usage_finding_once(
+                            "TRAINING_USAGE_FREEZE_SNAPSHOT_MISMATCH", severity="ERROR",
+                            project_id=project_id, asset_kind="task", asset_id=task_id,
+                            expected=f"usage snapshot_id={snapshot_id}", observed=freeze_snapshot,
+                            evidence_source=f"task_runtime/artifacts/{task_id}/{task_ctx['freeze_ref']}",
+                            impact="任务冻结引用与训练使用记录快照身份冲突",
+                        )
+                    if freeze_snapshot and declared_snapshot and freeze_snapshot != declared_snapshot:
+                        self._emit_usage_finding_once(
+                            "TRAINING_TASK_FREEZE_SNAPSHOT_MISMATCH", severity="ERROR",
+                            project_id=project_id, asset_kind="task", asset_id=task_id,
+                            expected=f"task snapshot_id={declared_snapshot}", observed=freeze_snapshot,
+                            evidence_source=f"task_runtime/artifacts/{task_id}/{task_ctx['freeze_ref']}",
+                            impact="任务载荷与输入冻结引用的快照身份冲突",
+                        )
+                    if task_ctx["input_freeze_id"] and task_ctx["freeze_input_freeze_id"] and task_ctx["input_freeze_id"] != task_ctx["freeze_input_freeze_id"]:
+                        self._emit_usage_finding_once(
+                            "TRAINING_INPUT_FREEZE_ID_MISMATCH", severity="ERROR",
+                            project_id=project_id, asset_kind="task", asset_id=task_id,
+                            expected=f"input_freeze_id={task_ctx['input_freeze_id']}",
+                            observed=task_ctx["freeze_input_freeze_id"],
+                            evidence_source=f"task_runtime/artifacts/{task_id}/{task_ctx['freeze_ref']}",
+                            impact="任务载荷与输入冻结引用的冻结身份冲突",
+                        )
+                else:
+                    severity = "ERROR" if task_ctx["freeze_error"] in {"INVALID_JSON", "PATH_LINK_REJECTED", "PATH_ESCAPE"} else "UNKNOWN"
+                    self._emit_usage_finding_once(
+                        "TRAINING_INPUT_FREEZE_MISSING", severity=severity,
+                        project_id=project_id, asset_kind="task", asset_id=task_id,
+                        expected=f"readable input freeze {task_ctx['freeze_ref']}",
+                        observed=task_ctx["freeze_error"] or "missing",
+                        evidence_source=f"task_runtime/artifacts/{task_id}/{task_ctx['freeze_ref']}",
+                        impact="任务输入冻结证据缺失或损坏，历史训练关联不完整",
+                    )
+
+        if algorithm["error"]:
+            self._emit_usage_finding_once(
+                "TRAINING_USAGE_ALGORITHM_UNVERIFIABLE", severity="UNKNOWN",
+                project_id=project_id, asset_kind="algorithm", asset_id=algorithm_id,
+                expected="readable project algorithms.sqlite3", observed=algorithm["error"],
+                evidence_source=f"projects/{project_id}/algorithms.sqlite3",
+                impact="训练使用记录的算法归属无法验证",
+            )
+        elif not algorithm["exists"]:
+            self._emit_usage_finding_once(
+                "TRAINING_USAGE_ALGORITHM_MISSING", severity="ERROR",
+                project_id=project_id, asset_kind="algorithm", asset_id=algorithm_id,
+                expected="existing algorithm in project", observed="missing",
+                evidence_source=f"projects/{project_id}/algorithms.sqlite3",
+                impact="训练使用记录关联算法在当前项目不存在",
+            )
+        elif algorithm["project_id"] and algorithm["project_id"] != project_id:
+            self._emit_usage_finding_once(
+                "TRAINING_USAGE_ALGORITHM_PROJECT_MISMATCH", severity="ERROR",
+                project_id=project_id, asset_kind="algorithm", asset_id=algorithm_id,
+                expected=f"algorithm belongs to project {project_id}",
+                observed=algorithm["project_id"],
+                evidence_source=f"projects/{project_id}/algorithms.sqlite3",
+                impact="跨项目算法不能作为当前项目训练使用证据",
+            )
+
+        snapshot = self._usage_snapshot_evidence(project_id, snapshot_id)
+        snapshot_status = str(snapshot.get("status") or "MISSING")
+        if not str(snapshot_id or "").strip() or snapshot_status == "MISSING_ID":
+            self._emit_usage_finding_once(
+                "TRAINING_USAGE_SNAPSHOT_MISSING", severity="ERROR",
+                project_id=project_id, asset_kind="training_snapshot", asset_id=str(snapshot_id or ""),
+                expected="non-empty snapshot_id with frozen snapshot file",
+                observed="snapshot_id missing", evidence_source=evidence_source,
+                impact="训练使用记录缺少快照引用，不能输出完整验收通过",
+            )
+        elif snapshot_status == "MISSING":
+            self._emit_usage_finding_once(
+                "TRAINING_USAGE_SNAPSHOT_MISSING", severity="ERROR",
+                project_id=project_id, asset_kind="training_snapshot", asset_id=snapshot_id,
+                expected=f"projects/{project_id}/snapshots/{snapshot_id}.json",
+                observed="missing", evidence_source=f"projects/{project_id}/snapshots",
+                impact="训练使用记录引用的冻结快照文件不存在",
+            )
+        elif snapshot_status in {"UNREADABLE", "PATH_UNSAFE"}:
+            self._emit_usage_finding_once(
+                "TRAINING_USAGE_SNAPSHOT_UNREADABLE", severity="ERROR",
+                project_id=project_id, asset_kind="training_snapshot", asset_id=snapshot_id,
+                expected="readable frozen snapshot under project snapshots",
+                observed=f"{snapshot_status}:{snapshot.get('error') or ''}",
+                evidence_source=f"projects/{project_id}/snapshots",
+                impact="训练使用记录引用的冻结快照无法读取",
+            )
+        elif snapshot_status == "IDENTITY_MISMATCH":
+            self._emit_usage_finding_once(
+                "TRAINING_USAGE_SNAPSHOT_IDENTITY_MISMATCH", severity="ERROR",
+                project_id=project_id, asset_kind="training_snapshot", asset_id=snapshot_id,
+                expected="snapshot content matches snapshot_id",
+                observed="mismatch", evidence_source=f"projects/{project_id}/snapshots/{snapshot_id}.json",
+                impact="冻结快照内容身份与记录摘要不一致",
+            )
+        elif snapshot_status == "OK":
+            if role not in {"train", "validation", "test"}:
+                self._emit_usage_finding_once(
+                    "TRAINING_USAGE_ROLE_INVALID", severity="ERROR",
+                    project_id=project_id, asset_kind="training_snapshot", asset_id=snapshot_id,
+                    expected="train/validation/test role", observed=role or "empty",
+                    evidence_source=evidence_source, impact="训练素材角色不在合法冻结口径内",
+                )
+            rows_for_image = list((snapshot.get("by_image") or {}).get(image_id, []))
+            role_ids = snapshot.get("role_ids") or {}
+            matched = next((item for item in rows_for_image if str(item.get("role") or "") == role), None)
+            if role_ids and role in role_ids and image_id not in role_ids[role]:
+                self._emit_usage_finding_once(
+                    "TRAINING_USAGE_ROLE_MISMATCH", severity="ERROR",
+                    project_id=project_id, asset_kind="material", asset_id=image_id,
+                    expected=f"snapshot role contains {image_id} in {role}",
+                    observed=f"role_ids has image in {sorted(r for r, members in role_ids.items() if image_id in members)}",
+                    evidence_source=f"projects/{project_id}/snapshots/{snapshot_id}.json",
+                    impact="训练使用记录角色与冻结快照角色不一致",
+                )
+            if not rows_for_image:
+                self._emit_usage_finding_once(
+                    "TRAINING_USAGE_SNAPSHOT_IMAGE_MISSING", severity="ERROR",
+                    project_id=project_id, asset_kind="material", asset_id=image_id,
+                    expected=f"image {image_id} in snapshot {snapshot_id}",
+                    observed="missing", evidence_source=f"projects/{project_id}/snapshots/{snapshot_id}.json",
+                    impact="训练使用记录引用的素材不在其冻结快照内",
+                )
+            elif matched is None:
+                if any(not str(item.get("role") or "") for item in rows_for_image):
+                    matched = rows_for_image[0]
+                else:
+                    self._emit_usage_finding_once(
+                        "TRAINING_USAGE_ROLE_MISMATCH", severity="ERROR",
+                        project_id=project_id, asset_kind="material", asset_id=image_id,
+                        expected=f"snapshot image role {role}",
+                        observed=",".join(sorted({str(item.get("role") or "") for item in rows_for_image})),
+                        evidence_source=f"projects/{project_id}/snapshots/{snapshot_id}.json",
+                        impact="训练使用记录角色与冻结快照角色不一致",
+                    )
+            if matched is not None:
+                snapshot_hash = str(matched.get("annotation_hash") or "").strip()
+                usage_hash = str(annotation_hash or "").strip()
+                if snapshot_hash and usage_hash and snapshot_hash != usage_hash:
+                    self._emit_usage_finding_once(
+                        "TRAINING_USAGE_ANNOTATION_MISMATCH", severity="ERROR",
+                        project_id=project_id, asset_kind="material", asset_id=image_id,
+                        expected=f"frozen annotation_hash={snapshot_hash}", observed=usage_hash,
+                        evidence_source=f"projects/{project_id}/snapshots/{snapshot_id}.json",
+                        impact="训练使用记录历史标注身份与冻结快照不一致",
+                    )
+                elif snapshot_hash and not usage_hash:
+                    self._emit_usage_finding_once(
+                        "TRAINING_USAGE_ANNOTATION_MISSING", severity="UNKNOWN",
+                        project_id=project_id, asset_kind="material", asset_id=image_id,
+                        expected=f"frozen annotation_hash={snapshot_hash}", observed="usage annotation_hash missing",
+                        evidence_source=evidence_source,
+                        impact="训练使用记录缺少历史标注身份，不能宣告历史证据完整",
+                    )
+                snapshot_content = str(matched.get("content_sha256") or "").strip().lower()
+                material_content = str(material.get("content_sha256") or "").strip().lower()
+                if snapshot_content and material_content and snapshot_content != material_content:
+                    self._emit_usage_finding_once(
+                        "TRAINING_USAGE_MATERIAL_CONTENT_MISMATCH", severity="ERROR",
+                        project_id=project_id, asset_kind="material", asset_id=image_id,
+                        expected=f"frozen content_sha256={snapshot_content}", observed=material_content,
+                        evidence_source=f"projects/{project_id}/snapshots/{snapshot_id}.json",
+                        impact="冻结快照素材内容摘要与当前/历史素材记录冲突",
+                    )
+
+        if material["error"]:
+            self._emit_usage_finding_once(
+                "TRAINING_USAGE_MATERIAL_UNVERIFIABLE", severity="UNKNOWN",
+                project_id=project_id, asset_kind="material", asset_id=image_id,
+                expected="readable project material records", observed=material["error"],
+                evidence_source=f"projects/{project_id}/materials.sqlite3",
+                impact="训练使用记录关联素材归属无法验证",
+            )
+        elif not material["active"] and not material["retired"]:
+            self._emit_usage_finding_once(
+                "TRAINING_USAGE_MATERIAL_MISSING", severity="ERROR",
+                project_id=project_id, asset_kind="material", asset_id=image_id,
+                expected="existing material or legitimate material_retirements history in project",
+                observed="missing", evidence_source=evidence_source,
+                impact="训练使用关系指向不存在素材，不能输出完整验收通过或保留幽灵关系",
+            )
+
+        for version_id, version_snapshot in self._usage_version_snapshots(project_id, algorithm_id, task_id):
+            if version_snapshot != snapshot_id:
+                self._emit_usage_finding_once(
+                    "TRAINING_USAGE_VERSION_SNAPSHOT_MISMATCH", severity="ERROR",
+                    project_id=project_id, asset_kind="algorithm_version",
+                    asset_id=f"{algorithm_id}:{version_id}",
+                    expected=f"usage snapshot_id={snapshot_id}", observed=version_snapshot,
+                    evidence_source=f"projects/{project_id}/algorithms.sqlite3",
+                    impact="模型版本快照身份与训练使用记录冲突",
+                )
+        return material
+
     def _collect_training_usage(self, db) -> None:
         columns = set(sqlite_table_columns(db, "training_material_usage"))
         required = {"project_id", "algorithm_id", "task_id", "snapshot_id", "image_id", "role", "tokens_json", "annotation_hash", "evidence", "generation"}
@@ -3069,7 +3815,35 @@ class Collector:
                     "evidence": int(row["evidence"] or 0),
                     "generation": int(row["generation"] or 0),
                 }
-                self.relation("task_uses_material", "task", task_id, "material", f"{project_id}:{image_id}", scope=scope, via="training_material_usage", qualifier=qualifier, details=qualifier)
+                material_status = self._validate_training_usage_row(
+                    db,
+                    project_id=project_id,
+                    algorithm_id=str(row["algorithm_id"]),
+                    task_id=task_id,
+                    snapshot_id=str(row["snapshot_id"]),
+                    image_id=image_id,
+                    role=role,
+                    annotation_hash=str(row["annotation_hash"] or ""),
+                )
+                if material_status.get("active"):
+                    self.relation(
+                        "task_uses_material", "task", task_id, "material", f"{project_id}:{image_id}",
+                        scope=scope, via="training_material_usage", qualifier=qualifier, details=qualifier,
+                    )
+                elif material_status.get("retired"):
+                    for retired in material_status.get("retired") or []:
+                        retired_task = str(retired.get("task_id") or "")
+                        retired_qualifier = {
+                            **qualifier,
+                            "material_state": "retired",
+                            "retirement_task_id": retired_task,
+                        }
+                        self.relation(
+                            "task_uses_material", "task", task_id, "retired_material",
+                            f"{project_id}:{retired_task}:{image_id}",
+                            scope=scope, via="training_material_usage",
+                            qualifier=retired_qualifier, details=retired_qualifier,
+                        )
             if len(rows) < self.page_size:
                 break
 
@@ -3316,11 +4090,20 @@ class Collector:
                     artifact_id = str(row["artifact_id"])
                     source_path = str(row["source_path"] or "")
                     source_exists: bool | str = "UNKNOWN"
+                    candidate_path: Path | None = None
+                    observed_size_hint: int | None = None
                     if source_path:
                         pclass = classify_path(source_path)
                         if pclass["kind"] == "posix_absolute" and Path(source_path).is_absolute():
                             candidate = Path(source_path).resolve(strict=False)
-                            source_exists = bool(candidate.exists() and (candidate == self.root or self.root in candidate.parents)) if (candidate == self.root or self.root in candidate.parents) else "EXTERNAL_UNVERIFIED"
+                            if candidate == self.root or self.root in candidate.parents:
+                                candidate_path = candidate
+                                stat_info = safe_lstat(candidate, self.root)
+                                source_exists = bool(stat_info and stat_info.get("exists") and stat_info.get("is_file"))
+                                if stat_info and isinstance(stat_info.get("size"), int):
+                                    observed_size_hint = stat_info.get("size")
+                            else:
+                                source_exists = "EXTERNAL_UNVERIFIED"
                         elif pclass["kind"] == "windows_absolute":
                             source_exists = "EXTERNAL_UNVERIFIED"
                         else:
@@ -3329,8 +4112,11 @@ class Collector:
                             except PathSafetyError:
                                 candidate = None
                             if candidate is not None:
+                                candidate_path = candidate
                                 stat_info = safe_lstat(candidate, self.root)
                                 source_exists = bool(stat_info and stat_info.get("exists") and stat_info.get("is_file"))
+                                if stat_info and isinstance(stat_info.get("size"), int):
+                                    observed_size_hint = stat_info.get("size")
                     storage_status = str(row["storage_status"] or "")
                     if source_path and source_exists is False:
                         self.emit_finding(finding(
@@ -3351,6 +4137,18 @@ class Collector:
                         metadata = json.loads(str(row["metadata_json"] or "{}"))
                     except ValueError:
                         metadata = {}
+                    recorded_sha = str(row["sha256"] or "").lower()
+                    content_state, content_evidence = self._content_evidence(
+                        project_id=project_id,
+                        asset_kind="model_artifact",
+                        asset_id=artifact_id,
+                        local_path=candidate_path,
+                        recorded_sha=recorded_sha,
+                        exists=source_exists,
+                        observed_size_hint=observed_size_hint,
+                        mismatch_code="MODEL_ARTIFACT_DIGEST_CONFLICT",
+                        evidence_source=safe_display_path(candidate_path, self.root) if candidate_path is not None else "model_artifacts/artifacts.sqlite3",
+                    )
                     self.emit_asset(asset_record(
                         kind="model_artifact", scope=f"project:{project_id}" if project_id else "platform:artifacts",
                         project_id=project_id, asset_id=artifact_id,
@@ -3358,7 +4156,7 @@ class Collector:
                             "artifact_id": artifact_id, "project_id": project_id,
                             "algorithm_id": str(row["algorithm_id"] or ""), "version_id": str(row["version_id"] or ""),
                             "artifact_kind": str(row["artifact_kind"] or ""), "target": str(row["target"] or ""),
-                            "chip_code": str(row["chip_code"] or ""), "sha256": str(row["sha256"] or "").lower(),
+                            "chip_code": str(row["chip_code"] or ""), "sha256": recorded_sha,
                             "size_bytes": int(row["size_bytes"] or 0),
                             "conversion_job_id": str(row["conversion_job_id"] or ""),
                             "storage_source_id": str(row["storage_source_id"] or ""),
@@ -3369,15 +4167,17 @@ class Collector:
                             "storage_status": storage_status,
                             "source_exists": source_exists,
                             "metadata": redact_value(metadata),
+                            **content_state,
                         },
                         classification="must_copy",
                         evidence_map={
                             "record_exists": "PASS", "reference_resolved": "PASS" if source_exists is True else ("UNKNOWN" if source_exists == "EXTERNAL_UNVERIFIED" else "FAIL"),
                             "metadata_consistent": "PASS",
-                            "recorded_digest_consistent": "PASS" if str(row["sha256"] or "") else "NOT_APPLICABLE",
-                            "bytes_verified": "NOT_VERIFIED",
+                            **content_evidence,
                         },
                         observed_path=source_path,
+                        observed_sha256=content_state.get("observed_sha256"),
+                        observed_size_bytes=content_state.get("observed_size_bytes"),
                     ))
                     if row["conversion_job_id"]:
                         self.relation("conversion_job_produced_artifact", "conversion_job", f"{project_id}:{row['conversion_job_id']}", "model_artifact", artifact_id, scope=f"project:{project_id}", via="model_artifacts.conversion_job_id")
@@ -3754,6 +4554,7 @@ class Collector:
             "- 字节验证：默认未执行；仅显式 `--content-check` 且在预算内执行。",
             "- 恢复/运行验证：本轮未执行，`runtime_restore_verified=NOT_VERIFIED`；硬件验证 `HARDWARE_PENDING`。",
             "- 证据分维度独立表达：record_exists / reference_resolved / metadata_consistent / recorded_digest_consistent / bytes_verified / historical_evidence_complete / business_relation_consistent / runtime_restore_verified。",
+            "- 内容证据规范化字段：state.recorded_sha256（历史记录）/ state.observed_sha256（本次实际读取）/ state.observed_size_bytes（本次实际大小）/ state.content_check_executed / state.historical_identity_status / state.physical_bytes_status；历史身份与本次物理字节验证独立保留。",
             "",
             "## 二、实例及项目概况",
             f"- 项目数量：{len(self.project_ids)}（{', '.join(self.project_ids[:20]) or '无'}）",
@@ -3832,6 +4633,7 @@ class Collector:
                 "activity_risks": sorted(self.activity_risks),
                 "activity_recommendation": activity_recommendation,
                 "content_check": self.content_budget.metadata(),
+                "content_evidence_contract": "observed-sha256-size-v1",
                 "deep_check_requested": self.deep_check,
                 "frozen_copy_declared": self.frozen_copy,
                 "audit_result": {

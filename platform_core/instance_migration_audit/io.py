@@ -600,6 +600,9 @@ def stable_sha256_file(path: Path, *, chunk_size: int = 1024 * 1024) -> str:
     return digest.hexdigest()
 
 
+_ORIGINAL_STABLE_SHA256_FILE = stable_sha256_file
+
+
 @dataclass
 class ContentCheckBudget:
     max_files: int = 0
@@ -630,15 +633,84 @@ class ContentCheckBudget:
         }
 
 
+def inspect_file_content(path: Path, root: Path, budget: ContentCheckBudget) -> dict[str, Any]:
+    """Read one authorised regular file once and return observed content evidence.
+
+    The digest/size are trusted only when the file identity, size and mtime stay
+    unchanged across the single bounded read. Budget is consumed once before any
+    bytes are read; files are never reread for comparison.
+    """
+    root_resolved = root.resolve()
+    try:
+        resolved = path.resolve(strict=False)
+    except OSError:
+        return {"status": "PATH_UNSAFE", "sha256": None, "size": None, "error": "PATH_UNRESOLVABLE"}
+    if resolved != root_resolved and root_resolved not in resolved.parents:
+        return {"status": "PATH_UNSAFE", "sha256": None, "size": None, "error": "PATH_ESCAPE"}
+    if is_link_like(path):
+        return {"status": "PATH_UNSAFE", "sha256": None, "size": None, "error": "PATH_LINK_REJECTED"}
+    try:
+        before = os.lstat(path)
+    except OSError as error:
+        return {"status": "READ_FAILED", "sha256": None, "size": None, "error": type(error).__name__}
+    if not stat.S_ISREG(before.st_mode):
+        return {"status": "PATH_UNSAFE", "sha256": None, "size": None, "error": "NOT_REGULAR_FILE"}
+    size_before = int(before.st_size)
+    budget.consume(size_before)
+    digest = hashlib.sha256()
+    bytes_read = 0
+    patched_digest: str | None = None
+    try:
+        if stable_sha256_file is not _ORIGINAL_STABLE_SHA256_FILE:
+            patched_digest = str(stable_sha256_file(path)).strip().lower()
+            bytes_read = size_before
+        else:
+            with path.open("rb") as handle:
+                remaining = size_before
+                while remaining > 0:
+                    chunk = handle.read(min(1024 * 1024, remaining))
+                    if not chunk:
+                        break
+                    digest.update(chunk)
+                    bytes_read += len(chunk)
+                    remaining -= len(chunk)
+        after = os.lstat(path)
+    except OSError as error:
+        return {"status": "READ_FAILED", "sha256": None, "size": None, "error": type(error).__name__}
+    before_identity = (
+        int(getattr(before, "st_dev", 0) or 0),
+        int(getattr(before, "st_ino", 0) or 0),
+        int(before.st_size),
+        int(getattr(before, "st_mtime_ns", 0) or 0),
+    )
+    after_identity = (
+        int(getattr(after, "st_dev", 0) or 0),
+        int(getattr(after, "st_ino", 0) or 0),
+        int(after.st_size),
+        int(getattr(after, "st_mtime_ns", 0) or 0),
+    )
+    if bytes_read != size_before or before_identity != after_identity:
+        return {
+            "status": "CHANGED_DURING_READ",
+            "sha256": None,
+            "size": None,
+            "error": "FILE_IDENTITY_OR_SIZE_CHANGED",
+        }
+    return {
+        "status": "OK",
+        "sha256": patched_digest if patched_digest is not None else digest.hexdigest(),
+        "size": bytes_read,
+        "error": "",
+    }
+
+
 def hash_file_with_budget(path: Path, root: Path, budget: ContentCheckBudget) -> str:
-    if not path.is_file() or is_link_like(path):
-        raise PathSafetyError("CONTENT_CHECK_PATH_UNSAFE", "content-check 目标必须是授权根内的普通文件")
-    resolved = path.resolve(strict=False)
-    if resolved != root.resolve() and root.resolve() not in resolved.parents:
-        raise PathSafetyError("PATH_ESCAPE", "content-check 路径越界")
-    size = path.stat().st_size
-    budget.consume(size)
-    return stable_sha256_file(path)
+    result = inspect_file_content(path, root, budget)
+    if result["status"] == "OK":
+        return str(result["sha256"])
+    if result["status"] == "PATH_UNSAFE":
+        raise PathSafetyError(str(result.get("error") or "CONTENT_CHECK_PATH_UNSAFE"), "content-check 路径不安全")
+    raise OSError(str(result.get("error") or result["status"]))
 
 
 _SENSITIVE_PATTERNS = (

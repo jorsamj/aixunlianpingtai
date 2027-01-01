@@ -417,6 +417,349 @@ def test_compare_blocks_content_digest_conflict_and_evidence_mismatch(tmp_path):
     assert any(row["difference_type"] == "EVIDENCE_LEVEL_CHANGED" for row in diffs)
 
 
+def _material_asset(out: Path) -> dict:
+    return next(row for row in read_jsonl(out / "assets.jsonl") if row["kind"] == "material" and row["id"] == "img1")
+
+
+def test_actual_digest_equal_with_empty_history_keeps_historical_identity_unproven_MIG_T94(tmp_path):
+    source_root = tmp_path / "p05-eq-source"
+    source_root.mkdir()
+    default_instance(source_root)
+    db_path = source_root / "projects" / "p1" / "materials.sqlite3"
+    db = sqlite3.connect(db_path)
+    db.execute("UPDATE materials SET content_sha256='' WHERE id='img1'")
+    db.commit()
+    db.close()
+    finalize_sqlite(db_path)
+    target_root = tmp_path / "p05-eq-target"
+    shutil.copytree(source_root, target_root)
+    source_out = tmp_path / "p05-eq-source-out"
+    target_out = tmp_path / "p05-eq-target-out"
+    assert run_inventory_or_preflight(
+        source_root, source_out, content_check=True, content_max_files=10, content_max_bytes=10240,
+    ).exit_code == 0
+    assert run_inventory_or_preflight(
+        target_root, target_out, content_check=True, content_max_files=10, content_max_bytes=10240,
+    ).exit_code == 0
+    expected = hashlib.sha256(b"image-one").hexdigest()
+    source_asset = _material_asset(source_out)
+    source_state = source_asset["state"]
+    assert source_asset["observed_sha256"] == expected
+    assert source_asset["observed_size_bytes"] == len(b"image-one")
+    assert source_state["recorded_sha256"] == ""
+    assert source_state["observed_sha256"] == expected
+    assert source_state["observed_size_bytes"] == len(b"image-one")
+    assert source_state["content_check_executed"] is True
+    assert source_state["observed_digest_matches_recorded"] is None
+    assert source_state["historical_identity_status"] == "NOT_PROVEN"
+    assert _material_asset(source_out)["evidence"]["bytes_verified"] == "PASS"
+    assert _material_asset(source_out)["evidence"]["recorded_digest_consistent"] == "NOT_APPLICABLE"
+    cmp_out = tmp_path / "p05-eq-cmp"
+    result = run_compare(source_out, target_out, cmp_out)
+    assert result.exit_code == 0, result
+    manifest = validate_manifest(cmp_out, require_inventory=False)
+    assert manifest["content_comparison"]["status"] == "BOTH_SIDES_OBSERVED_COMPARED"
+    assert manifest["content_comparison"]["actual_source_target_bytes_verified"] is True
+    assert manifest["content_comparison"]["historical_identity_verified"] is False
+    assert not any(row["difference_type"] == "CONTENT_DIGEST_CONFLICT" for row in read_jsonl(cmp_out / "diff.jsonl"))
+
+
+def test_same_recorded_digest_different_actual_content_conflicts_MIG_T95(tmp_path):
+    source_root = tmp_path / "p05-samehist-source"
+    source_root.mkdir()
+    default_instance(source_root)
+    target_root = tmp_path / "p05-samehist-target"
+    shutil.copytree(source_root, target_root)
+    target_file = target_root / "projects" / "p1" / "materials" / "img1.jpg"
+    target_file.write_bytes(b"image-two")
+    source_out = tmp_path / "p05-samehist-source-out"
+    target_out = tmp_path / "p05-samehist-target-out"
+    assert run_inventory_or_preflight(
+        source_root, source_out, content_check=True, content_max_files=10, content_max_bytes=10240,
+    ).exit_code == 0
+    target_result = run_inventory_or_preflight(
+        target_root, target_out, content_check=True, content_max_files=10, content_max_bytes=10240,
+    )
+    assert target_result.exit_code == EXIT_BLOCKED
+    target_material = _material_asset(target_out)
+    assert target_material["state"]["observed_digest_matches_recorded"] is False
+    assert target_material["state"]["historical_identity_status"] == "CONFLICT"
+    assert target_material["evidence"]["recorded_digest_consistent"] == "FAIL"
+    assert target_material["evidence"]["bytes_verified"] == "FAIL"
+    cmp_out = tmp_path / "p05-samehist-cmp"
+    result = run_compare(source_out, target_out, cmp_out)
+    assert result.exit_code == EXIT_BLOCKED
+    diffs = read_jsonl(cmp_out / "diff.jsonl")
+    assert any(row["difference_type"] == "CONTENT_DIGEST_CONFLICT" for row in diffs)
+    conflict = next(row for row in diffs if row["difference_type"] == "CONTENT_DIGEST_CONFLICT" and row.get("conflict") == "SOURCE_TARGET_OBSERVED_DIGEST")
+    assert conflict["observed_sha256_source"] == hashlib.sha256(b"image-one").hexdigest()
+    assert conflict["observed_sha256_target"] == hashlib.sha256(b"image-two").hexdigest()
+    findings = read_jsonl(cmp_out / "findings.jsonl")
+    assert any(row["code"] == "CONTENT_DIGEST_CONFLICT" for row in findings)
+
+
+def test_only_one_side_has_actual_digest_is_incomplete_MIG_T96(tmp_path):
+    source_root = tmp_path / "p05-one-source"
+    source_root.mkdir()
+    default_instance(source_root)
+    target_root = tmp_path / "p05-one-target"
+    shutil.copytree(source_root, target_root)
+    source_out = tmp_path / "p05-one-source-out"
+    target_out = tmp_path / "p05-one-target-out"
+    assert run_inventory_or_preflight(
+        source_root, source_out, content_check=True, content_max_files=10, content_max_bytes=10240,
+    ).exit_code == 0
+    assert run_inventory_or_preflight(target_root, target_out).exit_code == 0
+    assert _material_asset(source_out)["state"]["observed_sha256"]
+    assert _material_asset(target_out)["state"]["observed_sha256"] is None
+    cmp_out = tmp_path / "p05-one-cmp"
+    result = run_compare(source_out, target_out, cmp_out)
+    assert result.exit_code == EXIT_INCOMPLETE
+    diffs = read_jsonl(cmp_out / "diff.jsonl")
+    assert any(row["difference_type"] == "CONTENT_EVIDENCE_INCOMPLETE" for row in diffs)
+    assert any(row["difference_type"] == "EVIDENCE_LEVEL_CHANGED" for row in diffs)
+    manifest = validate_manifest(cmp_out, require_inventory=False)
+    assert manifest["content_comparison"]["status"] == "INCOMPLETE"
+    assert manifest["content_comparison"]["actual_source_target_bytes_verified"] is False
+
+
+def test_both_sides_without_content_check_are_metadata_only_MIG_T97(tmp_path):
+    root, out = make_inventory(tmp_path, "p05-meta")
+    second = tmp_path / "p05-meta-out2"
+    assert run_inventory_or_preflight(root, second).exit_code == 0
+    cmp_out = tmp_path / "p05-meta-cmp"
+    result = run_compare(out, second, cmp_out)
+    assert result.exit_code == 0
+    material = _material_asset(out)
+    assert material["evidence"]["bytes_verified"] == "NOT_VERIFIED"
+    assert material["state"]["observed_sha256"] is None
+    assert material["state"]["content_check_executed"] is False
+    manifest = validate_manifest(cmp_out, require_inventory=False)
+    assert manifest["content_comparison"]["status"] == "NOT_EXECUTED_METADATA_ONLY"
+    assert manifest["content_comparison"]["actual_source_target_bytes_verified"] is False
+    assert "实际内容对账" in (cmp_out / "summary.md").read_text(encoding="utf-8")
+
+
+def test_content_check_budget_read_failure_and_unstable_are_incomplete_MIG_T98(tmp_path, monkeypatch):
+    root = tmp_path / "p05-fail-root"
+    root.mkdir()
+    default_instance(root)
+    budget_out = tmp_path / "p05-budget-out"
+    budget_result = run_inventory_or_preflight(
+        root, budget_out, content_check=True, content_max_files=1, content_max_bytes=1,
+    )
+    assert budget_result.exit_code == EXIT_INCOMPLETE
+    assert "CONTENT_CHECK_BUDGET_EXCEEDED" in {row["code"] for row in read_jsonl(budget_out / "findings.jsonl")}
+    material_budget = _material_asset(budget_out)
+    assert material_budget["evidence"]["bytes_verified"] == "NOT_VERIFIED"
+    assert material_budget["state"]["observed_sha256"] is None
+    assert material_budget["state"]["content_check_executed"] is False
+    assert material_budget["state"]["content_check_status"] in {"BUDGET_EXHAUSTED", "NOT_RUN"}
+
+    from platform_core.instance_migration_audit import inventory as inventory_module
+
+    def raise_read_error(*args, **kwargs):
+        raise OSError("simulated read failure")
+
+    monkeypatch.setattr(inventory_module, "inspect_file_content", raise_read_error)
+    fail_out = tmp_path / "p05-read-fail-out"
+    fail_result = run_inventory_or_preflight(
+        root, fail_out, content_check=True, content_max_files=10, content_max_bytes=10240,
+    )
+    assert fail_result.exit_code == EXIT_INCOMPLETE
+    assert "CONTENT_CHECK_READ_FAILED" in {row["code"] for row in read_jsonl(fail_out / "findings.jsonl")}
+    material_fail = _material_asset(fail_out)
+    assert material_fail["evidence"]["bytes_verified"] == "NOT_VERIFIED"
+    assert material_fail["state"]["observed_sha256"] is None
+    assert material_fail["state"]["content_check_status"] == "READ_FAILED"
+    assert fail_out and (fail_out / "manifest.json").is_file()
+
+    def changed_during_read(*args, **kwargs):
+        return {"status": "CHANGED_DURING_READ", "sha256": None, "size": None, "error": "CHANGED"}
+
+    monkeypatch.setattr(inventory_module, "inspect_file_content", changed_during_read)
+    unstable_out = tmp_path / "p05-unstable-out"
+    unstable_result = run_inventory_or_preflight(
+        root, unstable_out, content_check=True, content_max_files=10, content_max_bytes=10240,
+    )
+    assert unstable_result.exit_code == EXIT_INCOMPLETE
+    assert "CONTENT_CHECK_UNSTABLE" in {row["code"] for row in read_jsonl(unstable_out / "findings.jsonl")}
+    material_unstable = _material_asset(unstable_out)
+    assert material_unstable["state"]["observed_sha256"] is None
+    assert material_unstable["state"]["content_check_status"] == "CHANGED_DURING_READ"
+
+
+def test_model_file_empty_history_actual_digest_compare_MIG_T99(tmp_path):
+    source_root = tmp_path / "p05-model-source"
+    source_root.mkdir()
+    default_instance(source_root)
+    p = source_root / "projects" / "p1"
+    model_file = p / "models" / "model.bin"
+    model_file.parent.mkdir(parents=True)
+    model_file.write_bytes(b"modelAAA")
+    payload = json.dumps({"verified_models": [{"path": "projects/p1/models/model.bin"}], "artifact_verified": True})
+    db = sqlite3.connect(p / "algorithms.sqlite3")
+    db.execute("UPDATE algorithm_versions SET payload_json=? WHERE id='v1'", (payload,))
+    db.commit()
+    db.close()
+    finalize_sqlite(p / "algorithms.sqlite3")
+    target_root = tmp_path / "p05-model-target"
+    shutil.copytree(source_root, target_root)
+    (target_root / "projects" / "p1" / "models" / "model.bin").write_bytes(b"modelBBB")
+    source_out = tmp_path / "p05-model-source-out"
+    target_out = tmp_path / "p05-model-target-out"
+    assert run_inventory_or_preflight(
+        source_root, source_out, content_check=True, content_max_files=10, content_max_bytes=10240,
+    ).exit_code == 0
+    assert run_inventory_or_preflight(
+        target_root, target_out, content_check=True, content_max_files=10, content_max_bytes=10240,
+    ).exit_code == 0
+    source_asset = next(row for row in read_jsonl(source_out / "assets.jsonl") if row["kind"] == "model_file")
+    assert source_asset["observed_sha256"] == hashlib.sha256(b"modelAAA").hexdigest()
+    assert source_asset["state"]["recorded_sha256"] == ""
+    assert source_asset["state"]["observed_sha256"] == hashlib.sha256(b"modelAAA").hexdigest()
+    assert source_asset["state"]["historical_identity_status"] == "NOT_PROVEN"
+    cmp_out = tmp_path / "p05-model-cmp"
+    result = run_compare(source_out, target_out, cmp_out)
+    assert result.exit_code == EXIT_BLOCKED
+    diffs = read_jsonl(cmp_out / "diff.jsonl")
+    assert any(row["difference_type"] == "CONTENT_DIGEST_CONFLICT" and row["asset_kind"] == "model_file" for row in diffs)
+
+
+def test_external_weight_and_conversion_artifact_actual_digest_compare_MIG_T100(tmp_path):
+    source_root = tmp_path / "p05-weight-source"
+    source_root.mkdir()
+    default_instance(source_root)
+    weight = source_root / "weight_store" / "w-1" / "weight.pt"
+    weight.parent.mkdir(parents=True)
+    weight.write_bytes(b"weight-aa")
+    p = source_root / "projects" / "p1"
+    payload = json.dumps({"external_weights": [{
+        "weight_id": "w-1", "cache_scope": "scope-1", "content_key": "sha-1",
+        "local_path": "weight_store/w-1/weight.pt",
+        "local_sha256": "", "pretrained_ready": True,
+    }], "pretrained_ready": True})
+    db = sqlite3.connect(p / "algorithms.sqlite3")
+    db.execute("UPDATE algorithm_versions SET payload_json=? WHERE id='v1'", (payload,))
+    db.commit()
+    db.close()
+    finalize_sqlite(p / "algorithms.sqlite3")
+    target_root = tmp_path / "p05-weight-target"
+    shutil.copytree(source_root, target_root)
+    (target_root / "weight_store" / "w-1" / "weight.pt").write_bytes(b"weight-bb")
+    source_out = tmp_path / "p05-weight-source-out"
+    target_out = tmp_path / "p05-weight-target-out"
+    assert run_inventory_or_preflight(
+        source_root, source_out, content_check=True, content_max_files=10, content_max_bytes=10240,
+    ).exit_code == 0
+    assert run_inventory_or_preflight(
+        target_root, target_out, content_check=True, content_max_files=10, content_max_bytes=10240,
+    ).exit_code == 0
+    weight_asset = next(row for row in read_jsonl(source_out / "assets.jsonl") if row["kind"] == "external_weight")
+    assert weight_asset["state"]["observed_sha256"] == hashlib.sha256(b"weight-aa").hexdigest()
+    cmp_out = tmp_path / "p05-weight-cmp"
+    result = run_compare(source_out, target_out, cmp_out)
+    assert result.exit_code == EXIT_BLOCKED
+    assert any(row["difference_type"] == "CONTENT_DIGEST_CONFLICT" and row["asset_kind"] == "external_weight" for row in read_jsonl(cmp_out / "diff.jsonl"))
+
+    conv_source = tmp_path / "p05-conv-source"
+    conv_source.mkdir()
+    default_instance(conv_source)
+    job_dir = conv_source / "projects" / "p1" / "deployment" / "jobs" / "job-content"
+    (job_dir / "artifacts").mkdir(parents=True)
+    (job_dir / "job.json").write_text(json.dumps({
+        "id": "job-content", "project_id": "p1", "source_id": "version::a::v1",
+        "source_trace": {"algorithm_id": "a", "version_id": "v1"},
+        "target": "rknn", "resource_id": "res", "status": "done", "stage": "done",
+    }), encoding="utf-8")
+    (job_dir / "artifacts" / "manifest.json").write_text(json.dumps({"outputs": [{"path": "model.rknn", "sha256": ""}]}), encoding="utf-8")
+    (job_dir / "artifacts" / "model.rknn").write_bytes(b"conv-aaa")
+    conv_target = tmp_path / "p05-conv-target"
+    shutil.copytree(conv_source, conv_target)
+    (conv_target / "projects" / "p1" / "deployment" / "jobs" / "job-content" / "artifacts" / "model.rknn").write_bytes(b"conv-bbb")
+    conv_source_out = tmp_path / "p05-conv-source-out"
+    conv_target_out = tmp_path / "p05-conv-target-out"
+    assert run_inventory_or_preflight(
+        conv_source, conv_source_out, content_check=True, content_max_files=10, content_max_bytes=10240,
+    ).exit_code == 0
+    assert run_inventory_or_preflight(
+        conv_target, conv_target_out, content_check=True, content_max_files=10, content_max_bytes=10240,
+    ).exit_code == 0
+    conv_asset = next(row for row in read_jsonl(conv_source_out / "assets.jsonl") if row["kind"] == "conversion_artifact_file")
+    assert conv_asset["state"]["observed_sha256"] == hashlib.sha256(b"conv-aaa").hexdigest()
+    conv_cmp = tmp_path / "p05-conv-cmp"
+    conv_result = run_compare(conv_source_out, conv_target_out, conv_cmp)
+    assert conv_result.exit_code == EXIT_BLOCKED
+    assert any(row["difference_type"] == "CONTENT_DIGEST_CONFLICT" and row["asset_kind"] == "conversion_artifact_file" for row in read_jsonl(conv_cmp / "diff.jsonl"))
+
+
+def test_legacy_manifest_without_observed_fields_not_treated_as_verified_MIG_T101(tmp_path):
+    root, _out = make_inventory(tmp_path, "p05-legacy")
+    legacy_new = tmp_path / "p05-legacy-new"
+    assert run_inventory_or_preflight(
+        root, legacy_new, content_check=True, content_max_files=10, content_max_bytes=10240,
+    ).exit_code == 0
+    legacy_target = tmp_path / "p05-legacy-target"
+    shutil.copytree(legacy_new, legacy_target)
+    for target in (legacy_new, legacy_target):
+        def strip(text: str) -> str:
+            rows = []
+            for line in text.splitlines():
+                if not line.strip():
+                    continue
+                record = json.loads(line)
+                state = record.get("state") if isinstance(record.get("state"), dict) else {}
+                for key in (
+                    "observed_sha256", "observed_size_bytes", "content_check_executed",
+                    "content_check_status", "observed_digest_matches_recorded",
+                    "historical_identity_status", "physical_bytes_status", "recorded_sha256",
+                ):
+                    state.pop(key, None)
+                record.pop("observed_sha256", None)
+                record.pop("observed_size_bytes", None)
+                rows.append(json.dumps(record, ensure_ascii=False, sort_keys=True))
+            return "\n".join(rows) + ("\n" if rows else "")
+        refresh_manifest_file(target, "assets.jsonl", strip)
+    cmp_out = tmp_path / "p05-legacy-cmp"
+    result = run_compare(legacy_new, legacy_target, cmp_out)
+    assert result.exit_code == EXIT_INCOMPLETE
+    diffs = read_jsonl(cmp_out / "diff.jsonl")
+    assert any(row["difference_type"] == "CONTENT_EVIDENCE_LEGACY_UNVERIFIED" for row in diffs)
+    findings = read_jsonl(cmp_out / "findings.jsonl")
+    assert any(row["code"] == "CONTENT_EVIDENCE_LEGACY_UNVERIFIED" for row in findings)
+    manifest = validate_manifest(cmp_out, require_inventory=False)
+    assert manifest["content_comparison"]["status"] == "INCOMPLETE"
+    # Old metadata-only manifests (no content-check claim and no new fields)
+    # remain compatible within declared metadata scope.
+    meta_root, meta_out = make_inventory(tmp_path, "p05-legacy-meta")
+    meta_target = tmp_path / "p05-legacy-meta-target"
+    shutil.copytree(meta_out, meta_target)
+    for target in (meta_out, meta_target):
+        def strip_meta(text: str) -> str:
+            rows = []
+            for line in text.splitlines():
+                if not line.strip():
+                    continue
+                record = json.loads(line)
+                state = record.get("state") if isinstance(record.get("state"), dict) else {}
+                for key in (
+                    "observed_sha256", "observed_size_bytes", "content_check_executed",
+                    "content_check_status", "observed_digest_matches_recorded",
+                    "historical_identity_status", "physical_bytes_status", "recorded_sha256",
+                ):
+                    state.pop(key, None)
+                record.pop("observed_sha256", None)
+                record.pop("observed_size_bytes", None)
+                rows.append(json.dumps(record, ensure_ascii=False, sort_keys=True))
+            return "\n".join(rows) + ("\n" if rows else "")
+        refresh_manifest_file(target, "assets.jsonl", strip_meta)
+    meta_cmp = tmp_path / "p05-legacy-meta-cmp"
+    meta_result = run_compare(meta_out, meta_target, meta_cmp)
+    assert meta_result.exit_code == 0, meta_result
+    meta_manifest = validate_manifest(meta_cmp, require_inventory=False)
+    assert meta_manifest["content_comparison"]["status"] == "NOT_EXECUTED_METADATA_ONLY"
+
+
 def test_compare_verifies_actual_findings_summary_and_activity_risk(tmp_path):
     root, out = make_inventory(tmp_path, "audit-health")
     # Append an actual finding without updating findings_summary/audit_result;
@@ -482,6 +825,38 @@ def test_compare_mapping_not_matching_target_remains_unverified(tmp_path):
     diffs = read_jsonl(cmp_out / "diff.jsonl")
     assert any(row["difference_type"] == "PATH_CHANGE_UNVERIFIED" for row in diffs)
     assert not any(row["difference_type"] == "LEGAL_PATH_CHANGE" for row in diffs)
+
+
+def test_empty_recorded_digest_actual_content_change_blocks_MIG_T93(tmp_path):
+    source_root = tmp_path / "p05-source"
+    source_root.mkdir()
+    default_instance(source_root)
+    p = source_root / "projects" / "p1"
+    db = sqlite3.connect(p / "materials.sqlite3")
+    db.execute("UPDATE materials SET content_sha256='' WHERE id='img1'")
+    db.commit()
+    db.close()
+    finalize_sqlite(p / "materials.sqlite3")
+
+    target_root = tmp_path / "p05-target"
+    shutil.copytree(source_root, target_root)
+    target_file = target_root / "projects" / "p1" / "materials" / "img1.jpg"
+    assert target_file.stat().st_size == (p / "materials" / "img1.jpg").stat().st_size
+    target_file.write_bytes(b"image-two")
+
+    source_out = tmp_path / "p05-source-out"
+    target_out = tmp_path / "p05-target-out"
+    assert run_inventory_or_preflight(
+        source_root, source_out, content_check=True, content_max_files=10, content_max_bytes=10240,
+    ).exit_code == 0
+    assert run_inventory_or_preflight(
+        target_root, target_out, content_check=True, content_max_files=10, content_max_bytes=10240,
+    ).exit_code == 0
+    cmp_out = tmp_path / "p05-cmp"
+    result = run_compare(source_out, target_out, cmp_out)
+    assert result.exit_code != 0
+    diffs = read_jsonl(cmp_out / "diff.jsonl")
+    assert any(row["difference_type"] == "CONTENT_DIGEST_CONFLICT" for row in diffs)
 
 
 def test_project_registry_real_id_field_and_real_owner_schema_assets(tmp_path):
