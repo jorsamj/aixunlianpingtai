@@ -1,5 +1,13 @@
 # AI 开发接续入口
 
+## 2027-01-01 · CL-R4 第二阶段 P0-05/P0-06 实际摘要与训练关联补漏（基线 `cc2b8cd4b`）
+
+- **实现提交**：`ada763952`（实际文件内容摘要证据保留与跨实例对账、training_material_usage 与任务冻结/快照/素材/标注/退休证据关联校验、真实 fixture 快照与冻结引用）。唯一分支 `feature/external-algorithm-publishing`；`VERSION` 保持 `42.24.615`；四份保护文档哈希未变；未改 CI Workflow、正式业务数据库 Schema、正式业务 Owner、Task 安全核心、前端文件或公开 API。
+- **P0-05 根因与修复**：旧实现仅在本次执行 content-check 后把摘要用于即时比对/丢弃，未保存规范化实际摘要；两端历史摘要为空且同大小不同内容时各自 `bytes_verified=PASS`、`compare` 差异 0 误通过；转换为空的记录摘要伪造为本次摘要；读取失败被静默吞掉；conversion artifact 缺历史摘要时未输出资产，model_artifact 未执行内容检查。现 `io.inspect_file_content` 通过单次有界读取保存 `observed_sha256`/`observed_size_bytes`，核对文件身份/大小/mtime 稳定性；`inventory.py` 为素材、模型文件、外部权重、转换产物、模型产物统一保留 `recorded_sha256`/`observed_sha256`/`observed_size_bytes`/`content_check_executed`/`content_check_status`/`observed_digest_matches_recorded`/`historical_identity_status`/`physical_bytes_status`，不覆盖历史 identity；预算耗尽/读取失败/路径安全拒绝/读取中变化产出 finding 并保持 INCOMPLETE；`compare.py` 直接比较两端可信实际摘要，摘要冲突输出 `CONTENT_DIGEST_CONFLICT` 阻断，单侧实际摘要 `CONTENT_EVIDENCE_INCOMPLETE`，旧清单缺实际摘要字段 `CONTENT_EVIDENCE_LEGACY_UNVERIFIED`，双方均未内容检查为 `NOT_EXECUTED_METADATA_ONLY` 元数据对账，输出 `content_comparison` 独立状态。
+- **P0-06 根因与修复**：旧实现只用模型版本 payload 显式快照并检查存在性，未核验 `training_material_usage` 自身声明的 snapshot/素材/任务/算法/标注/退休关系；缺失素材仅输出指向幽灵端点的 `task_uses_material` 关系且不产生 finding；preflight 与三类 trace 不复用同一关联合同。现 `_collect_training_usage` 校验每条作用域内 usage 记录：任务存在或合法 tombstone、任务/算法/素材项目归属、任务载荷与 `input_freeze_ref` 冻结文档快照身份、模型版本快照身份、冻结快照存在与内容身份（`snapshot_content_matches_identity`）、冻结快照内素材/角色/历史标注/内容摘要、素材当前记录或合法退休历史；缺失/冲突/跨项目阻断，历史证据不可核实为 UNKNOWN/INCOMPLETE；仅真实端点输出关系（退休素材指向 `retired_material`），preflight/模型/素材/任务 trace 一致。`tests/unit/instance_migration_fixture.py` 用现有 `build_snapshot`/`persist_snapshot`/`persist_dataset_revision` Owner 构造真实 V3 快照与冻结声明，未对测试 ID 开特批。
+- **反例与验证（LOCALLY_VERIFIED）**：先在当前 HEAD 新增并确认失败：T93 历史摘要空且同大小不同内容 compare 曾 PASS（0 != 0 失败）；T102 usage 缺快照 preflight 曾 PASS；T103 usage 缺素材 preflight 曾 PASS 且输出幽灵关系。修复后集中执行指定四文件专项回归 **91 passed**（原 72 + 新增 19；覆盖 MIG-T93～MIG-T110、模型产物同根因、旧清单兼容、退休素材、当前标注合法变化、完整链路、跨项目隔离与 preflight/trace 一致性）；未修改前端故未重复执行前端测试（上轮 8 passed 独立验证）；未执行全仓 pytest/Playwright/真实迁移/生产/硬件。
+- **CI/后续**：推送后按最终准确 SHA 单次查询 CI；`gh` 未认证时记录查询 BLOCKED / `CI_PENDING`，由项目指挥官独立核实。真实迁移/备份/恢复/清理/生产/硬件保持 `NOT_VERIFIED` / `HARDWARE_PENDING`。
+
 ## 2027-01-01 · CL-R4-MIG P0/P1 审计缺陷收口（基线 `fee78e389`）
 
 - **实现提交**：`0a1ac1234`（修复 `tests/frontend/native-training-create.test.mjs` 缺失正式 `/base-resolution` 响应与 `expectedBaseIdentity` fixture，并新增基座读取失败/资格拒绝反例）、`e5aa173d9`（迁移审计 compare/ZIP/path-check/manifest_id/trace/有界目录与缓存修复）。唯一分支 `feature/external-algorithm-publishing`；`VERSION` 保持 `42.24.615`；四份保护文档哈希未变；未改 CI Workflow、正式数据库 Schema、Task 安全核心、产品菜单/API。

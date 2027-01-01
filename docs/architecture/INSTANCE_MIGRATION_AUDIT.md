@@ -74,13 +74,17 @@ python tools/instance_migration_audit.py compare \
 
 `manifest.json` 仅在全部必要流完成并计算自身摘要后最后发布；`manifest_id` 必须为 64 位小写 SHA256 并匹配最终脱敏正文，空值/缺失/格式错误/不一致一律拒绝。中断/异常写出 `completed=false`/`INCOMPLETE` 或无可识别完整清单。`compare` 不信任自报的 `completed=true`：重新校验格式、固定文件名/路径、记录数、字节、SHA、JSONL 行、重复稳定键、截断与范围；任何不一致均禁止完整通过。
 
-`compare` 独立流式核验源/目标实际 `findings.jsonl`、自报 `findings_summary`/`audit_result`、`coverage`、输入审计健康以及活动/发布风险；输出独立 `diff_count`/`difference_count`、`source_audit`/`target_audit`、`migration_assessment` 和 `audit_result`。差异数量为 0 不代表迁移验收通过；输入存在 BLOCKER/ERROR/FAIL 或活动执行风险为 `BLOCKED`，关键 UNKNOWN/覆盖不完整/截断/证据维度变化为 `INCOMPLETE`。未经可靠映射证明且与目标路径一致的变化保持 `PATH_CHANGE_UNVERIFIED`，不会输出 `LEGAL_PATH_CHANGE`。
+`compare` 独立流式核验源/目标实际 `findings.jsonl`、自报 `findings_summary`/`audit_result`、`coverage`、输入审计健康以及活动/发布风险；输出独立 `diff_count`/`difference_count`、`source_audit`/`target_audit`、`migration_assessment`、`audit_result` 和 `content_comparison`。差异数量为 0 不代表迁移验收通过；输入存在 BLOCKER/ERROR/FAIL 或活动执行风险为 `BLOCKED`，关键 UNKNOWN/覆盖不完整/截断/证据维度变化为 `INCOMPLETE`。未经可靠映射证明且与目标路径一致的变化保持 `PATH_CHANGE_UNVERIFIED`，不会输出 `LEGAL_PATH_CHANGE`。
+
+实际内容证据与历史记录摘要严格分离：资产 `state.recorded_sha256` 保留数据库/历史清单摘要（原 `identity` 字段不被覆盖），`state.observed_sha256` 与 `state.observed_size_bytes` 保留本次单次有界读取的稳定实际摘要/大小，`state.content_check_executed`、`state.content_check_status`、`state.observed_digest_matches_recorded`、`state.historical_identity_status`（`MATCHED`/`CONFLICT`/`NOT_PROVEN`/`NOT_CHECKED`）与 `state.physical_bytes_status` 分别表达本次执行结果、历史身份与物理字节验证状态；同一规范化字段也镜像到支持实际内容检查的资产顶层。文件读取前后核对身份/大小/mtime，预算耗尽、读取失败、路径安全拒绝或读取期间变化均产生 finding 并使结果 `INCOMPLETE`，不形成可信通过证据。对账规则：两端均有可信实际摘要时直接比较，摘要不同输出 `CONTENT_DIGEST_CONFLICT` 阻断；仅单侧有实际摘要输出 `CONTENT_EVIDENCE_INCOMPLETE`；旧清单缺少实际摘要字段输出 `CONTENT_EVIDENCE_LEGACY_UNVERIFIED`，不得冒充已做实际内容校验；双方均未开启内容检查时仅报告声明范围内元数据对账（`content_comparison.status=NOT_EXECUTED_METADATA_ONLY`），不宣称字节已验证。历史摘要为空但两端实际摘要相同仅证明本次两端实际字节一致，历史身份仍保持 `NOT_PROVEN`。模型文件、外部权重、转换产物与模型产物记录采用同一合同。
 
 目录枚举统一使用 `list_dir_bounded`（`os.scandir` + `limit+1` 有界选择）：准确区分 N-1/N/N+1，截断/目录不可读/链接被拒绝均进入 findings 与 coverage，不通过静默提高上限掩盖。SQLite 大表使用键集分页/点查，收集器不保留随素材/任务/候选/路径总数无限增长的完整缓存；`manifest` 重复键检测使用外部分块排序或排序邻接检测，保持有界内存。
 
 `trace` 对不存在的模型/素材/任务/项目/算法返回阻断；模型追溯限定目标版本、祖先血缘版本和关联任务并区分直接/继承；素材与任务追溯只返回真实关联任务/算法/模型，并报告冻结快照缺失、血缘环/断链/跨项目、GT 历史差异和退休引用等证据边界。
 
 ZIP 导入审计只读取 `import_uploads/*/upload.json` 与 `import_jobs`（含 `.history`，跳过 `.diagnostics` 内容）元数据，不读取分片内容、不改变 ZIP 业务生命周期；孤立 uploading/paused 会话、损坏/不可解析元数据、身份/项目冲突、缺失会话、取消中意图均产生 finding，正常 completed 历史不误报。
+
+训练使用关联对 `training_material_usage` 的每条作用域内记录按项目隔离核实 `project_id`/`algorithm_id`/`task_id`/`snapshot_id`/`image_id`/`role`/`annotation_hash`：任务须存在或为合法 tombstone，任务载荷、`input_freeze_ref` 冻结文档与 usage 的快照身份不得冲突，模型版本声明的快照身份不得与 usage 冲突；快照文件须存在且通过内容身份校验，冻结快照中的素材、角色与历史标注摘要须匹配 usage，素材须存在于当前项目的正式素材或 `material_retirements` 合法退休历史；当前标注合法变化不判为历史损坏，退休素材保留到 `retired_material` 的可追溯关系。缺失快照/素材、身份冲突与跨项目归属错误阻断（BLOCKED），无法核实的历史证据缺口为 UNKNOWN/INCOMPLETE；preflight 与模型/素材/任务 trace 复用同一校验合同。
 
 `path-check` 按实际来源扫描结果生成 `source_reports`、findings、coverage 与退出码；存储/模型/算法 DB 损坏、WAL/附属文件、schema 不支持、配置或行损坏、来源截断都不会被映射配置正确或空路径掩盖。
 
@@ -120,4 +124,4 @@ python -m pytest -q \
   tests/unit/test_instance_migration_audit_cli.py
 ```
 
-测试覆盖 MIG-T01～MIG-T64 对应既有隔离场景，以及本轮 MIG-T65～MIG-T92 对应补充反例：对账输入审计健康与实际 findings/coverage 核验（T65～T70）、`manifest_id` 规范完整性（T71）、ZIP 上传/导入生命周期与历史不误报（T72～T77）、路径来源损坏/截断/目录枚举覆盖（T78～T81）、追溯不存在对象/多代血缘/真实关联/快照 GT 与范围（T82～T88）、有界目录 N-1/N/N+1 与不可读/链接拒绝（T89～T90）、有界收集器缓存与定向回归（T91～T92）。本轮定向测试 **72 passed**；前端 `node --test tests/frontend/native-training-create.test.mjs` **8 passed**。真实迁移/生产/硬件仍为 `NOT_VERIFIED`。
+测试覆盖 MIG-T01～MIG-T64 对应既有隔离场景、上一阶段 MIG-T65～MIG-T92 对应补充反例，以及本轮 MIG-T93～MIG-T110：实际摘要为空/同大小不同内容/相同历史实际冲突/单侧实际摘要/双方未执行/预算与读取失败/模型文件/外部权重与转换产物与模型产物/旧清单兼容（T93～T101），usage 缺失快照/缺失素材/任务冻结冲突/合法退休素材/快照身份不匹配/当前标注变化/完整链路/跨项目同名素材/preflight 与三类 trace 一致（T102～T110）。本轮定向专项回归 **91 passed**（`test_instance_migration_audit_io.py`、`test_instance_migration_audit_inventory.py`、`test_instance_migration_audit_compare.py`、`test_instance_migration_audit_cli.py`）；前端 `native-training-create.test.mjs` 上一阶段已独立验证 **8 passed**，本轮未修改前端文件。真实迁移/生产/硬件仍为 `NOT_VERIFIED` / `HARDWARE_PENDING`。
