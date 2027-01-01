@@ -5719,7 +5719,7 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
   function selectedTrainAlg429(){const t=selectedTarget429(),k=document.getElementById('tr429Alg')?.value;return(t?.algorithms||[]).find(x=>x.key===k)}
   function pool429(){return(state.images||[]).filter(x=>processed429(x)&&x.annotated)}
   function cfg429(){return window.trainingConfigCanonical428()}
-  window.openTrainingCreateDialog429=function(aid){const a=(state.algorithms||[]).find(x=>x.id===aid);if(!a)return toast('算法不存在');const plannedTaskId=window.TrainingSubmitRuntime?.createTaskId?.();if(!plannedTaskId)return toast('训练任务身份模块尚未就绪，请刷新页面后重试');const ts=readyTargets429();window.TrainingDraftRuntime?.update?.({algorithmId:String(aid),trainingMode:'full',materialIds:[],trainSelectionRef:'',trainSelectionCount:0,testSelectionRef:'',testSelectionCount:0,testMaterialIds:[],splitMode:'random_test_from_training_pool',experimentPercent:20,validationPercent:20,newLabelCodes:[],advancedLabelConfig:[],priority:50,resource:{strategy:'auto',profile:'performance',device:'auto',gpuPolicy:'exclusive',batch:null,workers:null,cache:null},config:{model:'',epochs:150,imgsz:null,patience:40,early_stopping_enabled:false,...window.PlatformCore.trainingDraft.trainingInheritedDefaults(a)}});
+  window.openTrainingCreateDialog429=function(aid){const a=(state.algorithms||[]).find(x=>x.id===aid);if(!a)return toast('算法不存在');const plannedTaskId=window.TrainingSubmitRuntime?.createTaskId?.();if(!plannedTaskId)return toast('训练任务身份模块尚未就绪，请刷新页面后重试');const ts=readyTargets429();const inheritedDefaults=window.PlatformCore.trainingDraft.trainingInheritedDefaults(a);window.TrainingDraftRuntime?.update?.({algorithmId:String(aid),trainingMode:'full',imgszSource:(Number.isInteger(Number(inheritedDefaults?.imgsz))&&Number(inheritedDefaults?.imgsz)>=32&&Number(inheritedDefaults?.imgsz)<=4096?'inherited':'default'),materialIds:[],trainSelectionRef:'',trainSelectionCount:0,testSelectionRef:'',testSelectionCount:0,testMaterialIds:[],splitMode:'random_test_from_training_pool',experimentPercent:20,validationPercent:20,newLabelCodes:[],advancedLabelConfig:[],priority:50,resource:{strategy:'auto',profile:'performance',device:'auto',gpuPolicy:'exclusive',batch:null,workers:null,cache:null},config:{model:'',epochs:150,imgsz:null,patience:40,early_stopping_enabled:false,...inheritedDefaults}});
     modal('创建训练任务',`<div class="train428-create train429-create train-create-saas train-create-saas-v2" data-algorithm-id="${esc(a.id)}" data-training-mode="full" data-training-project-id="${esc(pid())}" data-training-step="1">
       <nav class="training-workbench-steps" aria-label="训练创建步骤"><button type="button" data-training-step="1" onclick="setTrainingWorkbenchStep(1)">1 数据与模型</button><button type="button" data-training-step="2" onclick="setTrainingWorkbenchStep(2)">2 训练方案</button><button type="button" data-training-step="3" onclick="setTrainingWorkbenchStep(3)">3 确认创建</button></nav>
       <div class="train-create-layout">
@@ -9279,14 +9279,16 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
     const preset=window.TrainingSubmitRuntime?.modePreset?.(mode,hasPrevious);
     const preceding=window.TrainingSubmitRuntime?.modePreset?.(draft.trainingMode||'full',hasPrevious);
     const source=['default','preset','inherited','user','unknown'].includes(String(draft.imgszSource||''))?String(draft.imgszSource):'default';
-    const preserveManual=source==='user'||source==='unknown';
+    const preserveSource=source==='user'||source==='unknown'||source==='inherited';
     const rawSize=Number(config.imgsz),rawValid=Number.isInteger(rawSize)&&rawSize>=32&&rawSize<=4096;
-    const modeConfig=mode==='custom'
-      ? {...config,epochs:wasCustom?(config.epochs??150):(preceding?.epochs??config.epochs??150),imgsz:(preserveManual&&rawValid)?rawSize:(rawValid?rawSize:(preceding?.imgsz??640))}
-      : {...config,epochs:preset.epochs,imgsz:(preserveManual&&rawValid)?rawSize:preset.imgsz};
+    let nextSize,nextSource;
+    if(preserveSource){nextSize=config.imgsz;nextSource=source;}
+    else if(mode==='custom'){nextSize=rawValid?rawSize:(preceding?.imgsz??640);nextSource=rawValid?source:'preset';}
+    else{nextSize=preset?.imgsz??config.imgsz;nextSource='preset';}
+    const modeConfig={...config,epochs:mode==='custom'?(wasCustom?(config.epochs??150):(preceding?.epochs??config.epochs??150)):(preset?.epochs??config.epochs),imgsz:nextSize};
     const patch={
       trainingMode:mode,
-      imgszSource:mode==='custom'?(preserveManual?source:(source==='inherited'?'inherited':'preset')):(preserveManual?source:'preset'),
+      imgszSource:nextSource,
       resource:{
         strategy:mode==='custom'?'manual':'auto',
         profile:'performance',

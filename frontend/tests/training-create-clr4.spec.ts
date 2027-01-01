@@ -11,7 +11,7 @@ const svg=(width:number,height:number,label:string)=>`<svg xmlns="http://www.w3.
 
 const summary={...revision,requested_count:2,matched_count:2,eligible_count:2,pending_annotation_count:0,positive_label_codes:['smoke'],selection_validation:{...revision,requested_count:2,eligible_count:2,excluded_count:0,unknown_count:0}};
 const seededTrain={ids:['img1','img2'],count:2,summary,revision};
-type Fixture={optionsGate?:Promise<void>;assetGate?:Promise<void>;baseGate?:Promise<void>;benchmarkGate?:Promise<void>;benchmarkFailure?:boolean;benchmarkSuccess?:boolean;recovery?:{get?:(n:number)=>any;release?:(n:number)=>any};seedPending?:string;seedDraft?:any;rows?:any[]};
+type Fixture={optionsGate?:Promise<void>;assetGate?:Promise<void>;baseGate?:Promise<void>;benchmarkGate?:Promise<void>;benchmarkFailure?:boolean;benchmarkSuccess?:boolean;startFailure?:boolean;recovery?:{get?:(n:number,taskId?:string)=>any;release?:(n:number)=>any};seedPending?:string;seedDraft?:any;rows?:any[];pagedRows?:Record<number,any[]>;realImages?:Record<string,string>;baseVersion?:string;inherited?:{imgsz?:number;precision?:string};asset?:Record<string,any>};
 
 async function mountVue(page:Page,fixture:Fixture={}){
  let optionsCalls=0,posts=0,startBodies:any[]=[],recoveryGets=0,recoveryReleases=0,pageBodies:any[]=[],freezes=0,benchmarkCalls=0;
@@ -19,7 +19,8 @@ async function mountVue(page:Page,fixture:Fixture={}){
   {id:'img1',filename:'img1.jpg',width:320,height:200,thumbnail_url:'/api/v62/projects/p/training-materials/img1/thumbnail',annotation_state:'annotated',box_count:2,selectable:true,labels:['smoke']},
   {id:'img2',filename:'long-file-name-for-material-card-layout-check.jpg',width:200,height:320,thumbnail_url:'/api/v62/projects/p/training-materials/img2/thumbnail',annotation_state:'confirmed_empty',box_count:0,selectable:true,labels:['fire']},
  ];
- const asset={id:'a',name:'CL-R4 专用训练算法名称布局验证',algorithm_type:'yolo_ultralytics',source_type:'local',versions:[]};
+ const inheritedVersion=fixture.baseVersion?{id:fixture.baseVersion,version_name:'隔离历史版本',training_status:'succeeded',artifact_verified:true,trainable:true,training_lineage:{parameters:{actual:{effective_precision:fixture.inherited?.precision||'fp32',imgsz:fixture.inherited?.imgsz||800}}}}:null;
+ const asset={id:'a',name:'CL-R4 专用训练算法名称布局验证',algorithm_type:'yolo_ultralytics',source_type:'local',versions:inheritedVersion?[inheritedVersion]:[],current_version_id:fixture.baseVersion||'',...(fixture.asset||{})};
  await page.route('**/app/**',route=>{
   const path=new URL(route.request().url()).pathname.slice(5)||'index.html';
   return route.fulfill({path:resolve('../static/vue-app',path),contentType:path.endsWith('.js')?'text/javascript':path.endsWith('.css')?'text/css':'text/html'});
@@ -34,7 +35,8 @@ async function mountVue(page:Page,fixture:Fixture={}){
   }
   if(path.endsWith('/base-resolution')){
    if(fixture.baseGate)await fixture.baseGate;
-   return route.fulfill({json:{ok:true,project_id:'p',algorithm_id:'a',latest_version:null,latest_trainable_version:null,effective_base_version:null,blocked_reason:'NO_HISTORY',latest_block_detail:'',unorderable_version_ids:[],version_count:0,creation_base:{allowed:true,version_id:'',code:'',message:'',solution:''}}});
+   const versionId=fixture.baseVersion||'';
+   return route.fulfill({json:{ok:true,project_id:'p',algorithm_id:'a',latest_version:versionId?{id:versionId,version_name:'隔离历史版本'}:null,latest_trainable_version:versionId?{id:versionId,version_name:'隔离历史版本'}:null,effective_base_version:versionId?{id:versionId}:null,blocked_reason:versionId?'':'NO_HISTORY',latest_block_detail:'',unorderable_version_ids:[],version_count:versionId?1:0,creation_base:{allowed:true,version_id:versionId,code:'',message:'',solution:''}}});
   }
   if(path.endsWith('/pretrained-bases'))return route.fulfill({json:{ok:true,items:[]}});
   if(path.endsWith('/benchmark-reuse')){
@@ -95,7 +97,8 @@ async function mountVue(page:Page,fixture:Fixture={}){
   await page.addInitScript(([key,value])=>sessionStorage.setItem(key,value),['training-create-pending:'+receiptScope,JSON.stringify({projectId:'p',algorithmId:'a',taskId:fixture.seedPending})]);
  }
  if(fixture.seedDraft){
-  await page.addInitScript(([key,value])=>{if(!sessionStorage.getItem(key))sessionStorage.setItem(key,value)},[draftKey,JSON.stringify(fixture.seedDraft)]);
+  const key='native-training:'+JSON.stringify([receiptScope,fixture.baseVersion||'']);
+  await page.addInitScript(([key,value])=>{if(!sessionStorage.getItem(key))sessionStorage.setItem(key,value)},[key,JSON.stringify(fixture.seedDraft)]);
  }
  return {
   get optionsCalls(){return optionsCalls},get posts(){return posts},get startBodies(){return startBodies},get pageBodies(){return pageBodies},
@@ -147,6 +150,9 @@ test('CL-R4 TRAIN-T05/T08 optional benchmark failure stays local, retries, and k
  await expect(dialog.locator('[data-region="benchmark"]')).toHaveCount(0);
  await expect(dialog.getByRole('checkbox',{name:/复用当前版本基准 Test/})).toBeEnabled();
  await expect(priority).toHaveValue('51');
+ await dialog.locator('[data-mode="quick"]').click();
+ await expect(dialog.locator('[data-param="图像尺寸"]')).toContainText('544 px');
+ await expect(dialog.locator('[data-param="图像尺寸"]')).toContainText('训练方案');
  await dialog.getByRole('button',{name:'3 确认创建',exact:true}).click();
  await expect(dialog.getByRole('button',{name:'核验并创建训练',exact:true})).toBeEnabled();
  expect(f.posts).toBe(0);
@@ -281,6 +287,105 @@ test('CL-R4 TRAIN-T26/T29/T30/T33/T39/T41/T42/T44/T45/T46 modes, manual 640 cons
  expect(f.startBodies[0].imgsz).toBe(640);
  expect(f.startBodies[0].training_mode).toBe('full');
  expect(f.startBodies[0].queue_priority).toBe(51);
+});
+
+test('CL-R4 TRAIN-T62/T77 inherited 800 stays consistent across modes, confirmation and payload',async({page},info)=>{
+ const inheritedSeed={
+  draft:{algorithmId:'a',baseVersionId:'prior',trainingMode:'quick',history_policy:'new_for_algorithm',materialIds:['img1','img2'],newLabelCodes:['smoke'],config:{model:'yolo11n.pt'},resource:{device:'cpu'}},
+  train:seededTrain,positive:{ids:['img1','img2'],count:2},negative:{ids:[],count:0},test:{ids:[],count:0},
+ };
+ const f=await mountVue(page,{baseVersion:'prior',inherited:{imgsz:800,precision:'fp32'},seedDraft:inheritedSeed});
+ await page.goto('/app/#/projects/p/training/create?algorithm=a&dialog=1');
+ const dialog=page.getByRole('dialog',{name:'创建训练任务',exact:true});
+ const historicalButton=dialog.getByRole('button',{name:/上一版本训练素材/});
+ await expect(historicalButton).toBeVisible();
+ await historicalButton.evaluate(el=>el.scrollIntoView({block:'center'}));
+ await expect(historicalButton).toBeVisible();
+ await page.screenshot({path:resolve('../artifacts/test-runs/clr4-train/vue-clr4-09-inherited-material-actions.png'),animations:'disabled'});
+ await dialog.getByRole('button',{name:'2 训练方案',exact:true}).click();
+ for(const mode of ['quick','complex','custom','full']){
+  await dialog.locator(`[data-mode="${mode}"]`).click();
+  await expect(dialog.locator('[data-param="图像尺寸"]')).toContainText('800 px');
+  await expect(dialog.locator('[data-param="图像尺寸"]')).toContainText('继承基座');
+ }
+ await dialog.locator('[data-mode="quick"]').click();
+ await expect(dialog.locator('[data-mode="quick"]')).toContainText('默认 576 · 本次 800（继承）');
+ await expect(dialog.locator('[data-param="图像尺寸"]')).toContainText('800 px');
+ await expect(dialog.locator('[data-param="图像尺寸"]')).toContainText('继承基座');
+ await dialog.getByRole('button',{name:'3 确认创建',exact:true}).click();
+ await dialog.getByRole('button',{name:'核验并创建训练',exact:true}).click();
+ const confirmation=page.getByRole('dialog',{name:'确认本次训练',exact:true});
+ await expect(confirmation).toBeVisible();
+ await expect(confirmation).toContainText('800 px（继承基座）');
+ expect(f.posts).toBe(0);
+ await confirmation.getByRole('button',{name:'返回修改',exact:true}).click();
+ await expect(confirmation).toBeHidden();
+});
+
+test('CL-R4 TRAIN-T63/T64/T66/T77 explicit 640 overrides inherited/full preset and custom reset restores inherited 800',async({page},info)=>{
+ const inheritedSeed={
+  draft:{algorithmId:'a',baseVersionId:'prior',trainingMode:'quick',history_policy:'new_for_algorithm',materialIds:['img1','img2'],newLabelCodes:['smoke'],config:{model:'yolo11n.pt'},resource:{device:'cpu'}},
+  train:seededTrain,positive:{ids:['img1','img2'],count:2},negative:{ids:[],count:0},test:{ids:[],count:0},
+ };
+ const f=await mountVue(page,{baseVersion:'prior',inherited:{imgsz:800,precision:'fp32'},seedDraft:inheritedSeed});
+ await page.goto('/app/#/projects/p/training/create?algorithm=a&dialog=1');
+ const dialog=page.getByRole('dialog',{name:'创建训练任务',exact:true});
+ await dialog.getByRole('button',{name:'2 训练方案',exact:true}).click();
+ await dialog.locator('[data-mode="custom"]').click();
+ const sizeInput=dialog.locator('.imgsz-field input').first();
+ await sizeInput.fill('960');
+ await sizeInput.blur();
+ await expect(dialog.locator('[data-param="图像尺寸"]')).toContainText('960 px');
+ await expect(dialog.locator('[data-param="图像尺寸"]')).toContainText('用户设置');
+ await page.screenshot({path:resolve('../artifacts/test-runs/clr4-train/vue-clr4-10-custom-manual-960.png'),animations:'disabled'});
+ await dialog.locator('[data-param="图像尺寸"]').getByRole('button',{name:'恢复默认'}).click();
+ await expect(dialog.locator('[data-param="图像尺寸"]')).toContainText('800 px');
+ await expect(dialog.locator('[data-param="图像尺寸"]')).toContainText('继承基座');
+ await expect(dialog.locator('[data-param="图像尺寸"]').getByRole('button',{name:'恢复默认'})).toHaveCount(0);
+ await page.screenshot({path:resolve('../artifacts/test-runs/clr4-train/vue-clr4-11-reset-default-800.png'),animations:'disabled'});
+ await sizeInput.fill('960');
+ await sizeInput.blur();
+ await sizeInput.fill('640');
+ await sizeInput.blur();
+ await expect(dialog.locator('[data-param="图像尺寸"]')).toContainText('640 px');
+ await expect(dialog.locator('[data-param="图像尺寸"]')).toContainText('用户设置');
+ await dialog.locator('[data-mode="full"]').click();
+ await expect(dialog.locator('[data-param="图像尺寸"]')).toContainText('640 px');
+ await expect(dialog.locator('[data-param="图像尺寸"]')).toContainText('用户设置');
+ await expect(dialog.locator('[data-mode="full"]')).toContainText('默认 800 · 本次 640（手动）');
+ await dialog.getByRole('button',{name:'3 确认创建',exact:true}).click();
+ await dialog.getByRole('button',{name:'核验并创建训练',exact:true}).click();
+ const confirmation=page.getByRole('dialog',{name:'确认本次训练',exact:true});
+ await expect(confirmation).toBeVisible();
+ await expect(confirmation).toContainText('640 px（用户设置）');
+ await confirmation.getByRole('button',{name:'确认核验并创建',exact:true}).click();
+ await expect.poll(()=>f.posts).toBe(1);
+ expect(f.startBodies[0].imgsz).toBe(640);
+ expect(f.startBodies[0].training_mode).toBe('full');
+ expect(f.startBodies[0].base_version_id).toBe('prior');
+});
+
+test('CL-R4 TRAIN-T67 illegal draft and empty manual size block confirmation with zero POST',async({page})=>{
+ const f=await mountVue(page,{baseVersion:'prior',inherited:{imgsz:800,precision:'fp32'},seedDraft:{
+  draft:{algorithmId:'a',trainingMode:'custom',history_policy:'new_for_algorithm',materialIds:['img1','img2'],newLabelCodes:['smoke'],config:{model:'yolo11n.pt',imgsz:0},resource:{strategy:'manual',batch:8,workers:0,cache:false,device:'cpu'}},
+  train:seededTrain,positive:{ids:['img1','img2'],count:2},negative:{ids:[],count:0},test:{ids:[],count:0},
+ }});
+ await page.goto('/app/#/projects/p/training/create?algorithm=a&dialog=1');
+ const dialog=page.getByRole('dialog',{name:'创建训练任务',exact:true});
+ await dialog.getByRole('button',{name:'3 确认创建',exact:true}).click();
+ await dialog.getByRole('button',{name:'核验并创建训练',exact:true}).click();
+ await expect(dialog.locator('.el-alert--error')).toContainText('图像尺寸');
+ await expect(page.getByRole('dialog',{name:'确认本次训练',exact:true})).toHaveCount(0);
+ expect(f.posts).toBe(0);
+ await dialog.getByRole('button',{name:'2 训练方案',exact:true}).click();
+ const sizeInput=dialog.locator('.imgsz-field input').first();
+ await sizeInput.fill('');
+ await sizeInput.blur();
+ await dialog.getByRole('button',{name:'3 确认创建',exact:true}).click();
+ await dialog.getByRole('button',{name:'核验并创建训练',exact:true}).click();
+ await expect(dialog.locator('.el-alert--error')).toContainText('图像尺寸');
+ await expect(page.getByRole('dialog',{name:'确认本次训练',exact:true})).toHaveCount(0);
+ expect(f.posts).toBe(0);
 });
 
 test('CL-R4 TRAIN-T42/T44 independent page shows confirmation and cancel sends zero POST',async({page})=>{

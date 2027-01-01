@@ -161,18 +161,34 @@ export function normalizeTrainingTimeLimit(value) {
 
 export function trainingEffectiveImgsz({draft, preset, algorithm} = {}) {
   const source = normalizeTrainingImgszSource(draft?.imgszSource, 'default');
-  const raw = Number(draft?.config?.imgsz);
-  const rawValid = Number.isInteger(raw) && raw > 0;
+  const rawValue = draft?.config?.imgsz;
+  const rawMissing = rawValue === null || rawValue === undefined
+    || (typeof rawValue === 'string' && rawValue.trim() === '');
+  const raw = typeof rawValue === 'number' ? rawValue
+    : (rawMissing ? Number.NaN : Number(rawValue));
+  const rawValid = Number.isInteger(raw) && raw >= 32 && raw <= 4096;
   const presetSize = Number(preset?.imgsz);
-  const presetValid = Number.isInteger(presetSize) && presetSize > 0;
-  if (preset && presetValid) {
-    if (source === 'user' || source === 'unknown') return rawValid ? raw : presetSize;
-    return presetSize;
+  const presetValid = Number.isInteger(presetSize) && presetSize >= 32 && presetSize <= 4096;
+  const hasPreset = Boolean(preset && presetValid);
+  const invalid = () => new Error('图像尺寸 imgsz 必须是 32~4096 的整数');
+  if (source === 'user') {
+    if (rawMissing) throw new Error('图像尺寸 imgsz 为必填项，请输入 32~4096 的整数，或点击恢复默认');
+    if (!rawValid) throw invalid();
+    return raw;
   }
-  if (rawValid) return raw;
-  if (presetValid) return presetSize;
-  const fallback = Number(algorithm?.default_imgsz) || 640;
-  return Number.isInteger(fallback) && fallback > 0 ? fallback : 640;
+  if (source === 'unknown' || source === 'inherited') {
+    if (!rawMissing) {
+      if (!rawValid) throw invalid();
+      return raw;
+    }
+  }
+  if (hasPreset) return presetSize;
+  if (!rawMissing) {
+    if (!rawValid) throw invalid();
+    return raw;
+  }
+  const fallback = Number(algorithm?.default_imgsz);
+  return Number.isInteger(fallback) && fallback >= 32 && fallback <= 4096 ? fallback : 640;
 }
 
 export function buildTrainingEngineParameters({draft, target, algorithm, preset: presetOverride} = {}) {

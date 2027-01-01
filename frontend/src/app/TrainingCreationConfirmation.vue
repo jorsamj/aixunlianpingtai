@@ -4,7 +4,7 @@ import ReadOnlyFacts from '../components/ReadOnlyFacts.vue';
 const props = defineProps<{
  open: boolean;
  busy: boolean;
- fields: [string, unknown][];
+ groups: {title:string;fields:[string,unknown][]}[];
  preview: unknown;
  error: string;
 }>();
@@ -24,8 +24,11 @@ function onOpenChange(value: boolean) {
   @update:model-value="onOpenChange" @closed="emit('closed')">
   <div class="training-confirm-content">
    <el-alert v-if="error" :title="error" type="error" :closable="false"/>
-   <ReadOnlyFacts compact two-column :truncate="['素材冻结引用']" :fields="fields"/>
-   <p class="training-confirm-note">实际 Worker、冻结划分与类别顺序在任务创建后由服务端确认；此处不会提前宣称训练成功。</p>
+   <section v-for="group in groups" :key="group.title" class="training-confirm-group" :aria-label="group.title">
+    <h3>{{group.title}}</h3>
+    <ReadOnlyFacts compact two-column :truncate="['素材冻结引用']" :fields="group.fields"/>
+   </section>
+   <p class="training-confirm-note">实际运行设备、Worker 分配及数据划分以任务核验结果为准。</p>
    <details class="training-confirm-evidence">
     <summary>查看本次核验证据</summary>
     <pre tabindex="0" aria-label="本次核验证据">{{ JSON.stringify(preview, null, 2) }}</pre>
@@ -40,6 +43,8 @@ function onOpenChange(value: boolean) {
 
 <style scoped>
 .training-confirm-content { max-block-size:min(60vh,30rem);overflow:auto;padding-inline-end:4px; }
+.training-confirm-group + .training-confirm-group { margin-top:10px;padding-top:8px;border-top:1px solid var(--el-border-color-lighter); }
+.training-confirm-group h3 { margin:0 0 2px;font-size:12.5px;font-weight:650;color:var(--ui-text-secondary); }
 .training-confirm-note { margin:8px 0 0;font-size:12px;line-height:1.5;color:var(--workspace-muted); }
 .training-confirm-evidence summary { color:var(--workspace-muted); }
 .training-confirm-evidence pre { max-block-size:min(32vh,16rem);overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px; }

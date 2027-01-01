@@ -213,6 +213,91 @@ test('CL-R4-TRAIN T53/T54/T55/T56/T57 not_created requires release; release clea
   assert.equal(f.postCalls, 0);
 });
 
+test('CL-R4-TRAIN T61/T63/T64/T65/T66 inherited and explicit image sizes stay truthful across modes', () => {
+  const preset = (mode, hasPrevious = true) => mode === 'custom' ? null : trainingModePresetFrom(mode, hasPrevious, null);
+  const inherited = createTrainingDraft({
+    algorithmId: 'a', materialIds: ['img-1'], newLabelCodes: ['smoke'],
+    trainingMode: 'quick', imgszSource: 'inherited',
+    config: {model: 'custom.pt', imgsz: 800, precision: 'fp32', amp: false},
+  });
+  for (const mode of ['quick', 'complex', 'custom', 'full']) {
+    const draft = createTrainingDraft({...inherited, trainingMode: mode});
+    const activePreset = preset(mode, true);
+    assert.equal(trainingEffectiveImgsz({draft, preset: activePreset, algorithm}), 800);
+    const payload = buildTrainingStartPayload({draft, target, algorithm, trainingDraftToRequest});
+    assert.equal(payload.training_mode, mode);
+    assert.equal(payload.imgsz, 800);
+    assert.equal(payload.precision, 'fp32');
+    assert.equal(payload.amp, false);
+  }
+  // T63 user explicit 640 beats inherited 800 and the full preset 800.
+  const user640 = createTrainingDraft({...inherited, imgszSource: 'user', config: {...inherited.config, imgsz: 640}});
+  assert.equal(trainingEffectiveImgsz({draft: user640, preset: preset('full', true), algorithm}), 640);
+  assert.equal(buildTrainingStartPayload({draft: user640, target, algorithm, trainingDraftToRequest}).imgsz, 640);
+  // T64 960 changed back to 640 remains explicit user intent even with full preset 800.
+  const changedBack = createTrainingDraft({...user640, config: {...user640.config, imgsz: 640}});
+  assert.equal(changedBack.imgszSource, 'user');
+  assert.equal(buildTrainingStartPayload({draft: changedBack, target, algorithm, trainingDraftToRequest}).imgsz, 640);
+  // T65 without inheritance and without a manual value, follow the active server/built-in preset.
+  const fresh = createTrainingDraft({
+    algorithmId: 'a', materialIds: ['img-1'], newLabelCodes: ['smoke'],
+    trainingMode: 'quick', imgszSource: 'default', config: {model: 'custom.pt'},
+  });
+  assert.equal(trainingEffectiveImgsz({draft: fresh, preset: preset('quick', false), algorithm}), 640);
+  const serverQuick = {modes: {quick: {first: {epochs: 11, imgsz: 544}, iteration: {epochs: 7, imgsz: 576}}}};
+  const serverPreset = trainingModePresetFrom('quick', false, serverQuick);
+  assert.equal(buildTrainingStartPayload({draft: fresh, target, algorithm, trainingDraftToRequest, serverPresets: serverQuick}).imgsz, 544);
+  assert.equal(trainingEffectiveImgsz({draft: fresh, preset: serverPreset, algorithm}), 544);
+  // T66 custom mode with inheritance: the inherited value is the real reset default, not the old user value.
+  const customManual = createTrainingDraft({
+    algorithmId: 'a', materialIds: ['img-1'], newLabelCodes: ['smoke'],
+    trainingMode: 'custom', imgszSource: 'user',
+    resource: {strategy: 'manual', batch: 8, workers: 0, cache: false},
+    config: {model: 'custom.pt', imgsz: 960},
+  });
+  assert.equal(buildTrainingStartPayload({draft: customManual, target, algorithm, trainingDraftToRequest}).imgsz, 960);
+  const resetInherited = createTrainingDraft({...customManual, imgszSource: 'inherited', config: {...customManual.config, imgsz: 800}});
+  assert.equal(trainingEffectiveImgsz({draft: resetInherited, preset: null, algorithm}), 800);
+  assert.equal(trainingImgszSourceLabel(resetInherited.imgszSource), '继承基座');
+});
+
+test('CL-R4-TRAIN T67 explicit illegal image sizes fail closed instead of silently falling back', () => {
+  const invalid = [null, undefined, '', 0, -10, 640.5, Number.NaN, 'not-a-number', 16, 4097];
+  for (const value of invalid) {
+    const draft = createTrainingDraft({
+      algorithmId: 'a', materialIds: ['img-1'], newLabelCodes: ['smoke'],
+      trainingMode: 'custom', imgszSource: 'user',
+      resource: {strategy: 'manual', batch: 8, workers: 0, cache: false},
+      config: {model: 'custom.pt', imgsz: value},
+    });
+    assert.throws(() => trainingEffectiveImgsz({draft, preset: null, algorithm}), /图像尺寸/);
+    assert.throws(() => buildTrainingStartPayload({draft, target, algorithm, trainingDraftToRequest}), /图像尺寸/);
+  }
+  for (const value of [640, 800, 960]) {
+    const draft = createTrainingDraft({
+      algorithmId: 'a', materialIds: ['img-1'], newLabelCodes: ['smoke'],
+      trainingMode: 'custom', imgszSource: 'user',
+      resource: {strategy: 'manual', batch: 8, workers: 0, cache: false},
+      config: {model: 'custom.pt', imgsz: value},
+    });
+    assert.equal(buildTrainingStartPayload({draft, target, algorithm, trainingDraftToRequest}).imgsz, value);
+  }
+  const oldIllegal = createTrainingDraft({
+    algorithmId: 'a', materialIds: ['img-1'], newLabelCodes: ['smoke'],
+    trainingMode: 'custom', resource: {strategy: 'manual', batch: 8, workers: 0, cache: false},
+    config: {model: 'custom.pt', imgsz: 0},
+  });
+  assert.equal(oldIllegal.imgszSource, 'unknown');
+  assert.throws(() => trainingEffectiveImgsz({draft: oldIllegal, preset: null, algorithm}), /图像尺寸/);
+  const userIllegalWithPreset = createTrainingDraft({
+    algorithmId: 'a', materialIds: ['img-1'], newLabelCodes: ['smoke'],
+    trainingMode: 'quick', imgszSource: 'user', config: {model: 'custom.pt', imgsz: 640.5},
+  });
+  assert.throws(() => trainingEffectiveImgsz({
+    draft: userIllegalWithPreset, preset: trainingModePresetFrom('quick', false, null), algorithm,
+  }), /图像尺寸/);
+});
+
 test('CL-R4-TRAIN T58/T59 identity mismatch and malformed recovery response keep receipt', async () => {
   const f = recoveryFixture();
   const baseRequest = f.request;

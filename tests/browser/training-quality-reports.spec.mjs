@@ -560,6 +560,30 @@ test('iteration inherits actual precision and size while mode switches preserve 
  await dialog.locator('[data-mode="complex"]').click();expect(await page.evaluate(()=>state.trainingDraft.config.imgsz)).toBe(640);
 });
 
+test('iteration inherited 800 keeps a real input 960 to 640 explicit choice across modes',async({page,request})=>{
+ const {project,algorithm}=await seedTrainingProject(request);await routeReadyTrainingRuntime(page);
+ await selectIsolatedTestProject(page,project.id);await page.goto('/');await waitForCanonicalApp(page);
+ await page.evaluate(id=>{const a=state.algorithms.find(row=>row.id===id);a.current_version_id='isolated-prior';a.versions=[{id:'isolated-prior',version_name:'隔离迭代来源',training_status:'succeeded',artifact_verified:true,trainable:true,training_lineage:{parameters:{actual:{effective_precision:'fp32',imgsz:800}}}}]},algorithm.id);
+ await page.locator('[data-algorithm-card]',{hasText:'烟火迭代算法'}).getByRole('button',{name:'训练',exact:true}).click();
+ const dialog=page.getByRole('dialog',{name:'创建训练任务'});
+ await expect(dialog).toBeVisible();await returnToTrainingConfiguration(page);
+ const settings=await openTrainingSettings(page,dialog);
+ await settings.locator('details').filter({has:page.locator('#ts428Size')}).locator('summary').click();
+ const size=settings.locator('#ts428Size');
+ await expect(size).toHaveValue('800');
+ await size.fill('960');await size.blur();
+ await expect.poll(()=>page.evaluate(()=>state.trainingDraft.config.imgsz)).toBe(960);
+ expect(await page.evaluate(()=>state.trainingDraft.imgszSource)).toBe('user');
+ await size.fill('640');await size.blur();
+ await expect.poll(()=>page.evaluate(()=>state.trainingDraft.config.imgsz)).toBe(640);
+ expect(await page.evaluate(()=>state.trainingDraft.imgszSource)).toBe('user');
+ for(const mode of ['full','quick','complex']){
+  await dialog.locator(`[data-mode="${mode}"]`).click();
+  expect(await page.evaluate(()=>state.trainingDraft.config.imgsz)).toBe(640);
+  expect(await page.evaluate(()=>state.trainingDraft.imgszSource)).toBe('user');
+ }
+});
+
 
 test('first training still adopts actual algorithm default when no inherited size exists',async({page,request})=>{
  const {project}=await seedTrainingProject(request);await routeReadyTrainingRuntime(page,1280);

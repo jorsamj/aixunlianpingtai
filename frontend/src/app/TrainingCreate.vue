@@ -299,58 +299,86 @@ const platformMissingLabelCodes=computed(()=>draft.newLabelCodes.filter((code:st
 const inheritedDefaults=computed<any>(()=>trainingInheritedDefaults(asset.value||{}));
 // Real parameters recorded by the base version itself; empty means "未取得".
 const inheritedActual=computed<Record<string,any>>(()=>trainingInheritedActual(asset.value||{},String(draft.baseVersionId||'')));
+function validImageSize(value:unknown){const size=typeof value==='string'&&value.trim()===''?Number.NaN:Number(value);return Number.isInteger(size)&&size>=32&&size<=4096;}
+const target=computed(()=>targets.value.find(row=>String(row.id)===targetId.value)),engine=computed(()=>target.value?.algorithms?.find((row:any)=>String(row.key)===engineKey.value)),base=computed(()=>trainingApi.formalTrainingBase(creationBase.value)),preset=computed(()=>trainingModePresetFrom(draft.trainingMode,Boolean(draft.baseVersionId),serverPresets.value));
+const imgszSourceKey=computed(()=>normalizeTrainingImgszSource(draft.imgszSource,'default'));
+const imgszSourceLabel=computed(()=>ready.value&&optionsState.value==='ready'?trainingImgszSourceLabel(draft.imgszSource):'待确认');
+const effectiveImgszState=computed(()=>{
+ if(!ready.value||optionsState.value!=='ready')return {pending:true,value:null as number|null,source:imgszSourceKey.value,error:''};
+ try{return {pending:false,value:trainingEffectiveImgsz({draft,preset:preset.value,algorithm:engine.value}),source:imgszSourceKey.value,error:''};}
+ catch(error){return {pending:false,value:null as number|null,source:imgszSourceKey.value,error:(error as Error).message};}
+});
 const parameterSources=computed(()=>{
-  const custom=draft.trainingMode==='custom';
-  const origin=(value:any,inherited:any)=>!custom?'平台预设':(inherited!==undefined&&inherited===value?'继承基座':'用户设置');
-  const effectiveEpochs=preset.value?.epochs??draft.config.epochs??(draft.baseVersionId?80:150);
-  const effectiveSize=validImageSize(draft.config.imgsz)?Number(draft.config.imgsz):(validImageSize(preset.value?.imgsz)?Number(preset.value?.imgsz):640);
+  const custom=draft.trainingMode==='custom',pending=effectiveImgszState.value.pending;
+  const origin=(value:any,inherited:any)=>pending?'读取中':(!custom?'平台预设':(inherited!==undefined&&inherited===value?'继承基座':'用户设置'));
+  const effectiveEpochs=pending?'待确认':(preset.value?.epochs??draft.config.epochs??(draft.baseVersionId?80:150));
+  const effectiveSize=pending?'待确认':(effectiveImgszState.value.value!==null?String(effectiveImgszState.value.value):'无效');
   return [
-    {label:'精度',value:String(draft.config.precision||'auto'),source:!custom?'平台预设':(String(draft.config.precision||'auto')==='auto'?'Worker 自动解析':'用户设置')},
-    {label:'AMP',value:draft.config.amp?'开启':'关闭',source:origin(draft.config.amp,inheritedDefaults.value.amp)},
-    {label:'图像尺寸',value:String(effectiveSize),source:imgszSourceLabel.value},
+    {label:'精度',value:pending?'待确认':String(draft.config.precision||'auto'),source:origin(draft.config.precision||'auto',undefined)},
+    {label:'AMP',value:pending?'待确认':(draft.config.amp?'开启':'关闭'),source:origin(draft.config.amp,inheritedDefaults.value.amp)},
+    {label:'图像尺寸',value:effectiveSize,source:pending?'读取中':imgszSourceLabel.value},
     {label:'Epochs',value:String(effectiveEpochs),source:origin(effectiveEpochs,inheritedDefaults.value.epochs)},
     {label:'基座历史精度',value:String(inheritedActual.value.effective_precision||inheritedActual.value.runtime_precision||inheritedActual.value.precision||'未取得'),source:'继承基座（历史 actual）'},
     {label:'基座历史 epochs',value:String(inheritedActual.value.epochs??'未取得'),source:'继承基座（历史 actual）'},
   ];
 });
-const target=computed(()=>targets.value.find(row=>String(row.id)===targetId.value)),engine=computed(()=>target.value?.algorithms?.find((row:any)=>String(row.key)===engineKey.value)),base=computed(()=>trainingApi.formalTrainingBase(creationBase.value)),preset=computed(()=>trainingModePresetFrom(draft.trainingMode,Boolean(draft.baseVersionId),serverPresets.value));
 const trainingModeLabels:Record<string,string>={quick:'快速',full:'完整',complex:'复杂',custom:'自定义'};
 const trainingModeOrder=['quick','full','complex','custom'] as const;
-const trainingModeDescriptions:Record<string,string>={quick:'适合快速验证训练效果',full:'适合正式训练',complex:'保留更充分的复杂训练配置',custom:'按现行合同手动设置训练参数'};
+const trainingModeDescriptions:Record<string,string>={quick:'适合快速验证训练效果',full:'适合正式训练',complex:'保留更充分的复杂训练配置',custom:'自行调整训练参数'};
+function sourceShortLabel(source:string){return source==='user'?'手动':source==='inherited'?'继承':source==='unknown'?'旧草稿':source==='preset'?'方案':'默认';}
 const modeCards=computed(()=>trainingModeOrder.map(mode=>{
  const row=mode==='custom'?null:trainingModePresetFrom(mode,Boolean(draft.baseVersionId),serverPresets.value);
- const params=mode==='custom'
-  ?`可手动调整 Epochs / 图像尺寸 / 资源参数`
-  :`Epochs ${row?.epochs??'—'} · 图像尺寸 ${row?.imgsz??'—'}${row?.workers!=null?` · Workers ${row.workers}`:''}`;
+ const effective=effectiveImgszState.value;
+ let params:string;
+ if(effective.pending){
+  params=mode==='custom'?'方案参数读取中…':'Epochs / 图像尺寸读取中…';
+ }else if(mode==='custom'){
+  const overridden=['user','inherited','unknown'].includes(effective.source);
+  params=overridden
+   ?`可调整 Epochs / 图像尺寸 / 资源参数 · 本次 ${effective.value??'无效'}（${sourceShortLabel(effective.source)}）`
+   :'可调整 Epochs / 图像尺寸 / 资源参数';
+ }else{
+  const defaultSummary=`Epochs ${row?.epochs??'—'} · 图像尺寸 ${row?.imgsz??'—'}${row?.workers!=null?` · Workers ${row.workers}`:''}`;
+  const overridden=['user','inherited','unknown'].includes(effective.source);
+  params=mode===draft.trainingMode&&overridden
+   ?`Epochs ${row?.epochs??'—'} · 默认 ${row?.imgsz??'—'} · 本次 ${effective.value??'无效'}（${sourceShortLabel(effective.source)}）${row?.workers!=null?` · Workers ${row.workers}`:''}`
+   :defaultSummary;
+ }
  return {mode,label:trainingModeLabels[mode],description:trainingModeDescriptions[mode],params,selected:draft.trainingMode===mode};
 }));
-function validImageSize(value:unknown){const size=Number(value);return Number.isInteger(size)&&size>=32&&size<=4096;}
-const imgszSourceKey=computed(()=>normalizeTrainingImgszSource(draft.imgszSource,'default'));
-const imgszSourceLabel=computed(()=>trainingImgszSourceLabel(draft.imgszSource));
 function setTrainingMode(mode:string){if(busy.value||draft.trainingMode===mode)return;draft.trainingMode=mode as any;changeMode();}
 function setImgszValue(value:number|null|undefined){draft.config.imgsz=value as any;draft.imgszSource='user';}
 function resetImgszDefault(){
- const source=preset.value?'preset':(validImageSize(inheritedDefaults.value?.imgsz)?'inherited':'default');
- draft.imgszSource=source;
- draft.config.imgsz=trainingEffectiveImgsz({draft:{...draft,imgszSource:source},preset:preset.value,algorithm:engine.value});
+ const inherited=trainingInheritedDefaults(asset.value||{})?.imgsz;
+ const presetSize=validImageSize(preset.value?.imgsz)?Number(preset.value?.imgsz):null;
+ if(preset.value&&presetSize!==null){
+  draft.imgszSource='preset';draft.config.imgsz=presetSize;
+ }else if(validImageSize(inherited)){
+  draft.imgszSource='inherited';draft.config.imgsz=Number(inherited);
+ }else{
+  draft.imgszSource='default';
+  draft.config.imgsz=validImageSize(engine.value?.default_imgsz)?Number(engine.value?.default_imgsz):640;
+ }
 }
 const keyParamCards=computed(()=>{
- const row=preset.value;
+ const row=preset.value,pending=effectiveImgszState.value.pending,imgsz=effectiveImgszState.value;
  const deviceLabel=devices.value.find((item:any)=>String(item.id)===String(draft.resource.device))?.label||draft.resource.device||'自动';
+ const imgszValue=pending?'待确认':(imgsz.value!==null?`${imgsz.value} px`:((draft.config.imgsz===null||draft.config.imgsz===undefined||draft.config.imgsz==='')&&imgsz.source==='user'?'未填写（必填）':'无效尺寸'));
  return [
-  {label:'Epochs',value:row?.epochs??draft.config.epochs??'待确认',note:''},
-  {label:'图像尺寸',value:validImageSize(draft.config.imgsz)?`${draft.config.imgsz} px`:(row?.imgsz?`${row.imgsz} px`:'待确认'),note:imgszSourceLabel.value},
-  {label:'Batch',value:draft.resource.batch??(draft.trainingMode==='custom'?'待填写':'自动调度'),note:''},
-  {label:'Workers',value:draft.resource.workers??row?.workers??(draft.trainingMode==='custom'?'待填写':'自动调度'),note:''},
-  {label:'设备',value:deviceLabel,note:''},
-  {label:'精度',value:draft.config.precision||'auto',note:''},
-  {label:'早停',value:draft.config.early_stopping_enabled?`启用 · 耐心 ${draft.config.patience??'—'}`:'关闭',note:''},
+  {label:'Epochs',value:pending?'待确认':(row?.epochs??draft.config.epochs??'待确认'),note:''},
+  {label:'图像尺寸',value:imgszValue,note:pending?'读取中':(imgsz.error||imgszSourceLabel.value),invalid:!pending&&imgsz.value===null},
+  {label:'Batch',value:pending?'待确认':(draft.resource.batch??(draft.trainingMode==='custom'?'待填写':'自动调度')),note:''},
+  {label:'Workers',value:pending?'待确认':(draft.resource.workers??row?.workers??(draft.trainingMode==='custom'?'待填写':'自动调度')),note:''},
+  {label:'设备',value:pending?'待确认':deviceLabel,note:''},
+  {label:'精度',value:pending?'待确认':(draft.config.precision||'auto'),note:''},
+  {label:'早停',value:pending?'待确认':(draft.config.early_stopping_enabled?`启用 · 耐心 ${draft.config.patience??'—'}`:'关闭'),note:''},
  ];
 });
 // Step 3 confirms the real submitted scope, not a decorative summary: split mode,
 // frozen material references, base identity and the common parameters that the
 // server will receive.
-const confirmFacts=computed<[string,unknown][]>(()=>{
+type ConfirmField=[string,unknown];
+const confirmGroups=computed<{title:string;fields:ConfirmField[]}[]>(()=>{
   const splitModeLabels:Record<string,string>={random_test_from_training_pool:'训练池随机 Test',independent_test_set:'独立 Test',fixed_zip_train_val_test:'按 ZIP 来源固定划分'};
   const baseSource=baseMode.value==='authoritative'
     ?(externalAlgorithm.value
@@ -362,35 +390,46 @@ const confirmFacts=computed<[string,unknown][]>(()=>{
   const eligibleCount=trainSummary.selection_validation?.eligible_count ?? trainSummary.matched_count;
   const metric=(label:string)=>keyParamCards.value.find(row=>row.label===label)?.value;
   return [
-    ['当前项目',projectDisplayName.value],
-    ['训练算法',asset.value?.name||algorithmId],
-    ['训练类型',draft.baseVersionId?'迭代训练':'首次训练'],
-    ['训练基座',baseSummaryLabel.value],
-    ['基座来源',baseSource],
-    ['训练模式',trainingModeLabels[draft.trainingMode]||draft.trainingMode],
-    ['运行资源',target.value?.name||'尚未选择'],
-    ['设备',devices.value.find((row:any)=>String(row.id)===String(draft.resource.device))?.label||draft.resource.device||'自动'],
-    ['资源策略',draft.trainingMode==='custom'?'手动资源':'自动调度'],
-    ['队列优先级',draft.priority],
-    ['Train 素材',draft.splitMode==='fixed_zip_train_val_test'
-      ?`${draft.zipSourceJobIds.length} 个 ZIP 来源`:`${train.value.count} 张`],
-    ['正样本数量',`${Number(positive.value.count||0)} 张${positive.value.reference?'（冻结引用）':''}`],
-    ['已确认负样本数量',`${Number(negative.value.count||0)} 张`],
-    ['待正式核验数量',pendingCount===undefined||pendingCount===null?'以服务端冻结核验为准':`${Number(pendingCount)} 张`],
-    ['合并去重后数量',eligibleCount===undefined||eligibleCount===null?`${train.value.count} 张（以服务端正式处理为准）`:`${Number(eligibleCount)} 张`],
-    ['正式 GT 标签',draft.newLabelCodes.join('、')||'继承版本合同'],
-    ['划分方式',splitModeLabels[draft.splitMode]||draft.splitMode],
-    ['Val',draft.splitMode==='fixed_zip_train_val_test'?'按 ZIP 来源固定划分':`${draft.validationPercent}%`],
-    ['Test',draft.splitMode==='independent_test_set'?`${test.value.count} 张`
-      :draft.splitMode==='random_test_from_training_pool'?`${draft.experimentPercent}%`:'按 ZIP 来源固定划分'],
-    ['历史素材策略',draft.history_policy==='include_history'?'包含历史素材':'仅本算法新素材'],
-    ['历史素材复用',historicalEvidence.value&&historicalEvidence.value.positiveRef===positive.value.reference?`复用 ${historicalEvidence.value.count} 张（来源任务 ${historicalEvidence.value.taskId}）`:'未复用历史素材'],
-    ['固定 Test 基准',draft.benchmarkReuseEnabled?`复用版本 ${benchmark.value?.source_version_id||'当前版本'}`:'不复用'],
-    ['Epochs',metric('Epochs')],['图像尺寸',`${metric('图像尺寸')||'待确认'}（${imgszSourceLabel.value}）`],
-    ['Batch',metric('Batch')],['Workers',metric('Workers')],
-    ['精度',metric('精度')],['早停策略',metric('早停')],
-    ['自动转换目标',(draft.config.auto_convert_targets||[]).join('、')||'不自动转换'],
-    ['素材冻结引用',draft.trainSelectionRef||positive.value.reference||draft.testSelectionRef||''],
+    {title:'算法与训练基座',fields:[
+      ['当前项目',projectDisplayName.value],
+      ['训练算法',asset.value?.name||algorithmId],
+      ['训练类型',draft.baseVersionId?'迭代训练':'首次训练'],
+      ['训练基座',baseSummaryLabel.value],
+      ['基座来源',baseSource],
+      ['训练模式',trainingModeLabels[draft.trainingMode]||draft.trainingMode],
+    ]},
+    {title:'素材与划分',fields:[
+      ['Train 素材',draft.splitMode==='fixed_zip_train_val_test'
+        ?`${draft.zipSourceJobIds.length} 个 ZIP 来源`:`${train.value.count} 张`],
+      ['正样本数量',`${Number(positive.value.count||0)} 张${positive.value.reference?'（冻结引用）':''}`],
+      ['已确认负样本数量',`${Number(negative.value.count||0)} 张`],
+      ['待正式核验数量',pendingCount===undefined||pendingCount===null?'以服务端冻结核验为准':`${Number(pendingCount)} 张`],
+      ['合并去重后数量',eligibleCount===undefined||eligibleCount===null?`${train.value.count} 张（以服务端正式处理为准）`:`${Number(eligibleCount)} 张`],
+      ['正式 GT 标签',draft.newLabelCodes.join('、')||'继承版本合同'],
+      ['划分方式',splitModeLabels[draft.splitMode]||draft.splitMode],
+      ['Val',draft.splitMode==='fixed_zip_train_val_test'?'按 ZIP 来源固定划分':`${draft.validationPercent}%`],
+      ['Test',draft.splitMode==='independent_test_set'?`${test.value.count} 张`
+        :draft.splitMode==='random_test_from_training_pool'?`${draft.experimentPercent}%`:'按 ZIP 来源固定划分'],
+      ['历史素材策略',draft.history_policy==='include_history'?'包含历史素材':'仅本算法新素材'],
+      ['历史素材复用',historicalEvidence.value&&historicalEvidence.value.positiveRef===positive.value.reference?`复用 ${historicalEvidence.value.count} 张（来源任务 ${historicalEvidence.value.taskId}）`:'未复用历史素材'],
+      ['固定 Test 基准',draft.benchmarkReuseEnabled?`复用版本 ${benchmark.value?.source_version_id||'当前版本'}`:'不复用'],
+      ['素材冻结引用',draft.trainSelectionRef||positive.value.reference||draft.testSelectionRef||''],
+    ]},
+    {title:'训练参数',fields:[
+      ['Epochs',metric('Epochs')],
+      ['图像尺寸',`${metric('图像尺寸')||'待确认'}（${imgszSourceLabel.value}）`],
+      ['Batch',metric('Batch')],
+      ['Workers',metric('Workers')],
+      ['精度',metric('精度')],
+      ['早停策略',metric('早停')],
+    ]},
+    {title:'算力与自动转换',fields:[
+      ['运行资源',target.value?.name||'尚未选择'],
+      ['设备',devices.value.find((row:any)=>String(row.id)===String(draft.resource.device))?.label||draft.resource.device||'自动'],
+      ['资源策略',draft.trainingMode==='custom'?'手动资源':'自动调度'],
+      ['队列优先级',draft.priority],
+      ['自动转换目标',(draft.config.auto_convert_targets||[]).join('、')||'不自动转换'],
+    ]},
   ];
 });
 function motherModelUnavailable(row:any){
@@ -460,27 +499,25 @@ function robustnessMode(){if(draft.robustness_policy.mode==='enabled'){draft.rob
 
 function changeMode(){
  const source=normalizeTrainingImgszSource(draft.imgszSource,'default');
- const preserveManual=source==='user'||source==='unknown';
- const preservedSize=Number(draft.config.imgsz);
+ const preserveSource=source==='user'||source==='unknown'||source==='inherited';
+ const preserved=draft.config.imgsz;
+ const preservedValid=validImageSize(preserved)&&!['',null,undefined].includes(preserved as any);
  Object.assign(draft,createTrainingDraft({...draft,trainingMode:draft.trainingMode}));
  if(preset.value){
   Object.assign(draft.config,trainingInheritedDefaults(asset.value),preset.value);
-  if(preserveManual&&validImageSize(preservedSize)){
-   draft.config.imgsz=preservedSize;
+  if(preserveSource){
+   draft.config.imgsz=preserved;
    draft.imgszSource=source;
   }else{
    draft.config.imgsz=Number(preset.value.imgsz)||Number(engine.value?.default_imgsz)||640;
    draft.imgszSource='preset';
   }
  }else{
-  if(preserveManual&&validImageSize(preservedSize)){
-   draft.config.imgsz=preservedSize;
+  if(preserveSource){
+   draft.config.imgsz=preserved;
    draft.imgszSource=source;
-  }else if(source==='inherited'&&validImageSize(trainingInheritedDefaults(asset.value)?.imgsz)){
-   draft.config.imgsz=Number(trainingInheritedDefaults(asset.value).imgsz);
-   draft.imgszSource='inherited';
-  }else if(validImageSize(preservedSize)){
-   draft.config.imgsz=preservedSize;
+  }else if(preservedValid){
+   draft.config.imgsz=preserved;
    draft.imgszSource=source;
   }else if(validImageSize(trainingInheritedDefaults(asset.value)?.imgsz)){
    draft.config.imgsz=Number(trainingInheritedDefaults(asset.value).imgsz);
@@ -834,8 +871,9 @@ function initializeFormAfterCore(){
    ?trainingApi.trainingBaseIdentity(projectId,algorithmId,asset.value,baseResolution.value.creation_base)
    :null;
  applyCreationBase(baseResolution.value);
- Object.assign(draft.config,defaults,{imgsz:null},trainingInheritedDefaults(asset.value));
- draft.imgszSource='default';
+ const inherited=trainingInheritedDefaults(asset.value);
+ Object.assign(draft.config,defaults,{imgsz:null},inherited);
+ draft.imgszSource=validImageSize(inherited?.imgsz)?'inherited':'default';
  targetId.value=targets.value.find(row=>row.status==='ready')?.id||'';
  chooseTarget();
  changeMode();
@@ -1330,12 +1368,12 @@ void load();
     </div>
   </section>
 <section class="training-key-params" aria-label="关键训练参数">
-  <header><h3>关键参数</h3><span>当前方案：{{trainingModeLabels[draft.trainingMode]||draft.trainingMode}} · 图像尺寸来源：{{imgszSourceLabel}}</span></header>
+  <header><h3>关键参数</h3><span>{{effectiveImgszState.pending?'正在读取方案参数…':`当前方案：${trainingModeLabels[draft.trainingMode]||draft.trainingMode} · 图像尺寸来源：${imgszSourceLabel}`}}</span></header>
   <div class="key-param-grid">
-    <div v-for="item in keyParamCards" :key="item.label" class="key-param-card" :data-param="item.label">
+    <div v-for="item in keyParamCards" :key="item.label" class="key-param-card" :class="{invalid:item.invalid}" :data-param="item.label">
       <span>{{item.label}}</span><strong>{{item.value}}</strong>
       <small v-if="item.note">{{item.note}}</small>
-      <el-button v-if="item.label==='图像尺寸'&&(imgszSourceKey==='user'||imgszSourceKey==='unknown')" link type="primary" size="small" :disabled="busy||!ready" @click="resetImgszDefault">恢复默认</el-button>
+      <el-button v-if="item.label==='图像尺寸'&&(imgszSourceKey==='user'||imgszSourceKey==='unknown'||item.invalid)" link type="primary" size="small" :disabled="busy||!ready" @click="resetImgszDefault">恢复默认</el-button>
     </div>
   </div>
 </section>
@@ -1343,7 +1381,7 @@ void load();
 <h2><el-icon><Setting /></el-icon>常用训练参数</h2>
 <div class="form-grid">
   <el-form-item label="Epochs"><el-input-number v-model="draft.config.epochs" :min="1" :max="2000"/></el-form-item>
-  <el-form-item label="图像尺寸"><div class="imgsz-field"><el-input-number :model-value="draft.config.imgsz" :min="32" :max="4096" :step="32" @update:model-value="setImgszValue"/><small class="imgsz-source">来源：{{imgszSourceLabel}}</small></div></el-form-item>
+  <el-form-item label="图像尺寸"><div class="imgsz-field"><el-input-number :model-value="draft.config.imgsz as any" :step="32" @update:model-value="setImgszValue"/><small class="imgsz-source">来源：{{imgszSourceLabel}}</small></div></el-form-item>
   <el-form-item label="早停耐心"><el-input-number v-model="draft.config.patience" :min="0"/></el-form-item>
 </div>
 </section>
@@ -1395,10 +1433,10 @@ void load();
     :preview="transferPreview" :config="advancedLabels" @apply="applyOutputLabels"/>
   <details v-if="inheritedLabelCodes.length" class="training-inherited-labels"><summary>继承标签顺序（来自训练基座）</summary><ol><li v-for="code in inheritedLabelCodes" :key="code">{{code}}</li></ol><p>类别顺序以基座为准；新增标签追加在后，平台不会因本次素材未覆盖而删除继承类别。</p></details>
   </div>
-  <p class="summary-status" role="status">{{stage==='idle'?'提交前核验训练资格与素材范围':stageLabel}}</p>
+  <p v-if="ready" class="summary-status" role="status">{{stage==='idle'?'提交前核验训练资格与素材范围':stageLabel}}</p>
 </aside>
 </div>
-<TrainingCreationConfirmation :open="finalConfirm" :busy="busy" :fields="confirmFacts" :preview="preview" :error="error"
+<TrainingCreationConfirmation :open="finalConfirm" :busy="busy" :groups="confirmGroups" :preview="preview" :error="error"
  @dismiss="finalConfirm=false" @confirm="submit" @closed="focusReceiptRecovery"/>
 <footer v-if="!embedded"><el-button v-if="stage==='unknown'" ref="receiptRecoveryButton" :disabled="busy" :loading="busy" @click="recover">核验原任务结果</el-button><el-button type="primary" native-type="submit" :disabled="busy||!ready||legacyReceiptWarning||stage==='unknown'||stage==='created'">核验并创建训练</el-button><a v-if="stage==='created'" :href="'/app/#/projects/'+encodeURIComponent(projectId)+'/training/tasks?task='+encodeURIComponent(taskId)">查看训练任务</a><span v-if="taskId">任务 {{taskId}} · {{stageLabel}}</span></footer></el-form><el-dialog append-to-body :model-value="!!picker" title="选择训练素材" width="min(1180px, calc(100vw - 24px))" align-center :close-on-click-modal="false" @close="closeMaterialPicker"><TrainingMaterials v-if="picker" :key="picker" :applying="!!pickerApply" :apply-error="pickerError" :project-id="projectId" :draft-scope="draftScope" :identity="identity" :role="picker==='test'?'test':'train'" :pool-only="picker==='negative'" :positive-only="picker==='train'" :explicit-only="picker==='robustness'" :hide-full-workbench="!!source" :train-scope="{reference:draft.trainSelectionRef,ids:draft.materialIds,count:draft.trainSelectionCount}" :allowed-reference="picker==='robustness'?draft.trainSelectionRef:undefined" :allowed-ids="picker==='robustness'&&!draft.trainSelectionRef?draft.materialIds:undefined" :initial="picker==='robustness'?{ids:draft.robustness_policy.selection.image_ids||[],count:draft.robustness_policy.selection.image_ids?.length||0}:picker==='train'?positive:picker==='negative'?negative:test" @confirm="selected" @cancel="closeMaterialPicker"/></el-dialog></div><footer v-if="embedded" class="creation-footer">
  <el-button class="creation-cancel" :disabled="stage==='checking'" @click="emit('cancel')">{{stage==='created'?'关闭':'取消'}}</el-button>
@@ -1431,6 +1469,8 @@ void load();
 .key-param-card>span{font-size:12px;color:var(--workspace-muted)}
 .key-param-card>strong{font-size:14px;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
 .key-param-card>small{font-size:11px;color:var(--workspace-muted)}
+.key-param-card.invalid{border-color:var(--el-color-danger-light-5);background:var(--el-color-danger-light-9)}
+.key-param-card.invalid small{color:var(--el-color-danger)}
 .imgsz-field{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px}
 .imgsz-source{font-size:12px;color:var(--workspace-muted)}
 .parameter-source-details{margin:4px 0 0;font-size:12px;color:var(--workspace-muted)}
