@@ -1,0 +1,352 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import shutil
+import sqlite3
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).parent))
+from instance_migration_fixture import (  # noqa: E402
+    default_instance, finalize_sqlite, seed_storage,
+)
+from platform_core.instance_migration_audit import (  # noqa: E402
+    EXIT_BLOCKED, EXIT_INCOMPLETE, run_compare, run_inventory_or_preflight,
+)
+from platform_core.instance_migration_audit.contracts import canonical_json, sha256_text  # noqa: E402
+from platform_core.instance_migration_audit.manifest import validate_manifest  # noqa: E402
+
+
+def read_jsonl(path: Path) -> list[dict]:
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def refresh_manifest_file(out: Path, name: str, transform) -> None:
+    manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+    path = out / name
+    content = transform(path.read_text(encoding="utf-8"))
+    path.write_text(content, encoding="utf-8")
+    data = path.read_bytes()
+    manifest["files"][name]["bytes"] = len(data)
+    manifest["files"][name]["sha256"] = hashlib.sha256(data).hexdigest()
+    if name.endswith(".jsonl"):
+        manifest["files"][name]["records"] = len(content.splitlines()) if content else 0
+    for key, fname in (("assets", "assets.jsonl"), ("relationships", "relationships.jsonl"), ("findings", "findings.jsonl"), ("diff", "diff.jsonl")):
+        if fname in manifest["files"]:
+            manifest["counts"][key] = manifest["files"][fname].get("records", 0) or 0
+    manifest.pop("manifest_id", None)
+    manifest["manifest_id"] = sha256_text(canonical_json(manifest))
+    (out / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True), encoding="utf-8")
+
+
+def refresh_manifest_only(out: Path, mutate) -> None:
+    manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+    mutate(manifest)
+    manifest.pop("manifest_id", None)
+    manifest["manifest_id"] = sha256_text(canonical_json(manifest))
+    (out / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True), encoding="utf-8")
+
+
+def make_inventory(tmp_path: Path, name: str = "data") -> tuple[Path, Path]:
+    root = tmp_path / name
+    root.mkdir()
+    default_instance(root)
+    out = tmp_path / (name + "-out")
+    result = run_inventory_or_preflight(root, out)
+    assert result.exit_code == 0, result
+    return root, out
+
+
+def test_identical_manifests_pass_within_scope(tmp_path):
+    root, out = make_inventory(tmp_path)
+    second = tmp_path / "second-out"
+    result = run_inventory_or_preflight(root, second, page_size=3)
+    assert result.exit_code == 0
+    cmp_out = tmp_path / "cmp"
+    result = run_compare(out, second, cmp_out)
+    assert result.exit_code == 0, result
+    manifest = validate_manifest(cmp_out, require_inventory=False)
+    assert manifest["diff_count"] == 0
+    diff = read_jsonl(cmp_out / "diff.jsonl")
+    assert diff == []
+    # evidence dimensions remain independent; restore never claimed
+    assert manifest["runtime_restore_verified"] == "NOT_VERIFIED"
+    assert "不代表真实文件字节已验证" in (cmp_out / "summary.md").read_text(encoding="utf-8")
+
+
+def test_compare_detects_missing_and_extra_assets(tmp_path):
+    source_root, source_out = make_inventory(tmp_path, "source")
+    target_root = tmp_path / "target"
+    shutil.copytree(source_root, target_root)
+    db = sqlite3.connect(target_root / "projects" / "p1" / "algorithms.sqlite3")
+    db.execute("DELETE FROM algorithm_versions WHERE id='v1'")
+    db.commit()
+    db.close()
+    finalize_sqlite(target_root / "projects" / "p1" / "algorithms.sqlite3")
+    target_out = tmp_path / "target-out"
+    run_inventory_or_preflight(target_root, target_out)
+    cmp_missing = tmp_path / "cmp-missing"
+    result = run_compare(source_out, target_out, cmp_missing)
+    assert result.exit_code == EXIT_BLOCKED
+    diffs = read_jsonl(cmp_missing / "diff.jsonl")
+    assert any(row["difference_type"] == "ASSET_MISSING" and row["asset_kind"] == "algorithm_version" for row in diffs)
+    # extra asset on target
+    target_root2 = tmp_path / "target2"
+    shutil.copytree(source_root, target_root2)
+    p = target_root2 / "projects" / "p1"
+    extra_file = p / "materials" / "img-extra.jpg"
+    extra_file.write_bytes(b"extra")
+    db = sqlite3.connect(p / "materials.sqlite3")
+    db.execute(
+        "INSERT INTO materials(id,filename,storage_source_id,storage_type,object_key,content_sha256,size_bytes,processing_status,annotated,payload_json,created_at,updated_at) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+        ("img-extra", "img-extra.jpg", "default_local", "local", "materials/img-extra.jpg",
+         hashlib.sha256(b"extra").hexdigest(), len(b"extra"), "ready", 0, "{}", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"),
+    )
+    db.commit()
+    db.close()
+    finalize_sqlite(p / "materials.sqlite3")
+    target_out2 = tmp_path / "target-out2"
+    run_inventory_or_preflight(target_root2, target_out2)
+    cmp_extra = tmp_path / "cmp-extra"
+    result2 = run_compare(source_out, target_out2, cmp_extra)
+    assert result2.exit_code == EXIT_BLOCKED
+    diffs2 = read_jsonl(cmp_extra / "diff.jsonl")
+    assert any(row["difference_type"] == "EXTRA_ASSET" and row["asset_kind"] == "material" for row in diffs2)
+
+
+def test_compare_role_change_and_gt_hash_change(tmp_path):
+    source_root, source_out = make_inventory(tmp_path, "role-source")
+    target_root = tmp_path / "role-target"
+    shutil.copytree(source_root, target_root)
+    db = sqlite3.connect(target_root / "task_runtime" / "tasks.sqlite3")
+    db.execute("UPDATE training_material_usage SET role='test' WHERE task_id='task-done' AND image_id='img1'")
+    db.commit()
+    db.close()
+    finalize_sqlite(target_root / "task_runtime" / "tasks.sqlite3")
+    target_out = tmp_path / "role-target-out"
+    run_inventory_or_preflight(target_root, target_out)
+    cmp_out = tmp_path / "cmp-role"
+    result = run_compare(source_out, target_out, cmp_out)
+    assert result.exit_code == EXIT_BLOCKED
+    diffs = read_jsonl(cmp_out / "diff.jsonl")
+    assert any(row["difference_type"] == "SAMPLE_ROLE_CHANGED" for row in diffs)
+    # historical GT hash relation change
+    target_root2 = tmp_path / "gt-target"
+    shutil.copytree(source_root, target_root2)
+    db = sqlite3.connect(target_root2 / "task_runtime" / "tasks.sqlite3")
+    db.execute("UPDATE training_material_usage SET annotation_hash='different-gt' WHERE task_id='task-done' AND image_id='img1'")
+    db.commit()
+    db.close()
+    finalize_sqlite(target_root2 / "task_runtime" / "tasks.sqlite3")
+    target_out2 = tmp_path / "gt-target-out"
+    run_inventory_or_preflight(target_root2, target_out2)
+    cmp_gt = tmp_path / "cmp-gt"
+    result2 = run_compare(source_out, target_out2, cmp_gt)
+    assert result2.exit_code == EXIT_BLOCKED
+    diffs2 = read_jsonl(cmp_gt / "diff.jsonl")
+    assert any(row["difference_type"] == "GT_RELATION_CHANGED" for row in diffs2)
+
+
+def test_legal_path_change_is_not_identity_conflict(tmp_path):
+    def build(root: Path, storage_name: str, out: Path):
+        root.mkdir()
+        default_instance(root)
+        storage_db = root / "storage" / "storage_sources.sqlite3"
+        db = sqlite3.connect(storage_db)
+        db.execute("UPDATE storage_sources SET config_json=? WHERE id='default_local'", (json.dumps({"root": storage_name}),))
+        db.commit()
+        db.close()
+        finalize_sqlite(storage_db)
+        target_folder = root / storage_name / "materials"
+        target_folder.mkdir(parents=True)
+        shutil.copy2(root / "projects" / "p1" / "materials" / "img1.jpg", target_folder / "img1.jpg")
+        result = run_inventory_or_preflight(root, out)
+        assert result.exit_code == 0, result
+
+    old_root = tmp_path / "old-root"
+    new_root = tmp_path / "new-root"
+    build(old_root, "storage_old", tmp_path / "old-out")
+    build(new_root, "storage_new", tmp_path / "new-out")
+    cmp_out = tmp_path / "cmp-path"
+    result = run_compare(tmp_path / "old-out", tmp_path / "new-out", cmp_out)
+    assert result.exit_code == 0, result
+    diffs = read_jsonl(cmp_out / "diff.jsonl")
+    assert any(row["difference_type"] == "LEGAL_PATH_CHANGE" for row in diffs)
+    assert not any(row["severity"] in {"ERROR", "BLOCKER"} for row in diffs)
+
+
+def test_reordered_jsonl_produces_same_comparison(tmp_path):
+    root, out = make_inventory(tmp_path, "reorder")
+    target = tmp_path / "reordered-out"
+    shutil.copytree(out, target)
+    for name in ("assets.jsonl", "relationships.jsonl"):
+        refresh_manifest_file(target, name, lambda text: "\n".join(reversed([line for line in text.splitlines() if line])) + ("\n" if text else ""))
+    cmp_out = tmp_path / "cmp-reordered"
+    result = run_compare(out, target, cmp_out)
+    assert result.exit_code == 0, result
+    assert read_jsonl(cmp_out / "diff.jsonl") == []
+
+
+def test_manifest_incompatible_format_and_truncated_inventory_fail(tmp_path):
+    root, out = make_inventory(tmp_path, "format")
+    target = tmp_path / "format-target"
+    shutil.copytree(out, target)
+    refresh_manifest_only(target, lambda m: m.__setitem__("format_version", "future-version"))
+    cmp_out = tmp_path / "cmp-format"
+    result = run_compare(out, target, cmp_out)
+    assert result.exit_code == EXIT_INCOMPLETE
+    # truncated coverage flag must not pass
+    target2 = tmp_path / "truncated-target"
+    shutil.copytree(out, target2)
+    refresh_manifest_only(target2, lambda m: m["coverage"].update({"complete": False, "truncated": True}))
+    cmp_out2 = tmp_path / "cmp-truncated"
+    result2 = run_compare(out, target2, cmp_out2)
+    assert result2.exit_code == EXIT_INCOMPLETE
+    assert any(row["code"] in {"MANIFEST_TRUNCATED", "COVERAGE_INCOMPLETE"} for row in read_jsonl(cmp_out2 / "findings.jsonl"))
+
+
+def test_manifest_tamper_truncate_duplicate_and_modified_relationships_rejected(tmp_path):
+    root, out = make_inventory(tmp_path, "tamper")
+    # truncate assets without updating manifest
+    t1 = tmp_path / "tamper-truncate"
+    shutil.copytree(out, t1)
+    p = t1 / "assets.jsonl"
+    p.write_text(p.read_text(encoding="utf-8")[: max(1, len(p.read_text(encoding="utf-8")) // 2)], encoding="utf-8")
+    result = run_compare(out, t1, tmp_path / "cmp-truncate")
+    assert result.exit_code == EXIT_INCOMPLETE
+    # modify relationships content but keep manifest completed=true and stale hash
+    t2 = tmp_path / "tamper-rel"
+    shutil.copytree(out, t2)
+    p2 = t2 / "relationships.jsonl"
+    p2.write_text(p2.read_text(encoding="utf-8").replace("p1:img1", "p1:img1-x"), encoding="utf-8")
+    result2 = run_compare(out, t2, tmp_path / "cmp-rel")
+    assert result2.exit_code == EXIT_INCOMPLETE
+    assert any("MANIFEST_FILE_SHA_MISMATCH" in row.get("observed", "") or row["code"] == "MANIFEST_INTEGRITY_FAILED" for row in read_jsonl(tmp_path / "cmp-rel" / "findings.jsonl"))
+    # duplicate asset stable_key with updated hashes/counts
+    t3 = tmp_path / "tamper-dup"
+    shutil.copytree(out, t3)
+    refresh_manifest_file(t3, "assets.jsonl", lambda text: text + text.splitlines()[0] + "\n")
+    result3 = run_compare(out, t3, tmp_path / "cmp-dup")
+    assert result3.exit_code == EXIT_INCOMPLETE
+    findings3 = read_jsonl(tmp_path / "cmp-dup" / "findings.jsonl")
+    assert any("MANIFEST_DUPLICATE_ASSET_KEY" in row.get("observed", "") for row in findings3)
+
+
+def test_interrupted_manifest_is_not_compared_as_complete(tmp_path, monkeypatch):
+    root = tmp_path / "interrupted-root"
+    root.mkdir()
+    default_instance(root)
+    from platform_core.instance_migration_audit.inventory import Collector
+    original = Collector._collect_task_database
+
+    def interrupt(self):
+        raise KeyboardInterrupt()
+
+    monkeypatch.setattr(Collector, "_collect_task_database", interrupt)
+    result = run_inventory_or_preflight(root, tmp_path / "interrupted-out")
+    assert result.exit_code == EXIT_INCOMPLETE
+    monkeypatch.undo()
+    clean_root, clean_out = make_inventory(tmp_path, "clean")
+    cmp_out = tmp_path / "cmp-interrupted"
+    result2 = run_compare(clean_out, tmp_path / "interrupted-out", cmp_out)
+    assert result2.exit_code == EXIT_INCOMPLETE
+    assert any(row["code"] == "MANIFEST_INTEGRITY_FAILED" for row in read_jsonl(cmp_out / "findings.jsonl"))
+
+
+def test_page_size_does_not_change_scope_or_compare_result(tmp_path):
+    root = tmp_path / "paging-root"
+    root.mkdir()
+    default_instance(root)
+    out1 = tmp_path / "paging-1"
+    out2 = tmp_path / "paging-2"
+    assert run_inventory_or_preflight(root, out1, page_size=1).exit_code == 0
+    assert run_inventory_or_preflight(root, out2, page_size=100).exit_code == 0
+    cmp_out = tmp_path / "paging-cmp"
+    result = run_compare(out1, out2, cmp_out)
+    assert result.exit_code == 0
+    assert read_jsonl(cmp_out / "diff.jsonl") == []
+
+
+def test_recorded_digest_only_and_business_relation_gap_remain_visible(tmp_path):
+    root = tmp_path / "evidence-root"
+    root.mkdir()
+    default_instance(root)
+    p1 = root / "projects" / "p1"
+    db = sqlite3.connect(p1 / "algorithms.sqlite3")
+    db.execute("UPDATE algorithm_versions SET training_job_id='ghost-task', payload_json=? WHERE id='v1'",
+               (json.dumps({"training_status": "SUCCEEDED", "artifact_verified": True}),))
+    db.commit()
+    db.close()
+    finalize_sqlite(p1 / "algorithms.sqlite3")
+    out = tmp_path / "evidence-out"
+    result = run_inventory_or_preflight(root, out)
+    assert result.exit_code == EXIT_INCOMPLETE
+    assets = read_jsonl(out / "assets.jsonl")
+    material = next(row for row in assets if row["kind"] == "material")
+    assert material["evidence"]["recorded_digest_consistent"] == "PASS"
+    assert material["evidence"]["bytes_verified"] == "NOT_VERIFIED"
+    assert "TRAINING_TASK_MISSING" in {row["code"] for row in read_jsonl(out / "findings.jsonl")}
+    cmp_out = tmp_path / "evidence-cmp"
+    result2 = run_compare(out, out, cmp_out)
+    assert result2.exit_code == EXIT_INCOMPLETE
+
+
+def test_candidate_review_state_and_draft_revision_changes_are_compared(tmp_path):
+    from instance_migration_fixture import seed_candidate_store
+    source_root = tmp_path / "cand-source"
+    source_root.mkdir()
+    default_instance(source_root)
+    seed_candidate_store(source_root, "task-done", candidates=[
+        {"image_id": "img1", "status": "success", "accepted": True, "review_state": "active", "draft_revision": 1,
+         "draft": {"boxes": [{"label": "smoke"}]}},
+    ], receipts=[{"operation_id": "op-1", "image_id": "img1", "status": "pending"}])
+    source_out = tmp_path / "cand-source-out"
+    assert run_inventory_or_preflight(source_root, source_out).exit_code in {0, 3}
+    target_root = tmp_path / "cand-target"
+    shutil.copytree(source_root, target_root)
+    db = sqlite3.connect(target_root / "task_runtime" / "artifacts" / "task-done" / "candidates" / "items.sqlite3")
+    db.execute("UPDATE candidates SET draft_revision=2, review_state='transferred' WHERE image_id='img1'")
+    db.execute("UPDATE review_transfer_receipts SET status='sent' WHERE operation_id='op-1' AND image_id='img1'")
+    db.commit()
+    db.close()
+    finalize_sqlite(target_root / "task_runtime" / "artifacts" / "task-done" / "candidates" / "items.sqlite3")
+    target_out = tmp_path / "cand-target-out"
+    run_inventory_or_preflight(target_root, target_out)
+    cmp_out = tmp_path / "cand-cmp"
+    result = run_compare(source_out, target_out, cmp_out)
+    assert result.exit_code in {EXIT_BLOCKED, EXIT_INCOMPLETE}
+    diffs = read_jsonl(cmp_out / "diff.jsonl")
+    assert any(row["asset_kind"] == "annotation_candidate" and row["difference_type"] == "IDENTITY_MISMATCH" for row in diffs)
+    assert any(row["asset_kind"] == "annotation_review_receipt" and row["difference_type"] == "IDENTITY_MISMATCH" for row in diffs)
+
+
+def test_duplicate_relationship_key_is_rejected(tmp_path):
+    root, out = make_inventory(tmp_path, "dup-rel")
+    tampered = tmp_path / "dup-rel-target"
+    shutil.copytree(out, tampered)
+    refresh_manifest_file(tampered, "relationships.jsonl", lambda text: text + text.splitlines()[0] + "\n")
+    cmp_out = tmp_path / "dup-rel-cmp"
+    result = run_compare(out, tampered, cmp_out)
+    assert result.exit_code == EXIT_INCOMPLETE
+    findings = read_jsonl(cmp_out / "findings.jsonl")
+    assert any("MANIFEST_DUPLICATE_RELATIONSHIP_KEY" in row.get("observed", "") for row in findings)
+
+
+def test_project_registry_real_id_field_and_real_owner_schema_assets(tmp_path):
+    root = tmp_path / "registry-root"
+    root.mkdir()
+    default_instance(root)
+    out = tmp_path / "registry-out"
+    result = run_inventory_or_preflight(root, out)
+    assert result.exit_code == 0
+    findings = read_jsonl(out / "findings.jsonl")
+    assert not any(row["code"] in {"PROJECT_REGISTRY_INVALID_ENTRY", "PROJECT_META_UNREADABLE"} for row in findings)
+    assets = read_jsonl(out / "assets.jsonl")
+    project = next(row for row in assets if row["kind"] == "project")
+    assert project["id"] == "p1"
+    assert project["state"]["registry_present"] is True
+    assert project["state"]["meta_present"] is True
