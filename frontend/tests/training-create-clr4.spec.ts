@@ -467,6 +467,34 @@ test('CL-R4 TRAIN-T63/T64/T66/T77 explicit 640 overrides inherited/full preset a
  expect(f.startBodies[0].base_version_id).toBe('prior');
 });
 
+test('CL-R4 TRAIN-T66 reset default from custom 960 restores inherited 800 through confirmation and payload',async({page})=>{
+ const inheritedSeed={
+  draft:{algorithmId:'a',baseVersionId:'prior',trainingMode:'quick',history_policy:'new_for_algorithm',materialIds:['img1','img2'],newLabelCodes:['smoke'],config:{model:'yolo11n.pt'},resource:{device:'cpu'}},
+  train:seededTrain,positive:{ids:['img1','img2'],count:2},negative:{ids:[],count:0},test:{ids:[],count:0},
+ };
+ const f=await mountVue(page,{baseVersion:'prior',inherited:{imgsz:800,precision:'fp32'},seedDraft:inheritedSeed});
+ await page.goto('/app/#/projects/p/training/create?algorithm=a&dialog=1');
+ const dialog=page.getByRole('dialog',{name:'创建训练任务',exact:true});
+ await dialog.getByRole('button',{name:'2 训练方案',exact:true}).click();
+ await dialog.locator('[data-mode="custom"]').click();
+ const sizeInput=dialog.locator('.imgsz-field input').first();
+ await sizeInput.fill('960');
+ await sizeInput.blur();
+ await dialog.locator('[data-param="图像尺寸"]').getByRole('button',{name:'恢复默认'}).click();
+ await expect(dialog.locator('[data-param="图像尺寸"]')).toContainText('800 px');
+ await expect(dialog.locator('[data-param="图像尺寸"]')).toContainText('继承基座');
+ await dialog.getByRole('button',{name:'3 确认创建',exact:true}).click();
+ await dialog.getByRole('button',{name:'核验并创建训练',exact:true}).click();
+ const confirmation=page.getByRole('dialog',{name:'确认本次训练',exact:true});
+ await expect(confirmation).toBeVisible();
+ await expect(confirmation).toContainText('800 px（继承基座）');
+ await confirmation.getByRole('button',{name:'确认核验并创建',exact:true}).click();
+ await expect.poll(()=>f.posts).toBe(1);
+ expect(f.startBodies[0].imgsz).toBe(800);
+ expect(f.startBodies[0].training_mode).toBe('custom');
+ expect(f.startBodies[0].base_version_id).toBe('prior');
+});
+
 test('CL-R4 TRAIN-T67 illegal draft and empty manual size block confirmation with zero POST',async({page})=>{
  const f=await mountVue(page,{baseVersion:'prior',inherited:{imgsz:800,precision:'fp32'},seedDraft:{
   draft:{algorithmId:'a',trainingMode:'custom',history_policy:'new_for_algorithm',materialIds:['img1','img2'],newLabelCodes:['smoke'],config:{model:'yolo11n.pt',imgsz:0},resource:{strategy:'manual',batch:8,workers:0,cache:false,device:'cpu'}},
