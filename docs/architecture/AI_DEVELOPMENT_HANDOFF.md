@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2027-01-01 · 模型转换环境后台轮询与只读发现分页竞态修复（基线 `9a4ed3055`）
+
+- **实现提交**：`7ca3389d7`（唯一分支 `feature/external-algorithm-publishing`；`VERSION.txt` 保持 `42.24.615`，四份受保护未跟踪文档、AGENTS、CI workflow、PR 状态、素材回收、Task 安全核心及已通过的转换 Worker 修复未改）。
+- **根因与修复**：`frontend/src/app/ConversionEnvironment.vue` 原 `watch(resources)` 对每次 `load()` 新数组引用无条件 `invalidateDiscovery()`，后台轮询回执在分页请求前后到达都会取消读取或清空候选；`ConversionEnvironmentDiscovery.vue` 现接收 `resources` 快照，使用稳定资源指纹仅对当前发现/恢复候选关联资源的配置修订、删除、证据变化失效，普通轮询同数据新数组与无关资源更新不再取消分页或清空列表；分页/重试回执应用前校验请求项目、查询签名与资源基线，迟到旧响应丢弃；保留切项目、改筛选、显式检测、保存未知结果等原有失效保护、候选过期检查与服务端候选身份/版本复核，未新增检测/登记/保存副作用。
+- **确定性回归（先旧后新）**：新增 `frontend/tests/native-conversion-discovery.spec.ts` 用例，用受控路由回执与 Playwright 测试时钟安排资源轮询与「上一页」交错，不使用固定睡眠/延长超时。旧静态构建上 `poll-before-page` 与 `page-before-poll` 均复现 `100 → 0` 失败；重建修复构建后 `npx playwright test tests/native-conversion-discovery.spec.ts` **7 passed**（含正常 `100 → 1 → 100`、关联资源修订变化旧候选清空/不可用、查询与项目切换迟到响应丢弃及原副作用断言）；`npm run build:app`（137 local resources）与 `npx vue-tsc --noEmit`、`git diff --check` 通过。
+- **边界与 CI**：本机未跑全量浏览器回归；完整浏览器交 GitHub-hosted CI。推送后按最终准确 SHA 单次查询 CI，重点 Frontend Runtime Stabilization `frontend` Job 与 P1Z；查询受阻如实记录，不报通过。
+
 ## 2027-01-01 · 共享转换 Worker 非算能标签证据初始化 P0 回归（基线 `658b96819`）
 
 - **实现提交**：`e61ddc4f7`（唯一分支 `feature/external-algorithm-publishing`；`VERSION.txt` 保持 `42.24.615`，四份受保护未跟踪文档、AGENTS、CI workflow 与 PR 状态未改；未改素材回收、Task 安全核心或上一轮算能门禁）。
