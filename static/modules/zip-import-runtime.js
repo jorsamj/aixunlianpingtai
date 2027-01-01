@@ -254,6 +254,10 @@ export async function createZipUploadSession(projectId,file,{fetchImpl=globalThi
 export function zipSessionReadOnlyJob(session) {
   const job = session?.job;
   if (!job || typeof job !== 'object' || !job.id) return null;
+  // Cancellation intent owns the session even while the persisted job status
+  // is still uploading/paused; only read-only presentation and status checks
+  // are allowed until the server-owned cancellation finishes.
+  if (job.cancel_requested) return job;
   const state = String(job.status || '').trim().toLowerCase();
   if (!state || state === 'uploading' || state === 'paused') return null;
   return job;

@@ -184,6 +184,45 @@ test('reselecting a delegated ZIP on the native page stays read-only and never u
  await page.screenshot({path:info.outputPath('zip-delegated-reselect.png'),animations:'disabled'});
 });
 
+test('reselecting a cancelling uploading ZIP on the native page stays read-only and never sends PUT complete or cancel',async({page})=>{
+ const archive=Buffer.from('UEsDBBQAAAAAANBsnl2DFtyMAQAAAAEAAAAIAAAAbm90ZS50eHh4UEsBAhQAFAAAAAAA0GyeXYMW3IwBAAAAAQAAAAgAAAAAAAAAAAAAAIABAAAAAG5vdGUudHh0UEsFBgAAAAABAAEANgAAACcAAAAAAA==','base64');
+ const writes:string[]=[];
+ const existing={...job({id:'cancel-worker',file_name:'cancel-worker.zip',status:'uploading',stage:'正在上传 ZIP',progress:42,upload_id:'cancel-worker',cancel_requested:true,message:'正在取消原 ZIP 任务'}),finalize_execution_owner:undefined};
+ await assets(page);
+ await page.route('**/api/**',route=>{
+  const request=route.request(),path=new URL(request.url()).pathname,method=request.method();
+  if(method!=='GET')writes.push(`${method} ${path}`);
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+  if(path==='/api/projects/p')return route.fulfill({json:{id:'p',labels:[]}});
+  if(path==='/api/v61/storage-sources')return route.fulfill({json:{items:[{id:'default_local',name:'平台本地存储',type:'local',enabled:true,is_default:true,config:{},health_status:'HEALTHY',secret_configured:false}]}});
+  if(path==='/api/v19/projects/p/import/jobs')return route.fulfill({json:{ok:true,items:[existing]}});
+  if(path==='/api/v19/projects/p/import/jobs/cancel-worker')return route.fulfill({json:existing});
+  if(path==='/api/v19/projects/p/datasets/default/import/uploads'&&method==='POST'){
+   const body=request.postDataJSON();
+   expect(body).toMatchObject({file_name:'cancel-worker.zip',resume_upload_id:''});
+   return route.fulfill({json:{ok:true,upload_id:'cancel-worker',part_size:4*1024*1024,completed_parts:[],total_parts:1,status:'uploading',upload_progress:42,file_size:Number(body.file_size),job:existing}});
+  }
+  return route.fulfill({json:{ok:true,items:[],labels:[]}});
+ });
+ await page.goto('/app/#/projects/p/materials/zip');
+ const dialog=page.getByRole('dialog',{name:'上传素材',exact:true});
+ await expect(dialog).toBeVisible();
+ await dialog.getByRole('tab',{name:'ZIP 导入',exact:true}).click();
+ const panel=dialog.getByRole('tabpanel',{name:'ZIP 导入',exact:true});
+ const fileInput=panel.locator('input[aria-label="选择 ZIP 文件"]');
+ await expect(panel.getByRole('button',{name:'选择文件',exact:true})).toBeEnabled({timeout:30000});
+ await fileInput.setInputFiles({name:'cancel-worker.zip',mimeType:'application/zip',buffer:archive});
+ await expect(panel.locator('.zip-file').filter({hasText:'cancel-worker.zip'})).toHaveAttribute('data-phase','ready');
+ await panel.getByRole('button',{name:'上传待传文件',exact:true}).click();
+ await expect(panel.getByRole('alert').filter({hasText:/原任务/})).toBeVisible();
+ await expect(panel.getByRole('row').filter({hasText:'cancel-worker.zip'})).toContainText('正在上传 ZIP');
+ expect(writes.filter(line=>line.includes('/parts/'))).toEqual([]);
+ expect(writes.filter(line=>line.endsWith('/complete'))).toEqual([]);
+ expect(writes.filter(line=>line.includes('/cancel'))).toEqual([]);
+ expect(writes.filter(line=>line.endsWith('/datasets/default/import/uploads'))).toHaveLength(1);
+});
+
 test('fresh ordinary ZIP selection after a paused negative-pool task sends its own purpose and leaves the original task untouched',async({page},info)=>{
  const archive=Buffer.from('UEsDBBQAAAAAANBsnl2DFtyMAQAAAAEAAAAIAAAAbm90ZS50eHh4UEsBAhQAFAAAAAAA0GyeXYMW3IwBAAAAAQAAAAgAAAAAAAAAAAAAAIABAAAAAG5vdGUudHh0UEsFBgAAAAABAAEANgAAACcAAAAAAA==','base64');
  const writes:string[]=[];

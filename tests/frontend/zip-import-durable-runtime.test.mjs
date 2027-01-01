@@ -110,6 +110,90 @@ test('batch reselect of a delegated ZIP never becomes UPLOADING and never cancel
   }
 });
 
+test('batch reselect of a cancelling uploading ZIP stays read-only and never uploads or cancels it',async()=>{
+  const previous={window:globalThis.window,document:globalThis.document,File:globalThis.File};
+  const requests=[],upserts=[],removes=[],notices=[];
+  let resolveCreate;
+  const existingJob={id:'old-cancelling',status:'uploading',cancel_requested:true,progress:42,file_name:'cancel-batch.zip',created_at:'2026-12-31T00:00:00Z'};
+  globalThis.document={getElementById:()=>null,querySelector:()=>null,querySelectorAll:()=>[]};
+  globalThis.window={
+    modal(){},
+    UploadTaskCenterRuntime:{upsert(row){upserts.push(row)},remove(id){removes.push(id)},rekey(){},list(){return[]}},
+    PollRegistryRuntime:{clear(){},startTimeout(){}},
+  };
+  const runtime=installZipImportRuntime({
+    getState:()=>({project:{id:'p1'},page:'数据集'}),projectId:()=> 'p1',notify:message=>notices.push(message),
+    fetchImpl:async(url,options={})=>{
+      const method=options.method||'GET';
+      requests.push([method,url]);
+      if(url.endsWith('/import/jobs'))return Response.json({items:[]});
+      if(url.endsWith('/datasets/default/import/uploads'))return new Promise(resolve=>{resolveCreate=resolve});
+      throw new Error(`unexpected ${method} ${url}`);
+    },
+  });
+  const xhrBefore=globalThis.XMLHttpRequest;
+  globalThis.XMLHttpRequest=class{constructor(){throw new Error('cancelling batch reselect must not send PUT')}};
+  try{
+    const file=new File([new Uint8Array([1,2,3,4])],'cancel-batch.zip',{lastModified:1});
+    const task=runtime.uploadBatch({files:[file],value:'',externalView:true});
+    for(let i=0;i<100&&!resolveCreate;i++)await new Promise(resolve=>setTimeout(resolve,2));
+    assert.equal(typeof resolveCreate,'function');
+    const local=upserts.find(row=>String(row.id||'').startsWith('zip:local-'));
+    resolveCreate(Response.json({ok:true,upload_id:'old-cancelling',part_size:8,completed_parts:[],total_parts:1,status:'uploading',upload_progress:42,job:existingJob}));
+    await task;
+    assert.equal(requests.some(([m,u])=>m==='POST'&&u.endsWith('/complete')),false);
+    assert.equal(requests.some(([,u])=>u.includes('/old-cancelling/cancel')),false);
+    assert.equal(requests.some(([,u])=>u.includes('/parts/')),false);
+    assert.equal(upserts.some(row=>row.id==='zip:old-cancelling'&&row.status==='UPLOADING'),false);
+    assert.ok(removes.includes(String(local.id)));
+    assert.ok(notices.some(message=>/原任务/.test(message)));
+  }finally{
+    runtime.destroy();
+    globalThis.XMLHttpRequest=xhrBefore;
+    Object.assign(globalThis,previous);
+  }
+});
+
+test('single-file upload reselect of a cancelling paused ZIP stays read-only and never sends PUT',async()=>{
+  const previous={window:globalThis.window,document:globalThis.document,File:globalThis.File};
+  const requests=[],upserts=[],notices=[];
+  const existingJob={id:'old-paused',status:'paused',cancel_requested:true,progress:42,file_name:'cancel-single.zip',created_at:'2026-12-31T00:00:00Z'};
+  globalThis.document={getElementById:()=>null,querySelector:()=>null,querySelectorAll:()=>[]};
+  globalThis.window={
+    modal(){},
+    UploadTaskCenterRuntime:{upsert(row){upserts.push(row)},remove(){},rekey(){},list(){return[]}},
+    PollRegistryRuntime:{clear(){},startTimeout(){}},
+  };
+  const runtime=installZipImportRuntime({
+    getState:()=>({project:{id:'p1'},page:'数据集'}),projectId:()=> 'p1',notify:message=>notices.push(message),
+    fetchImpl:async(url,options={})=>{
+      const method=options.method||'GET';
+      requests.push([method,url]);
+      if(url.endsWith('/import/jobs'))return Response.json({items:[]});
+      if(url.endsWith('/datasets/default/import/uploads'))return Response.json({ok:true,upload_id:'old-paused',part_size:8,completed_parts:[0],total_parts:2,status:'paused',upload_progress:42,job:existingJob});
+      throw new Error(`unexpected ${method} ${url}`);
+    },
+  });
+  const xhrBefore=globalThis.XMLHttpRequest;
+  globalThis.XMLHttpRequest=class{constructor(){throw new Error('cancelling single reselect must not send PUT')}};
+  try{
+    const file=new File([new Uint8Array([5,6,7,8])],'cancel-single.zip',{lastModified:1});
+    const result=await runtime.upload({files:[file],value:''});
+    assert.equal(result.id,'old-paused');
+    assert.equal(result.cancel_requested,true);
+    assert.equal(result.progress,42);
+    assert.equal(requests.some(([m,u])=>m==='POST'&&u.endsWith('/complete')),false);
+    assert.equal(requests.some(([,u])=>u.includes('/old-paused/cancel')),false);
+    assert.equal(requests.some(([,u])=>u.includes('/parts/')),false);
+    assert.equal(upserts.some(row=>row.id==='zip:old-paused'&&row.status==='UPLOADING'),false);
+    assert.ok(notices.some(message=>/原任务/.test(message)));
+  }finally{
+    runtime.destroy();
+    globalThis.XMLHttpRequest=xhrBefore;
+    Object.assign(globalThis,previous);
+  }
+});
+
 test('cancelling a temporary batch reselect before its session receipt never cancels the returned original task',async()=>{
   const previous={window:globalThis.window,document:globalThis.document,File:globalThis.File};
   const requests=[],upserts=[],removes=[];

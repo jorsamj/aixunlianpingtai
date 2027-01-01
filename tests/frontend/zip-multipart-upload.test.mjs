@@ -133,6 +133,71 @@ test('delegated prefetched session is returned read-only without PUT complete or
   assert.equal(sessions,0);
 });
 
+test('cancelling uploading or paused prefetched session stays read-only without PUT complete or upload events', async () => {
+  const {uploadZipMultipartJob, zipSessionReadOnlyJob}=await import('../../static/modules/zip-import-runtime.js');
+  const file=new Blob([Uint8Array.from({length:4},(_,i)=>i)]);
+  Object.defineProperty(file,'name',{value:'cancelling.zip'});
+  for (const status of ['uploading','paused']) {
+    const job={id:`cancel-${status}`,status,cancel_requested:true,progress:42,file_name:'cancelling.zip'};
+    const session={upload_id:job.id,part_size:8,completed_parts:[],total_parts:1,status,upload_progress:42,job};
+    assert.equal(zipSessionReadOnlyJob(session)?.id,job.id,'cancel_requested must win over '+status);
+    let puts=0, completes=0, sessions=0, progresses=0, phases=0, cancels=0;
+    const xhrFactory=()=>{puts++;throw new Error('cancelling session must not send a part')};
+    const fetchImpl=async url=>{
+      if(String(url).includes('/complete'))completes++;
+      if(String(url).includes('/cancel'))cancels++;
+      return Response.json({});
+    };
+    const control={state:'active',xhrs:new Set(),expectedUploadId:job.id};
+    const result=await uploadZipMultipartJob('project',file,{
+      fetchImpl,xhrFactory,session,control,
+      onSession:()=>sessions++,onTransfer:()=>progresses++,onPhase:()=>phases++,
+    });
+    assert.deepEqual(result,job,'original task id and progress snapshot stay intact');
+    assert.equal(puts,0);
+    assert.equal(completes,0);
+    assert.equal(sessions,0);
+    assert.equal(progresses,0);
+    assert.equal(phases,0);
+    assert.equal(cancels,0);
+    assert.equal(control.state,'active','no local temporary upload controller takes over');
+    assert.equal(control.xhrs.size,0);
+  }
+  const merging={id:'cancel-merging',status:'merging',cancel_requested:true};
+  assert.equal(zipSessionReadOnlyJob({upload_id:'cancel-merging',part_size:8,completed_parts:[],total_parts:1,job:merging})?.id,'cancel-merging');
+  assert.equal(zipSessionReadOnlyJob({upload_id:'normal-up',job:{id:'normal-up',status:'uploading',cancel_requested:false}}),null);
+  assert.equal(zipSessionReadOnlyJob({upload_id:'normal-paused',job:{id:'normal-paused',status:'paused'}}),null);
+});
+
+test('ordinary uploading and paused jobs without cancellation keep resumable upload behavior', async () => {
+  const {uploadZipMultipartJob}=await import('../../static/modules/zip-import-runtime.js');
+  const file=new Blob([Uint8Array.from({length:8},(_,i)=>i)]);
+  Object.defineProperty(file,'name',{value:'normal.zip'});
+  for (const [status,completed,expectedParts] of [['uploading',[],[0,1]],['paused',[0],[1]]]) {
+    const sent=[];
+    const xhrFactory=()=>({
+      upload:{},status:200,responseText:'{}',
+      open(method,url){this.url=url},
+      setRequestHeader(){},
+      send(){sent.push(this.url);this.onload()},
+      abort(){this.onabort?.()},
+    });
+    let completes=0;
+    const fetchImpl=async url=>{
+      if(String(url).endsWith('/complete')){completes++;return Response.json({id:'normal-job',status:'selecting'})}
+      return Response.json({});
+    };
+    const session={upload_id:'normal-session',part_size:4,completed_parts:completed,total_parts:2,status,
+      job:{id:'normal-session',status,cancel_requested:false}};
+    let sessions=0;
+    const result=await uploadZipMultipartJob('project',file,{fetchImpl,xhrFactory,session,onSession:()=>sessions++});
+    assert.equal(result.id,'normal-job');
+    assert.equal(sessions,1);
+    assert.equal(completes,1);
+    assert.deepEqual(sent.map(url=>url.split('/parts/')[1]),expectedParts.map(String));
+  }
+});
+
 test('parallel part failure stops retries aborts siblings and eliminates late PUT and progress', async (t) => {
   t.mock.timers.enable({apis:['setTimeout']});
   const {uploadZipMultipartJob}=await import('../../static/modules/zip-import-runtime.js');
