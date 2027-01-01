@@ -1,5 +1,17 @@
 # AI 开发接续入口
 
+## 2027-01-01 · CL-R4 第一阶段 A 批修复与 B/C 只读核查（基线 `eb51f3ff4`）
+
+- **实现提交**：`d4463fadf`（U04/U03 共享 ZIP 写入/锁/用途修复，`material_ingestion_service.py`、`zip_multipart.py`、`v19_import_runtime.py`、`zip-import-runtime.js`）、`f718fe587`（U04/U03 真实浏览器回归与只读回执转发）、`bda5687a5`（M03 并发失败收尾）、`cf73f5744`（U05 正式训练基座核对）、`aa99ea897`（M01 转换任务来源路由身份）。唯一分支 `feature/external-algorithm-publishing`；`VERSION.txt` 保持 `42.24.615`，四份受保护未跟踪文档哈希匹配，未改 Task 安全核心、数据库、CI workflow、PR 状态、算能/寒武纪转换核心或转换环境发现模块。
+- **A1 U04**：ZIP 创建/续传改为先判定后写入；已委托 Worker/旧 Web 合并/校验/待确认/导入中/终态任务重选只读返回原 `{session, job}`，不刷新 TTL、不改写 job/session、不重派 Worker，不发送 PUT/complete/cancel；显式续传/暂停/分片 PUT 受 `.stop.lock` 与阶段守卫保护（旧 Web 归属保留）；缺失 task 窗口沿既有 `.finalize.lock` + 确定性 task_id 恢复。未新增 `accepting_parts` 持久字段（未解决问题不机械加状态）。
+- **A2 U03**：分片仓储锁定 `find_by_identity` / `create_session` / `resume_session`；用途按 job 的 `upload_algorithm_id` / `upload_classification_requested` / `folder_confirmation_requested` 与请求签名比较；显式 ID 仅恢复唯一同用途活跃会话，跨用途/文件不符/过期/孤儿/旧用途不匹配一律 409 且零写入；同用途并发首建在同一 repository 锁内扫描并创建同一会话/job；跨用途独立新建；`sample_classification` 复核为通用分类请求而非直接等同公共负样本池。前端恢复按原 job 用途或 legacy 裸请求重建，不默认 `folder_confirmation`；批量/单文件在绑定上传控制器前识别只读原任务，临时取消不再取消原任务。
+- **A3 M03**：`uploadZipMultipartJob` 首个失败统一保存，失败唤醒/清理重试等待并 abort 在途 XHR，`Promise.allSettled` 等全部 worker 收尾后仅抛原始错误；终态后零新增 PUT、零进度回调；旧 control 状态与项目切换隔离保留，正常短暂断网重试与 complete 单次发送不变。
+- **A4 U05**：Vue 训练创建在外部预检后重读正式 `base-resolution`；以 `creation_base` 做展示/提交阻断，基座身份仅比较 project/algorithm/version 与非空可信权重 SHA/外部权重 ID；资格撤销按服务端阻断，显示名称变化不误判，版本/权重变化保留草稿与素材；不放开 `IMPORTED`、不改 `successfulVersion`/冻结合同。Legacy 已走 `TrainingDraftRuntime.baseFor` 正式 `creation_base`，未发现相同误判。`creation_base` 无 SHA，磁盘同版本替换仅在既有 `TRAINING_PREPARE` `admitted_external_base` 校验阶段识别（前端不声称验证磁盘文件）。
+- **A5 M01**：`ConversionCreate.vue` 首次创建、原请求核验、原 ID 重试统一 `detailLocation(job)`，详情 query 仅取任务 `source_trace` 算法/版本 ID，名称仅在可信目录精确匹配时附带；保留 `back`/`returnTo`；导航前复核账号会话与 abort；不修改 UNKNOWN 回执、原 `request_id` 与重复提交保护。
+- **B/C 只读核查**：完成原始 18 项需求（B1 迁移、B2 副本清理、B3 寒武纪多型号、B4 厂商参数精度、B5 640 参数来源、B6 加载/确认/按钮、B7 素材库缓存/标签/选材、B8 转换详情/N01/N02/质量/节点、B9 Legacy/Vue 一致性）与 C1–C3（U01 训练回执、U02 转换回执、M02 历史/损坏回执归属）源码结论，未实施产品改造。关键缺口：Vue `recoverNativeTraining` 仍只查普通任务接口，尚未接入既有 `training-create-recovery` GET/release；转换回执无安全关闭/退役接口；迁移/副本清理/自动清理均无本轮授权变更。
+- **验证（LOCALLY_VERIFIED，Windows 隔离）**：`python -m pytest -q tests/unit/test_zip_multipart.py tests/api/test_v19_multipart_controls.py tests/unit/test_training_base_admission.py tests/unit/test_training_create_payload.py` **46 passed**；`node --test tests/frontend/zip-multipart-upload.test.mjs tests/frontend/zip-import-durable-runtime.test.mjs tests/frontend/zip-import-overall-progress.test.mjs` **60 passed**；真实 Chrome 定向 `native-training.spec.ts -g "imported verified PT|creation-receipt-unknown"` **2 passed**、`native-conversion-history.spec.ts -g "retry and verification keep original task|conversion selectors preserve source identity"` **2 passed**、`native-zip-import-ownership.spec.ts -g "reselecting a delegated ZIP|fresh ordinary ZIP selection"` **2 passed**；`npx vue-tsc --noEmit`、`npm run build:app`（137 local resources）通过。截图位于 `artifacts/test-runs/` 与 `test-results/vue-catalog/`，未提交。未执行全量 pytest/完整 Playwright/真实训练/转换/生产/硬件，真实 SDK/硬件/生产保持未验。
+- **CI**：集中推送后按最终准确 SHA 单次查询 Push 与 PR Workflow；当前记录 `CI_PENDING`，查询结果以最终回执为准。
+
 ## 2027-01-01 · 只读发现展示与候选操作资格分离（基线 `7af73ad27`）
 
 - **实现提交**：`036e6447d`（唯一分支 `feature/external-algorithm-publishing`；`VERSION.txt` 保持 `42.24.615`，四份受保护未跟踪文档、AGENTS、CI workflow、PR 状态、素材回收、Task 安全核心及转换 Worker 修复未改）。
