@@ -1222,12 +1222,13 @@ async function releaseCreationIdentity(){
   applyRecoveryResult(result);
  }catch(e){
   const message=(e as Error)?.message||'解除结果尚未确认';
+  const originalReceipt=(e as {trainingReceipt?:any})?.trainingReceipt;
   // A lost/failed release response must be re-queried by its original identity;
   // never blindly resend the release POST or start a new training. reconcile
   // applies the same formal receipt cleanup as manual recovery after identity checks.
   try{await verifySession();}catch(sessionError){error.value=(sessionError as Error).message;return;}
   try{
-   const result=await trainingApi.reconcileTrainingCreation(projectId,controller.signal,receiptScope);
+   const result=await trainingApi.reconcileTrainingCreation(projectId,controller.signal,receiptScope,originalReceipt);
    if(result){
     applyRecoveryResult(result);
     if(result.state==='not_created')error.value='解除未创建记录的响应尚未确认：'+message;

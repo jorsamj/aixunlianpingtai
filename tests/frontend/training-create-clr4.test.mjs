@@ -351,7 +351,7 @@ test('CL-R4-TRAIN T60 an in-flight old recovery result cannot clear a newly repl
   assert.equal(JSON.parse(globalThis.sessionStorage.getItem('training-create-pending:p')).taskId, replacement);
 });
 
-function submitRecoveryFixture({status = 503, body = null, onStart = null} = {}) {
+function submitRecoveryFixture({status = 503, body = null, onStart = null, networkError = false} = {}) {
   const f = recoveryFixture();
   f.options.draft = createTrainingDraft({...f.options.draft, materialIds: ['img-1', 'img-2']});
   let fetchPosts = 0;
@@ -360,6 +360,7 @@ function submitRecoveryFixture({status = 503, body = null, onStart = null} = {})
       fetchPosts++;
       const payload = JSON.parse(String(init.body || '{}'));
       if (onStart) await onStart(payload);
+      if (networkError) throw new TypeError('network response lost');
       if (status >= 200 && status < 300) {
         return new Response(JSON.stringify({ok: true, task: {
           task_id: payload.task_id, kind: 'TRAINING', task_type: 'TRAINING',
@@ -672,4 +673,152 @@ test('CL-R4-TRAIN T88 fresh module with empty memory recovers from persisted rec
   assert.equal(result.task.task_id, f.taskId);
   assert.equal(freshService.pendingTrainingCreation('p'), null);
   assert.equal(globalThis.sessionStorage.getItem('training-create-pending:p'), null);
+});
+
+test('CL-R4-FINAL-01 A POST A in flight receipt replaced by B; A 503; created B is never queried or returned', async () => {
+  const f = submitRecoveryFixture({
+    onStart: () => globalThis.sessionStorage.setItem('training-create-pending:p', replacementRaw),
+  });
+  const service = await api(f.request);
+  const queried = [];
+  f.setQuery(taskId => {
+    queried.push(taskId);
+    return {ok: true, project_id: 'p', algorithm_id: 'a', task_id: taskId, state: 'created', can_clear_pending: true, reuse_task_id: true, message: '训练任务已创建',
+      task: {task_id: taskId, kind: 'TRAINING', task_type: 'TRAINING', status: 'QUEUED', project_id: 'p', algorithm_id: 'a'}};
+  });
+  let result = null, failure = null;
+  try { result = await service.submitNativeTraining(f.options); } catch (error) { failure = error; }
+  assert.equal(result, null);
+  assert.ok(failure);
+  assert.match(failure.message, /回执已变化|核验当前待处理/);
+  assert.equal(f.fetchPosts, 1);
+  assert.equal(f.postCalls, 0);
+  assert.equal(f.releaseCalls, 0);
+  assert.equal(f.queryCalls, 0);
+  assert.deepEqual(queried, []);
+  assert.equal(globalThis.sessionStorage.getItem('training-create-pending:p'), replacementRaw);
+  assert.equal(service.pendingTrainingCreation('p').taskId, replacementReceipt.taskId);
+});
+
+test('CL-R4-FINAL-01 B POST A in flight receipt replaced by B; A 503; deleted B is never queried, used or cleared', async () => {
+  const f = submitRecoveryFixture({
+    onStart: () => globalThis.sessionStorage.setItem('training-create-pending:p', replacementRaw),
+  });
+  const service = await api(f.request);
+  const queried = [];
+  f.setQuery(taskId => {
+    queried.push(taskId);
+    return {ok: true, project_id: 'p', algorithm_id: 'a', task_id: taskId, state: 'deleted', can_clear_pending: true, reuse_task_id: false, message: '原训练任务已删除'};
+  });
+  let failure = null;
+  try { await service.submitNativeTraining(f.options); } catch (error) { failure = error; }
+  assert.ok(failure);
+  assert.doesNotMatch(failure.message, /原训练任务已删除/);
+  assert.match(failure.message, /回执已变化|核验当前待处理/);
+  assert.equal(f.fetchPosts, 1);
+  assert.equal(f.postCalls, 0);
+  assert.equal(f.releaseCalls, 0);
+  assert.equal(f.queryCalls, 0);
+  assert.deepEqual(queried, []);
+  assert.equal(globalThis.sessionStorage.getItem('training-create-pending:p'), replacementRaw);
+  assert.equal(service.pendingTrainingCreation('p').taskId, replacementReceipt.taskId);
+});
+
+test('CL-R4-FINAL-01 C POST A in flight receipt replaced by B; A network exception never queries B or clears it', async () => {
+  const f = submitRecoveryFixture({
+    networkError: true,
+    onStart: () => globalThis.sessionStorage.setItem('training-create-pending:p', replacementRaw),
+  });
+  const service = await api(f.request);
+  const queried = [];
+  f.setQuery(taskId => {
+    queried.push(taskId);
+    return {ok: true, project_id: 'p', algorithm_id: 'a', task_id: taskId, state: 'created', can_clear_pending: true, reuse_task_id: true, message: '训练任务已创建',
+      task: {task_id: taskId, kind: 'TRAINING', task_type: 'TRAINING', status: 'QUEUED', project_id: 'p', algorithm_id: 'a'}};
+  });
+  let result = null, failure = null;
+  try { result = await service.submitNativeTraining(f.options); } catch (error) { failure = error; }
+  assert.equal(result, null);
+  assert.ok(failure);
+  assert.match(failure.message, /回执已变化|核验当前待处理/);
+  assert.equal(f.fetchPosts, 1);
+  assert.equal(f.postCalls, 0);
+  assert.equal(f.releaseCalls, 0);
+  assert.equal(f.queryCalls, 0);
+  assert.deepEqual(queried, []);
+  assert.equal(globalThis.sessionStorage.getItem('training-create-pending:p'), replacementRaw);
+  assert.equal(service.pendingTrainingCreation('p').taskId, replacementReceipt.taskId);
+});
+
+test('CL-R4-FINAL-01 D POST A in flight original receipt cleared; A 503 stays blocked without recovery or release', async () => {
+  const f = submitRecoveryFixture({
+    onStart: () => globalThis.sessionStorage.removeItem('training-create-pending:p'),
+  });
+  const service = await api(f.request);
+  const queried = [];
+  f.setQuery(taskId => {
+    queried.push(taskId);
+    return {ok: true, project_id: 'p', algorithm_id: 'a', task_id: taskId, state: 'created', can_clear_pending: true, reuse_task_id: true, message: '训练任务已创建',
+      task: {task_id: taskId, kind: 'TRAINING', task_type: 'TRAINING', status: 'QUEUED', project_id: 'p', algorithm_id: 'a'}};
+  });
+  let failure = null;
+  try { await service.submitNativeTraining(f.options); } catch (error) { failure = error; }
+  assert.ok(failure);
+  assert.match(failure.message, /回执已变化|核验当前待处理/);
+  assert.equal(f.fetchPosts, 1);
+  assert.equal(f.postCalls, 0);
+  assert.equal(f.releaseCalls, 0);
+  assert.equal(f.queryCalls, 0);
+  assert.deepEqual(queried, []);
+  assert.equal(globalThis.sessionStorage.getItem('training-create-pending:p'), null);
+  assert.throws(() => service.pendingTrainingCreation('p'), /不一致|不可读取|核验/);
+});
+
+test('CL-R4-FINAL-01 E original A unchanged still auto-recovers created A after 503', async () => {
+  const f = submitRecoveryFixture();
+  const service = await api(f.request);
+  const queried = [];
+  let expectedA = '';
+  f.setQuery(taskId => {
+    queried.push(taskId);
+    expectedA = taskId;
+    return {ok: true, project_id: 'p', algorithm_id: 'a', task_id: taskId, state: 'created', can_clear_pending: true, reuse_task_id: true, message: '训练任务已创建',
+      task: {task_id: taskId, kind: 'TRAINING', task_type: 'TRAINING', status: 'QUEUED', project_id: 'p', algorithm_id: 'a'}};
+  });
+  const task = await service.submitNativeTraining(f.options);
+  assert.equal(task.task_id, expectedA);
+  assert.deepEqual(queried, [expectedA]);
+  assert.equal(f.fetchPosts, 1);
+  assert.equal(f.queryCalls, 1);
+  assert.equal(f.postCalls, 0);
+  assert.equal(f.releaseCalls, 0);
+  assert.equal(service.pendingTrainingCreation('p'), null);
+  assert.equal(globalThis.sessionStorage.getItem('training-create-pending:p'), null);
+});
+
+test('CL-R4-FINAL-01 F recovery GET A already in flight when receipt changes to B keeps prior GET-in-flight protection', async () => {
+  const f = submitRecoveryFixture();
+  const service = await api(f.request);
+  const queried = [];
+  let replaced = false, expectedA = '';
+  f.setQuery(taskId => {
+    queried.push(taskId);
+    expectedA = taskId;
+    if (!replaced) {
+      replaced = true;
+      globalThis.sessionStorage.setItem('training-create-pending:p', replacementRaw);
+    }
+    return {ok: true, project_id: 'p', algorithm_id: 'a', task_id: taskId, state: 'deleted', can_clear_pending: true, reuse_task_id: false, message: '原训练任务已删除'};
+  });
+  let failure = null;
+  try { await service.submitNativeTraining(f.options); } catch (error) { failure = error; }
+  assert.ok(failure);
+  assert.match(failure.message, /回执已变化|核验当前待处理/);
+  assert.deepEqual(queried, [expectedA]);
+  assert.equal(f.fetchPosts, 1);
+  assert.equal(f.queryCalls, 1);
+  assert.equal(f.postCalls, 0);
+  assert.equal(f.releaseCalls, 0);
+  assert.equal(globalThis.sessionStorage.getItem('training-create-pending:p'), replacementRaw);
+  assert.equal(service.pendingTrainingCreation('p').taskId, replacementReceipt.taskId);
 });

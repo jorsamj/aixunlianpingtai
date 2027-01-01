@@ -11,7 +11,7 @@ const svg=(width:number,height:number,label:string)=>`<svg xmlns="http://www.w3.
 
 const summary={...revision,requested_count:2,matched_count:2,eligible_count:2,pending_annotation_count:0,positive_label_codes:['smoke'],selection_validation:{...revision,requested_count:2,eligible_count:2,excluded_count:0,unknown_count:0}};
 const seededTrain={ids:['img1','img2'],count:2,summary,revision};
-type Fixture={optionsGate?:Promise<void>;assetGate?:Promise<void>;baseGate?:Promise<void>;benchmarkGate?:Promise<void>;benchmarkFailure?:boolean;benchmarkSuccess?:boolean;startFailure?:boolean;replaceOnRecovery?:string;recovery?:{get?:(n:number,taskId?:string)=>any;release?:(n:number)=>any};seedPending?:string;seedDraft?:any;rows?:any[];pagedRows?:Record<number,any[]>;realImages?:Record<string,string>;baseVersion?:string;inherited?:{imgsz?:number;precision?:string};asset?:Record<string,any>};
+type Fixture={optionsGate?:Promise<void>;assetGate?:Promise<void>;baseGate?:Promise<void>;benchmarkGate?:Promise<void>;benchmarkFailure?:boolean;benchmarkSuccess?:boolean;startFailure?:boolean;replaceOnRecovery?:string;replaceOnRelease?:string;recovery?:{get?:(n:number,taskId?:string)=>any;release?:(n:number)=>any};seedPending?:string;seedDraft?:any;rows?:any[];pagedRows?:Record<number,any[]>;realImages?:Record<string,string>;baseVersion?:string;inherited?:{imgsz?:number;precision?:string};asset?:Record<string,any>};
 
 async function mountVue(page:Page,fixture:Fixture={}){
  let optionsCalls=0,posts=0,startBodies:any[]=[],recoveryGets=0,recoveryReleases=0,pageBodies:any[]=[],freezes=0,benchmarkCalls=0;
@@ -99,6 +99,9 @@ async function mountVue(page:Page,fixture:Fixture={}){
    if(path.endsWith('/release')){
     recoveryReleases++;
     const value=fixture.recovery?.release?.(recoveryReleases)??{ok:true,project_id:'p',algorithm_id:'a',task_id:taskId,state:'released',can_clear_pending:true,reuse_task_id:false,message:'原创建身份已退役，可以重新创建训练任务'};
+    if(fixture.replaceOnRelease){
+     await page.evaluate(([key,taskId])=>sessionStorage.setItem(key,JSON.stringify({projectId:'p',algorithmId:'a',taskId})),['training-create-pending:'+receiptScope,fixture.replaceOnRelease]);
+    }
     if(value instanceof Error)throw value;
     if(value?.abort)return route.abort('connectionreset');
     return route.fulfill({json:value});
@@ -732,4 +735,29 @@ test('CL-R4 TRAIN-T81/T82/T83 stale recovery response cannot clear or switch pag
   const stored=JSON.parse(await target.evaluate(key=>sessionStorage.getItem(key),'training-create-pending:'+receiptScope));
   expect(stored.taskId).toBe(replacement);
  }
+});
+
+test('CL-R4 FINAL-01 release response lost after persisted receipt changes does not query or clear the new receipt',async({page})=>{
+ const oldTask='train_'+'a'.repeat(32);
+ const replacement='train_'+'e'.repeat(32);
+ const f=await mountVue(page,{seedPending:oldTask,replaceOnRelease:replacement,recovery:{
+  get:(n)=>n===1
+   ?{ok:true,project_id:'p',algorithm_id:'a',task_id:oldTask,state:'not_created',can_clear_pending:false,release_required:true,reuse_task_id:false,message:'后端未发现原任务，必须先完成未创建身份解除'}
+   :{ok:true,project_id:'p',algorithm_id:'a',task_id:replacement,state:'deleted',can_clear_pending:true,reuse_task_id:false,message:'原训练任务已删除，可重新确认创建'},
+  release:()=>({abort:true}),
+ }});
+ await page.goto('/app/#/projects/p/training/create?algorithm=a&dialog=1');
+ const dialog=page.getByRole('dialog',{name:'创建训练任务',exact:true});
+ await dialog.getByRole('button',{name:'核验原任务结果',exact:true}).click();
+ const release=dialog.getByRole('button',{name:'解除未创建记录',exact:true});
+ await expect(release).toBeVisible();
+ await release.click();
+ await expect.poll(()=>f.recoveryReleases).toBe(1);
+ await expect(dialog.locator('.el-alert--error')).toContainText(/解除结果待核验|训练创建回执已变化/);
+ expect(f.recoveryGets).toBe(1);
+ expect(f.posts).toBe(0);
+ await expect(dialog.locator('.el-alert--success')).toHaveCount(0);
+ await expect(dialog.getByRole('button',{name:'查看训练任务',exact:true})).toHaveCount(0);
+ const stored=JSON.parse(await page.evaluate(key=>sessionStorage.getItem(key),'training-create-pending:'+receiptScope));
+ expect(stored.taskId).toBe(replacement);
 });

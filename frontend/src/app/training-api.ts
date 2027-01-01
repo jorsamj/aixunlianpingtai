@@ -423,7 +423,7 @@ export async function verifyTrainingSelection(
   return summary;
 }
 
-interface TrainingCreationReceipt {
+export interface TrainingCreationReceipt {
   projectId: string;
   algorithmId: string;
   taskId: string;
@@ -515,6 +515,18 @@ function rememberTrainingCreation(receipt: TrainingCreationReceipt, scope?: stri
   const stored = scope === undefined ? receipt : {...receipt, scope};
   sessionStorage.setItem(key, JSON.stringify(stored));
   creationReceipts.set(key, stored);
+}
+
+function receiptMismatchError() {
+  return Object.assign(
+    new Error('训练创建回执已变化，请核验当前待处理任务状态'),
+    {receiptMismatch: true},
+  );
+}
+
+function assertExpectedReceiptCurrent(receipt: TrainingCreationReceipt, scope?: string) {
+  if (!validTrainingCreationReceipt(receipt, receipt.projectId, scope)) throw receiptMismatchError();
+  if (!receiptMatchesCurrent(receipt, scope)) throw receiptMismatchError();
 }
 
 function receiptMatchesCurrent(receipt: TrainingCreationReceipt, scope?: string) {
@@ -627,10 +639,17 @@ async function legacyTaskRecovery(receipt: TrainingCreationReceipt, scope: strin
  * server-owned state; malformed/identity-mismatched answers keep it pending.
  */
 export async function queryTrainingCreationRecovery(
-  projectId: string, signal?: AbortSignal, scope?: string,
+  projectId: string, signal?: AbortSignal, scope?: string, expectedReceipt?: TrainingCreationReceipt,
 ): Promise<TrainingCreationRecoveryResult | null> {
-  const receipt = pendingTrainingCreation(projectId, scope);
-  if (!receipt) return null;
+  let receipt: TrainingCreationReceipt | null;
+  if (expectedReceipt) {
+    if (expectedReceipt.projectId !== projectId) throw receiptMismatchError();
+    assertExpectedReceiptCurrent(expectedReceipt, scope);
+    receipt = expectedReceipt;
+  } else {
+    receipt = pendingTrainingCreation(projectId, scope);
+    if (!receipt) return null;
+  }
   const url = '/api/v62/projects/' + encodeURIComponent(projectId)
     + '/training-create-recovery/' + encodeURIComponent(receipt.taskId)
     + '?algorithm_id=' + encodeURIComponent(receipt.algorithmId);
@@ -670,9 +689,9 @@ function applyRecoveryReceiptState(result: TrainingCreationRecoveryResult, scope
 
 /** Query and apply only the formally allowed receipt cleanup (no writes). */
 export async function reconcileTrainingCreation(
-  projectId: string, signal?: AbortSignal, scope?: string,
+  projectId: string, signal?: AbortSignal, scope?: string, expectedReceipt?: TrainingCreationReceipt,
 ): Promise<TrainingCreationRecoveryResult | null> {
-  const result = await queryTrainingCreationRecovery(projectId, signal, scope);
+  const result = await queryTrainingCreationRecovery(projectId, signal, scope, expectedReceipt);
   if (!result) return null;
   if (!result.receiptCurrent) return result;
   return applyRecoveryReceiptState(result, scope);
@@ -691,10 +710,17 @@ export async function releaseTrainingCreationIdentity(
   const url = '/api/v62/projects/' + encodeURIComponent(projectId)
     + '/training-create-recovery/' + encodeURIComponent(receipt.taskId) + '/release'
     + '?algorithm_id=' + encodeURIComponent(receipt.algorithmId);
-  const body = await request<unknown>(url, {method: 'POST', signal});
-  const result = validatedRecoveryDecision(body, receipt);
-  if (!receiptMatchesCurrent(receipt, scope)) return {...result, receiptCurrent: false, receiptCleared: false};
-  return applyRecoveryReceiptState(result, scope);
+  try {
+    const body = await request<unknown>(url, {method: 'POST', signal});
+    const result = validatedRecoveryDecision(body, receipt);
+    if (!receiptMatchesCurrent(receipt, scope)) return {...result, receiptCurrent: false, receiptCleared: false};
+    return applyRecoveryReceiptState(result, scope);
+  } catch (error) {
+    if (error && (typeof error === 'object' || typeof error === 'function')) {
+      try { (error as {trainingReceipt?: TrainingCreationReceipt}).trainingReceipt = receipt; } catch {}
+    }
+    throw error;
+  }
 }
 
 /**
@@ -967,12 +993,7 @@ export async function submitNativeTraining(options: NativeTrainingSubmission) {
     const task = validatedTask(body, receipt);
     let current = false;
     try { current = receiptMatchesCurrent(receipt, receiptScope); } catch {}
-    if (!current) {
-      throw Object.assign(
-        new Error('训练创建回执已变化，请核验当前待处理任务状态'),
-        {receiptMismatch: true},
-      );
-    }
+    if (!current) throw receiptMismatchError();
     clearTrainingCreation(receipt, receiptScope);
     return task;
   } catch (error) {
@@ -981,18 +1002,20 @@ export async function submitNativeTraining(options: NativeTrainingSubmission) {
       clearTrainingCreation(receipt, receiptScope);
       throw error;
     }
+    // Recovery must stay bound to the original submitted receipt A. If the
+    // current receipt has already changed/cleared/corrupted, fail closed rather
+    // than querying and applying a different pending task B.
+    let originalCurrent = false;
+    try { originalCurrent = receiptMatchesCurrent(receipt, receiptScope); } catch {}
+    if (!originalCurrent) throw receiptMismatchError();
     let recovery: TrainingCreationRecoveryResult | null = null;
     try {
-      recovery = await reconcileTrainingCreation(projectId, undefined, receiptScope);
-    } catch {
+      recovery = await reconcileTrainingCreation(projectId, undefined, receiptScope, receipt);
+    } catch (recoveryError) {
+      if ((recoveryError as {receiptMismatch?: boolean})?.receiptMismatch === true) throw recoveryError;
       // A failed readback does not prove that the create request was rejected.
     }
-    if (recovery?.receiptCurrent === false) {
-      throw Object.assign(
-        new Error('训练创建回执已变化，请核验当前待处理任务状态'),
-        {receiptMismatch: true},
-      );
-    }
+    if (recovery?.receiptCurrent === false) throw receiptMismatchError();
     if (recovery?.state === 'created' && recovery.task) return recovery.task;
     if (recovery?.state === 'deleted' || recovery?.state === 'released') {
       const fallback = recovery.state === 'deleted'
