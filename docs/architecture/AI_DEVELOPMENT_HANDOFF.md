@@ -1,5 +1,14 @@
 # AI 开发接续入口
 
+## 2027-01-01 · CL-R4-MIG 完整实例只读迁移审计（基线 `7888b1248`）
+
+- **实现提交**：`0086dbe0a`（只读审计核心、清单/预检/追溯/外部与活动检查/路径/对账/缓存分类/清单自完整性）、`1237c2c0c`（离线单一 CLI 与退出码/预算/受控中断）。唯一分支 `feature/external-algorithm-publishing`；`VERSION.txt` 保持 `42.24.615`；四份保护文档哈希匹配；未修改现有迁移中心页面/HTTP API/Schema/Task 安全核心/前端/CI Workflow。
+- **新增能力**：`platform_core/instance_migration_audit/`（`io.py` 安全只读 SQLite/路径/脱敏/内容预算；`contracts.py` 独立证据维度与资产合同；`manifest.py` 流式 JSONL/外部分块排序/逐文件摘要与 `manifest_id`/完整性校验；`inventory.py` 资产清单+SQLite/文件预检+AI 候选/草稿/回执+训练 usage/模型血缘+外部权重/转换/发布+活动/缓存分类；`training_trace.py`/`model_trace.py` 正反向追溯；`path_checks.py`/`path_audit.py` 路径分类与映射预览；`compare.py` 清单完整性与流式冲突对账；`reporting.py`）；单一 CLI `tools/instance_migration_audit.py` 子命令 `inventory`/`preflight`/`trace`/`path-check`/`compare`；使用说明 `docs/architecture/INSTANCE_MIGRATION_AUDIT.md`。
+- **关键安全边界**：必须显式 `--data-dir`，输出目录不得与源根重叠且拒绝已有非空目录/覆盖；SQLite 打开前检查路径/链接/WAL-SHM-journal，普通模式拒绝 WAL/附属文件，仅显式 `--frozen-copy` 声明静态隔离副本可 `immutable`；不构造有写入副作用的业务 Repository、不 import `app.py`、不启动任务/网络；`--content-check` 必须给文件/字节预算且超限停止并标 `NOT_VERIFIED/INCOMPLETE`；`--deep-check` 仅显式执行 `PRAGMA quick_check` 并标证据级别；证据维度独立（`runtime_restore_verified` 永远 `NOT_VERIFIED`，硬件 `HARDWARE_PENDING`）；不执行真实迁移/清理/发布。
+- **数据覆盖**：项目登记真实字段 `id`/`meta.json`；素材/GT/退休证据；`CandidateStore` 的 `candidates`/`draft_revision`/`review_state`/`commits`/`review_transfer_receipts`/`review_events` 及旧 page/manifest 兼容提示；算法 SQLite（非 JSON 权威）与模型血缘环/缺失/跨项目；快照与历史 GT 摘要差异（区分合法历史差异与缺失冻结证据）；`training_material_usage` 角色/GT/证据/代次与 coverage；外部权重缓存/转换产物/发布 UNKNOWN；活动任务/lease/资源持有/ZIP/转换/发布风险；路径映射与缓存保守分类；清单自校验对账。
+- **验证（LOCALLY_VERIFIED）**：`python -m pytest -q tests/unit/test_instance_migration_audit_io.py tests/unit/test_instance_migration_audit_inventory.py tests/unit/test_instance_migration_audit_compare.py tests/unit/test_instance_migration_audit_cli.py` **51 passed**（覆盖 MIG-T01～T64 对应隔离反例/边界，含只读前后不变、预算、清单篡改/截断/重复、候选草稿、外部权重/转换/发布、活动任务、路径冲突、中断清单）；隔离 fixture 实际 CLI `inventory/preflight/trace/compare` 运行通过；未执行全仓 pytest/Playwright/真实训练/真实转换/真实 Worker 子进程/生产或硬件验证。
+- **CI/后续**：推送后按新准确 SHA 查询一次；现有 CI Workflow 未专门收录本轮新增测试目录，是否被已有 Workflow 间接执行需按推送后 CI 配置核实，未覆盖时如实标记；正式服务器迁移/备份/恢复/清理/PostgreSQL 切换仍需独立授权。
+
 ## 2027-01-01 · CL-R4 最终定向补漏（基线 `9f6eb3eaf`）
 
 - **实现提交**：`154343254`（前端取消中 ZIP 会话只读守卫）、`b5fa1636e`（A4 可信训练基座身份跨读取保留）。唯一分支 `feature/external-algorithm-publishing`；`VERSION.txt` 保持 `42.24.615`；四份保护文档哈希匹配；未改后端任务安全核心、公开 API、数据库、CI Workflow、受保护文件或其他业务领域。
