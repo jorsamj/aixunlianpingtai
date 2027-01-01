@@ -29,6 +29,7 @@ function fixture(){
   if(url.includes('/train/start')){posts++;body=JSON.parse(options.body);if(unknown)throw Object.assign(new Error('lost response'),{httpStatus:503});return {ok:true,task:task(body.task_id)}}
   if(url.includes('/tasks/')){if(!recovery)throw Object.assign(new Error('not yet visible'),{httpStatus:404});return {ok:true,task:task(new URL(url,'http://localhost').pathname.split('/').at(-1))}}
   if(url.endsWith('/algorithms/a'))return {ok:true,algorithm:asset};
+  if(url.endsWith('/base-resolution'))return {ok:true,project_id:'p',algorithm_id:'a',creation_base:{allowed:true,version_id:'',code:'',message:'',solution:''}};
   if(url.includes('/revision'))return revision;
   if(url.endsWith('/selection-summary'))return {...revision,requested_count:2,matched_count:2,positive_label_codes:['smoke'],selection_validation:{...revision,requested_count:2,eligible_count:2,excluded_count:0,unknown_count:0}};
   if(url.endsWith('/compatibility'))return {compatible:true,issue_count:0,issue_counts:{},material_revision:1,annotation_revision:1};
@@ -37,7 +38,7 @@ function fixture(){
  function task(id){return {task_id:id,kind:'TRAINING',task_type:'TRAINING',status:'QUEUED',project_id:'p',algorithm_id:'a'}}
  globalThis.fetch=async(url,options)=>{try{return new Response(JSON.stringify(await request(String(url),options)),{status:200})}catch(e){return new Response(JSON.stringify({detail:e.message}),{status:e.httpStatus||503})}};
  const engine={key:'yolo_detect'},target={id:'cpu',status:'ready',framework:'ultralytics',type:'local',algorithms:[engine],base_models:[{value:'yolo11n.pt',model_status:'FOUND'}]};
- const options={projectId:'p',asset,target,engine,devices:[{id:'cpu',available:true}],draft:createTrainingDraft({algorithmId:'a',materialIds:['one','two'],newLabelCodes:['smoke'],config:{model:'yolo11n.pt'},resource:{device:'cpu'}}),trainSummary:{...revision},trainRevision:revision,stillCurrent:()=>true};
+ const options={projectId:'p',asset,target,engine,devices:[{id:'cpu',available:true}],draft:createTrainingDraft({algorithmId:'a',materialIds:['one','two'],newLabelCodes:['smoke'],config:{model:'yolo11n.pt'},resource:{device:'cpu'}}),trainSummary:{...revision},trainRevision:revision,expectedBaseIdentity:{projectId:'p',algorithmId:'a',versionId:'',digest:'',weightId:'',allowed:true},stillCurrent:()=>true};
  return {request,options,get posts(){return posts},get body(){return body},set unknown(v){unknown=v},set recovery(v){recovery=v},values};
 }
 test('native create uses canonical full defaults and verifies durable task identity',async()=>{
@@ -66,6 +67,17 @@ test('unpersistable task identity and formal compatibility conflicts cannot POST
 test('confirmed permission rejection clears receipt while nested in-progress keeps it',async()=>{
  const f=fixture();let service=await api(f.request);globalThis.fetch=async()=>new Response(JSON.stringify({detail:'denied'}),{status:403});await assert.rejects(service.submitNativeTraining(f.options),/denied/);assert.equal(service.pendingTrainingCreation('p'),null);
  const g=fixture();service=await api(g.request);globalThis.fetch=async()=>new Response(JSON.stringify({detail:{code:'TRAINING_CREATE_IN_PROGRESS',message:'still processing'}}),{status:409});await assert.rejects(service.submitNativeTraining(g.options),/待核验/);assert.ok(service.pendingTrainingCreation('p'));
+});
+
+test('formal base resolution failure or qualification rejection never reaches task POST',async()=>{
+ const f=fixture();
+ const failed=await api((url,options)=>url.endsWith('/base-resolution')?Promise.reject(new Error('base resolution unavailable')):f.request(url,options));
+ await assert.rejects(failed.submitNativeTraining(f.options),/无法读取正式训练基座/);
+ assert.equal(f.posts,0);
+ const g=fixture();
+ const rejected=await api((url,options)=>url.endsWith('/base-resolution')?Promise.resolve({ok:true,project_id:'p',algorithm_id:'a',creation_base:{allowed:false,version_id:'',code:'TRAINING_BASE_NOT_READY',message:'最新正式 PT 不可用',solution:'请重新核验正式基座'}}):g.request(url,options));
+ await assert.rejects(rejected.submitNativeTraining(g.options),/最新正式 PT 不可用/);
+ assert.equal(g.posts,0);
 });
 
 test('audited duplicate exclusions keep original scope and reject stale evidence',async()=>{
