@@ -836,14 +836,15 @@ function onCardClick(event:MouseEvent,row:any){
   <span>合计 {{frozenSum}} 张 · 去重以合并核验为准</span>
   <el-button link type="primary" :disabled="busy" @click="clearAllSources">清除全部来源</el-button>
 </div>
- </div></details>
-</div>
-<div class="picker-count-facts" aria-label="选材数量汇总">
- <span>匹配总数 {{ total===null?'未提供':`${total} 张` }}</span>
- <span>冻结总数 {{ frozenTotalDisplay }} 张</span>
- <span>排除数 {{ excludedDisplay }} 张</span>
- <span>最终确认数 {{ finalSelectionDisplay }}</span>
- <span>多来源去重后 {{ deduplicatedDisplay }}</span>
+ </div>
+ <div class="picker-count-facts" aria-label="选材数量汇总">
+  <span>匹配总数 {{ total===null?'未提供':`${total} 张` }}</span>
+  <span>冻结总数 {{ frozenTotalDisplay }} 张</span>
+  <span>排除数 {{ excludedDisplay }} 张</span>
+  <span>最终确认数 {{ finalSelectionDisplay }}</span>
+  <span>多来源去重后 {{ deduplicatedDisplay }}</span>
+ </div>
+</details>
 </div>
 <p v-if="!rowsCurrent&&rows.length" class="read-only-rows" role="status">{{loadedRowsNotice}}；当前旧行仅供只读参考，筛选待应用、加载中或加载失败时不可逐张勾选、批量选中或冻结为新范围。</p>
 <div v-if="staleSelectionNeedsConfirm" class="stale-selection-confirm" role="alert">

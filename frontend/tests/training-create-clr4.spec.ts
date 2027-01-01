@@ -55,12 +55,28 @@ async function mountVue(page:Page,fixture:Fixture={}){
   if(path==='/api/system/recommendation')return route.fulfill({json:{device:'cpu',batch:1,workers:0}});
   if(path==='/api/system/version')return route.fulfill({json:{version:'42.24.615'}});
   if(path==='/api/v12/projects/p/labels')return route.fulfill({json:{items:[{code:'smoke',display_name:'烟雾'},{code:'fire',display_name:'火焰'},{code:'defect',display_name:'缺陷'}]}});
-  if(path.endsWith('/thumbnail'))return route.fulfill({body:svg(320,200,'thumb'),contentType:'image/svg+xml'});
+  if(path.endsWith('/thumbnail')||path.endsWith('/content')){
+   if(fixture.realImages){
+    const parts=path.split('/').filter(Boolean);
+    const id=decodeURIComponent(parts[parts.length-2]||'');
+    const file=fixture.realImages[id];
+    if(file==='broken')return route.fulfill({status:404,json:{detail:'thumbnail not found'}});
+    if(file)return route.fulfill({path:resolve('tests/fixtures',file),contentType:'image/jpeg'});
+   }
+   if(path.endsWith('/thumbnail'))return route.fulfill({body:svg(320,200,'thumb'),contentType:'image/svg+xml'});
+   return route.fulfill({status:404,json:{detail:'content not found'}});
+  }
   if(path.endsWith('/transfer-plan'))return route.fulfill({json:{ok:true,preview:{resolved_strategy:'mapped_transfer',requested_strategy:'auto',explanation:'',mapped_class_count:0,new_class_count:1,plan_digest:'clr4-plan',source:{label:'母模型',asset_id:'pt-fixture',nc:2},target:{nc:1},classes:[{target_class_id:0,target_code:'smoke',target_output_name:'smoke',source_class_id:null,source_name:null,status:'newly_initialized',decision:'unmatched'}],source_classes:[{class_id:0,name:'smoke'}]}}});
   if(path.endsWith('/revision'))return route.fulfill({json:revision});
   if(path.endsWith('/page')||path.endsWith('/role-page')){
    pageBodies.push(data||{});
    if(data?.query==='failed read')return route.fulfill({status:503,json:{detail:'隔离素材读取失败'}});
+   if(fixture.pagedRows){
+    const pageNo=Number(data?.page||1);
+    const pageRows=fixture.pagedRows[pageNo]||[];
+    const total=Object.values(fixture.pagedRows).reduce((sum,list)=>sum+list.length,0);
+    return route.fulfill({json:{...revision,items:pageRows,page:pageNo,page_size:40,has_next:Boolean(fixture.pagedRows[pageNo+1]?.length),total}});
+   }
    return route.fulfill({json:{...revision,items:rows,page:1,page_size:40,has_next:false,total:rows.length}});
   }
   if(path.endsWith('/selection-reference')){
@@ -109,7 +125,7 @@ async function mountVue(page:Page,fixture:Fixture={}){
 
 test.beforeAll(async()=>{await mkdir(evidenceDir,{recursive:true});});
 
-test('CL-R4 TRAIN-T01/T02/T03/T06/T09/T10 dialog opens before slow regions and protects pending receipt',async({page},info)=>{
+test('CL-R4 TRAIN-T01/T02/T03/T06/T09/T10/T76 dialog opens before slow regions and protects pending receipt',async({page},info)=>{
  let releaseOptions!:()=>void;const optionsGate=new Promise<void>(resolve=>{releaseOptions=resolve});
  let releaseAsset!:()=>void;const assetGate=new Promise<void>(resolve=>{releaseAsset=resolve});
  const f=await mountVue(page,{optionsGate,assetGate});
@@ -119,6 +135,11 @@ test('CL-R4 TRAIN-T01/T02/T03/T06/T09/T10 dialog opens before slow regions and p
  await expect(dialog.getByRole('region',{name:'模型与训练资源'})).toBeVisible();
  await expect(dialog.locator('[data-region="resources"]')).toContainText('正在读取训练资源');
  await expect(dialog.locator('[data-region="asset"]')).toContainText('正在读取算法身份');
+ await expect(dialog.getByText('暂无可用母模型，请先登记并完成安全校验与来源核对。')).toHaveCount(0);
+ await expect(dialog.locator('[data-param="图像尺寸"]')).toContainText('待确认');
+ await expect(dialog.locator('[data-mode="full"]')).toContainText('读取中');
+ await expect(dialog.getByRole('complementary',{name:'训练摘要'})).toContainText('正在读取训练配置');
+ await expect(dialog.getByRole('complementary',{name:'训练摘要'})).not.toContainText('队列优先级');
  await expect(dialog.getByRole('button',{name:'下一步',exact:true})).toBeVisible();
  await expect(dialog.getByRole('button',{name:'下一步',exact:true})).toBeDisabled();
  await page.screenshot({path:resolve('../artifacts/test-runs/clr4-train/vue-clr4-01-loading-partial.png'),animations:'disabled'});
@@ -181,9 +202,14 @@ test('CL-R4 TRAIN-T11/T12/T13/T14/T15/T16/T17/T18/T19/T21 material actions, card
  await expect(trainButton).toBeVisible();
  await expect(dialog.getByRole('button',{name:/上一版本训练素材/})).toHaveCount(0);
  await expect(dialog.getByRole('button',{name:/从公共池添加负样本/})).toBeVisible();
- await page.screenshot({path:resolve('../artifacts/test-runs/clr4-train/vue-clr4-03-material-actions.png'),animations:'disabled'});
- await trainButton.click();
  const picker=page.locator('.training-materials');
+ await dialog.getByRole('button',{name:/从公共池添加负样本/}).click();
+ await expect(picker).toBeVisible();
+ await expect(picker.getByRole('button',{name:'取消',exact:true})).toBeVisible();
+ await page.screenshot({path:resolve('../artifacts/test-runs/clr4-train/vue-clr4-03-public-negative-action-picker.png'),animations:'disabled'});
+ await picker.getByRole('button',{name:'取消',exact:true}).click();
+ await expect(picker).toBeHidden();
+ await trainButton.click();
  await expect(picker).toBeVisible();
  const labels=picker.locator('.training-label-filter');
  await expect(labels).toBeVisible();
@@ -221,7 +247,74 @@ test('CL-R4 TRAIN-T11/T12/T13/T14/T15/T16/T17/T18/T19/T21 material actions, card
  await expect(dialog.getByLabel('训练素材数量汇总')).toContainText('正样本 1 张');
 });
 
-test('CL-R4 TRAIN-T26/T29/T30/T33/T39/T41/T42/T44/T45/T46 modes, manual 640 consistency and final confirmation',async({page},info)=>{
+test('CL-R4 TRAIN-T78 real local images show cards, labels, preview, failure and pagination',async({page})=>{
+ const page1=[
+  {id:'landscape',filename:'landscape-field.jpg',width:512,height:320,thumbnail_url:'/api/v62/projects/p/training-materials/landscape/thumbnail',content_url:'/api/v61/projects/p/materials/landscape/content',annotation_state:'annotated',box_count:2,selectable:true,labels:['smoke','fire']},
+  {id:'portrait',filename:'portrait-person.jpg',width:320,height:512,thumbnail_url:'/api/v62/projects/p/training-materials/portrait/thumbnail',content_url:'/api/v61/projects/p/materials/portrait/content',annotation_state:'confirmed_empty',box_count:0,selectable:true,labels:['fire']},
+  {id:'square',filename:'square-detail.jpg',width:320,height:320,thumbnail_url:'/api/v62/projects/p/training-materials/square/thumbnail',content_url:'/api/v61/projects/p/materials/square/content',annotation_state:'annotated',box_count:1,selectable:true,labels:['smoke','defect']},
+  {id:'longname',filename:'very-long-material-filename-for-card-layout-check-and-tooltip-without-any-production-data.jpg',width:512,height:320,thumbnail_url:'/api/v62/projects/p/training-materials/longname/thumbnail',content_url:'/api/v61/projects/p/materials/longname/content',annotation_state:'unannotated',box_count:0,selectable:true,labels:['smoke']},
+  {id:'broken',filename:'broken-thumbnail.jpg',width:512,height:320,thumbnail_url:'/api/v62/projects/p/training-materials/broken/thumbnail',content_url:'/api/v61/projects/p/materials/broken/content',annotation_state:'annotated',box_count:1,selectable:true,labels:['smoke','fire']},
+  {id:'landscape2',filename:'landscape-second-row.jpg',width:512,height:320,thumbnail_url:'/api/v62/projects/p/training-materials/landscape2/thumbnail',content_url:'/api/v61/projects/p/materials/landscape2/content',annotation_state:'annotated',box_count:1,selectable:true,labels:['smoke']},
+  {id:'portrait2',filename:'portrait-second-row.jpg',width:320,height:512,thumbnail_url:'/api/v62/projects/p/training-materials/portrait2/thumbnail',content_url:'/api/v61/projects/p/materials/portrait2/content',annotation_state:'annotated',box_count:1,selectable:true,labels:['fire']},
+  {id:'square2',filename:'square-second-row.jpg',width:320,height:320,thumbnail_url:'/api/v62/projects/p/training-materials/square2/thumbnail',content_url:'/api/v61/projects/p/materials/square2/content',annotation_state:'confirmed_empty',box_count:0,selectable:true,labels:['defect']},
+ ];
+ const page2=[
+  {id:'page2a',filename:'portrait-page-two.jpg',width:320,height:512,thumbnail_url:'/api/v62/projects/p/training-materials/page2a/thumbnail',content_url:'/api/v61/projects/p/materials/page2a/content',annotation_state:'annotated',box_count:1,selectable:true,labels:['smoke']},
+  {id:'page2b',filename:'square-page-two.jpg',width:320,height:320,thumbnail_url:'/api/v62/projects/p/training-materials/page2b/thumbnail',content_url:'/api/v61/projects/p/materials/page2b/content',annotation_state:'annotated',box_count:1,selectable:true,labels:['fire']},
+ ];
+ const realImages:Record<string,string>={
+  landscape:'clr4-material-landscape.jpg',landscape2:'clr4-material-landscape.jpg',longname:'clr4-material-landscape.jpg',
+  portrait:'clr4-material-portrait.jpg',portrait2:'clr4-material-portrait.jpg',page2a:'clr4-material-portrait.jpg',
+  square:'clr4-material-square.jpg',square2:'clr4-material-square.jpg',page2b:'clr4-material-square.jpg',broken:'broken',
+ };
+ const f=await mountVue(page,{pagedRows:{1:page1,2:page2},realImages});
+ await page.goto('/app/#/projects/p/training/create?algorithm=a&dialog=1');
+ const dialog=page.getByRole('dialog',{name:'创建训练任务',exact:true});
+ await dialog.getByRole('button',{name:/选择训练素材.*正样本组/}).click();
+ const picker=page.locator('.training-materials');
+ await expect(picker).toBeVisible();
+ const cards=picker.locator('.training-material-gallery article');
+ await expect(cards).toHaveCount(8);
+ await expect(cards.nth(0).getByRole('img')).toHaveJSProperty('naturalWidth',512);
+ await expect(cards.nth(0).getByRole('img')).toHaveJSProperty('naturalHeight',320);
+ await expect(cards.nth(1).getByRole('img')).toHaveJSProperty('naturalWidth',320);
+ await expect(cards.nth(1).getByRole('img')).toHaveJSProperty('naturalHeight',512);
+ await expect(cards.nth(2).getByRole('img')).toHaveJSProperty('naturalWidth',320);
+ await expect(cards.nth(2).getByRole('img')).toHaveJSProperty('naturalHeight',320);
+ await expect(cards.nth(3).locator('strong')).toHaveAttribute('title','very-long-material-filename-for-card-layout-check-and-tooltip-without-any-production-data.jpg');
+ await expect(cards.nth(4)).toContainText('图片读取失败');
+ await expect(cards.nth(4).getByRole('button',{name:'重试图片',exact:true})).toBeVisible();
+ const labels=picker.locator('.training-label-filter');
+ for(const code of ['smoke','fire','defect'])await labels.locator(`[data-label="${code}"]`).click();
+ await expect.poll(()=>f.pageBodies.at(-1)?.labels).toEqual(['smoke','fire','defect']);
+ await expect(labels).toBeVisible();
+ const landscapeCheckbox=picker.getByRole('checkbox',{name:'选择 landscape-field.jpg',exact:true});
+ await cards.first().locator('label.el-checkbox').click();
+ await expect(cards.first()).toHaveClass(/chosen/);
+ await expect(landscapeCheckbox).toBeChecked();
+ await cards.first().getByRole('button',{name:'预览 landscape-field.jpg',exact:true}).click();
+ const preview=page.getByRole('dialog',{name:'查看素材',exact:true});
+ await expect(preview).toBeVisible();
+ await expect(preview.locator('img')).toHaveJSProperty('naturalWidth',512);
+ await page.keyboard.press('Escape');
+ await expect(preview).toBeHidden();
+ await expect(landscapeCheckbox).toBeChecked();
+ const confirm=picker.getByRole('button',{name:'确认选择',exact:true});
+ await expect(confirm).toBeInViewport();
+ await page.screenshot({path:resolve('../artifacts/test-runs/clr4-train/vue-clr4-13-real-material-cards.png'),animations:'disabled'});
+ await cards.nth(7).scrollIntoViewIfNeeded();
+ await expect(cards.nth(7)).toBeVisible();
+ await expect(cards.nth(7).getByRole('img')).toHaveJSProperty('naturalWidth',320);
+ await page.screenshot({path:resolve('../artifacts/test-runs/clr4-train/vue-clr4-13b-real-material-cards-second-row.png'),animations:'disabled'});
+ await picker.getByRole('button',{name:'下一页',exact:true}).click();
+ await expect(picker.getByText('portrait-page-two.jpg',{exact:true})).toBeVisible();
+ await expect(picker.locator('.training-material-gallery article')).toHaveCount(2);
+ await picker.getByRole('button',{name:'上一页',exact:true}).click();
+ await expect(picker.getByText('landscape-field.jpg',{exact:true})).toBeVisible();
+ await expect(landscapeCheckbox).toBeChecked();
+});
+
+test('CL-R4 TRAIN-T26/T29/T30/T33/T39/T41/T42/T44/T45/T46/T79 modes, manual 640 consistency and final confirmation',async({page},info)=>{
  const f=await mountVue(page,{seedDraft:{
   draft:{algorithmId:'a',trainingMode:'full',history_policy:'new_for_algorithm',materialIds:['img1','img2'],newLabelCodes:['smoke'],config:{model:'yolo11n.pt',imgsz:640},imgszSource:'user',resource:{device:'cpu'}},
   train:seededTrain,positive:{ids:['img1','img2'],count:2},negative:{ids:[],count:0},test:{ids:[],count:0},
@@ -254,6 +347,9 @@ test('CL-R4 TRAIN-T26/T29/T30/T33/T39/T41/T42/T44/T45/T46 modes, manual 640 cons
  await dialog.locator('[data-mode="full"]').click();
  await expect(dialog.locator('[data-param="图像尺寸"]')).toContainText('640 px');
  await expect(dialog.locator('[data-param="图像尺寸"]')).toContainText('用户设置');
+ await expect(dialog.locator('[data-mode="full"]')).toContainText('默认 800 · 本次 640（手动）');
+ await expect(dialog.locator('[data-mode="custom"]')).toContainText('自行调整训练参数');
+ await expect(dialog.locator('[data-mode="custom"]')).not.toContainText('按现行合同');
  // step 3 final confirmation: no POST before explicit confirm, cancel keeps draft
  await dialog.getByRole('button',{name:'3 确认创建',exact:true}).click();
  const submit=dialog.getByRole('button',{name:'核验并创建训练',exact:true});
@@ -262,10 +358,15 @@ test('CL-R4 TRAIN-T26/T29/T30/T33/T39/T41/T42/T44/T45/T46 modes, manual 640 cons
  await expect(confirmation).toBeVisible();
  await expect(confirmation).toContainText('640 px（用户设置）');
  await expect(confirmation).toContainText('CL-R4 隔离项目');
+ for(const group of ['算法与训练基座','素材与划分','训练参数','算力与自动转换'])await expect(confirmation.getByRole('heading',{name:group,exact:true})).toBeVisible();
  await expect(confirmation).toContainText('Epochs');
  await expect(confirmation).toContainText('素材冻结引用');
+ await expect(confirmation).toContainText('实际运行设备、Worker 分配及数据划分以任务核验结果为准。');
+ await expect(confirmation).not.toContainText('此处不会提前宣称训练成功');
  expect(f.posts).toBe(0);
  await page.screenshot({path:resolve('../artifacts/test-runs/clr4-train/vue-clr4-06-final-confirmation.png'),animations:'disabled'});
+ await confirmation.locator('.training-confirm-content').evaluate(el=>{el.scrollTop=el.scrollHeight});
+ await page.screenshot({path:resolve('../artifacts/test-runs/clr4-train/vue-clr4-06b-final-confirmation-compute.png'),animations:'disabled'});
  await confirmation.getByRole('button',{name:'返回修改',exact:true}).click();
  await expect(confirmation).toBeHidden();
  expect(f.posts).toBe(0);
@@ -404,6 +505,7 @@ test('CL-R4 TRAIN-T42/T44 independent page shows confirmation and cancel sends z
  await confirmation.getByRole('button',{name:'返回修改',exact:true}).click();
  await expect(confirmation).toBeHidden();
  expect(f.posts).toBe(0);
+ await page.screenshot({path:resolve('../artifacts/test-runs/clr4-train/vue-clr4-14-independent-page.png'),animations:'disabled'});
 });
 
 test('CL-R4 TRAIN-T51/T53/T54/T55/T57 not_created recovery shows explicit release then allows a new planned id without auto POST',async({page},info)=>{
