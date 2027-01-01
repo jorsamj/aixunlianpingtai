@@ -73,6 +73,23 @@ export function trainingInheritedActual(algorithm={}, versionId='') {
   return actual&&typeof actual==='object'&&!Array.isArray(actual)?{...actual}:{};
 }
 
+export const TRAINING_IMGSZ_SOURCES = Object.freeze(['default','preset','inherited','user','unknown']);
+
+export function normalizeTrainingImgszSource(value, fallback = 'default') {
+  const source = String(value || '').trim();
+  return TRAINING_IMGSZ_SOURCES.includes(source) ? source : fallback;
+}
+
+export function trainingImgszSourceLabel(value) {
+  switch (normalizeTrainingImgszSource(value, 'unknown')) {
+    case 'default': return '系统默认';
+    case 'preset': return '训练方案';
+    case 'inherited': return '继承基座';
+    case 'user': return '用户设置';
+    default: return '来源未知（旧草稿，请核对）';
+  }
+}
+
 export function createTrainingDraft(values = {}) {
   const splitMode = String(values.splitMode || 'random_test_from_training_pool');
   if (!['random_test_from_training_pool', 'independent_test_set', 'fixed_zip_train_val_test'].includes(splitMode)) {
@@ -90,9 +107,13 @@ export function createTrainingDraft(values = {}) {
   const automaticMode = trainingMode !== 'custom';
   const materialIds = unique(values.materialIds);
   const testMaterialIds = splitMode === 'independent_test_set' ? unique(values.testMaterialIds) : [];
+  const configuredSize = values.config && Object.hasOwn(values.config, 'imgsz')
+    && values.config.imgsz !== null && values.config.imgsz !== undefined && values.config.imgsz !== '';
+  const imgszSource = normalizeTrainingImgszSource(values.imgszSource, configuredSize ? 'unknown' : 'default');
 
   return {
     trainingMode,
+    imgszSource,
     algorithmId: String(values.algorithmId || '').trim(),
     baseVersionId: String(values.baseVersionId || '').trim(),
     materialIds,

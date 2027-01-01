@@ -109,6 +109,12 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
    return route.fulfill({json:{id:createdId,project_id:'p',runtime_metrics:{epochs:[]}}});
   }
   if(path.endsWith('/recovery')||path.endsWith('/model-initialization')||path.endsWith('/report')||path.includes('/api/projects/p/jobs/'))return route.fulfill({status:404,json:{detail:'无历史记录'}});
+  if(unknownCreation&&createdId&&path===`/api/v62/projects/p/training-create-recovery/${createdId}`){
+   receiptReads.push(createdId);
+   if(receiptReads.length===1)return route.fulfill({status:503,json:{detail:'暂时无法查询创建回执'}});
+   return route.fulfill({json:{ok:true,project_id:'p',algorithm_id:'a',task_id:createdId,state:'created',can_clear_pending:true,reuse_task_id:true,message:'训练任务已创建',
+    task:{task_id:createdId,project_id:'p',algorithm_id:'a',kind:'TRAINING',task_type:'TRAINING',status:'QUEUED'}}});
+  }
   if(unknownCreation&&createdId&&path===`/api/v62/projects/p/tasks/${createdId}`){
    receiptReads.push(createdId);
    expect(url.searchParams.get('reader_view')).toBe('true');
@@ -1339,6 +1345,7 @@ async function setupExternalPtTraining(page: Page) {
   if(path==='/api/training_options')return route.fulfill({json:{targets:[{id:'cpu',name:'隔离CPU',type:'local',status:'ready',framework:'ultralytics',algorithms:[{key:'yolo_detect',name:'Detect',base_model:'yolo11n.pt',default_imgsz:640}],base_models:[]}]}});
   if(path==='/api/v62/training-devices')return route.fulfill({json:{ok:true,recommended:'auto',options:[{id:'auto',label:'自动',available:true}]}});
   if(path==='/api/system/recommendation')return route.fulfill({json:{device:'cpu',batch:1,workers:0}});
+  if(path.endsWith('/labels'))return route.fulfill({json:{items:[{code:'smoke'}]}});
   if(path.endsWith('/training-materials/revision'))return route.fulfill({json:revision});
   if(path.endsWith('/training-materials/page')){
    const pageNumber=Number(data?.page||1);

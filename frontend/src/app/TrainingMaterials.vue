@@ -147,6 +147,53 @@ const loadedRowsNotice=computed(()=>rowsLoadedSource.value?`上次成功加载�
 const annotationLabels:Record<string,string>={annotated:'已标注',unannotated:'未标注',confirmed_empty:'正式确认零框',partial:'范围不完整',needs_review:'待审核'};
 const roleLabels:Record<string,string>={positive:'正样本',confirmed_negative:'已确认负样本',pending_negative:'待确认负样本',pending_review:'待审核',ineligible:'资格不足'};
 const categories=ref<{id:string;name:string;enabled:boolean}[]>([]);
+const projectLabelOptions=ref<{code:string;name:string}[]>([]);
+const labelSearch=ref(''),labelsExpanded=ref(false);
+const previewRow=ref<any>(null);
+const selectedLabelCodes=computed(()=>filters.value.labels.split(',').map(value=>value.trim()).filter(Boolean));
+const filteredLabelOptions=computed(()=>{
+ const query=labelSearch.value.trim().toLowerCase();
+ return projectLabelOptions.value.filter(row=>!query||`${row.code} ${row.name}`.toLowerCase().includes(query));
+});
+const visibleLabelOptions=computed(()=>{
+ const matches=filteredLabelOptions.value;
+ if(labelsExpanded.value||labelSearch.value.trim()||matches.length<=16)return matches;
+ const selectedSet=new Set(selectedLabelCodes.value);
+ return [...matches.filter(row=>selectedSet.has(row.code)),...matches.filter(row=>!selectedSet.has(row.code))].slice(0,16);
+});
+async function loadProjectLabelOptions(){
+ try{
+  const response=await request<{items?:any[]}>(`/api/v12/projects/${encodeURIComponent(props.projectId)}/labels`,{signal:controller.signal});
+  projectLabelOptions.value=(response.items||[]).map((item:any)=>{
+   if(typeof item==='string')return {code:item,name:item};
+   const code=String(item?.code??item?.name??item??'');
+   return {code,name:String(item?.display_name||item?.name||code)};
+  }).filter(row=>row.code);
+ }catch{/* Advanced label-code filtering remains available when label display metadata cannot be read. */}
+}
+function applyLabelFiltersNow(){
+ appliedFilters[source.value]=cloneFilters(filters.value);
+ page.value=1;
+ if(busy.value){pendingLoad.value=true;return;}
+ pendingLoad.value=false;
+ void load();
+}
+function toggleLabelCode(code:string){
+ if(busy.value&&!!props.applying)return;
+ const current=selectedLabelCodes.value;
+ const next=current.includes(code)?current.filter(item=>item!==code):[...current,code];
+ filters.value.labels=next.join(',');
+ applyLabelFiltersNow();
+}
+function clearLabelFilter(){
+ filters.value.labels='';
+ applyLabelFiltersNow();
+}
+function labelDisplay(code:unknown){
+ const value=String(code||'');
+ return projectLabelOptions.value.find(row=>row.code===value)?.name||value;
+}
+const useMaterialCards=computed(()=>!poolScope.value&&source.value==='ordinary'&&props.role==='train'&&!props.explicitOnly);
 const freezeAttempts=new Map<string,string>();
 function freezeStorageKey(key:string){
   return 'training-freeze-request:'+stableKey([props.draftScope,props.projectId,props.role,journalKey(),key]);
@@ -359,11 +406,13 @@ async function loadCategories(){
  try{const value=await request<{items:typeof categories.value}>(`/api/v61/projects/${encodeURIComponent(props.projectId)}/negative-pool/categories`,{signal:controller.signal});categories.value=value.items;}
  catch(cause){if(!controller.signal.aborted)error.value=(cause as Error).message;}
 }
+const pendingLoad=ref(false);
 function applyFilters(){
-  if(busy.value)return;
-  appliedFilters[source.value]=cloneFilters(filters.value);
-  page.value=1;
-  void load();
+ appliedFilters[source.value]=cloneFilters(filters.value);
+ page.value=1;
+ if(busy.value){pendingLoad.value=true;return;}
+ pendingLoad.value=false;
+ void load();
 }
 async function loadMembership(ids:string[]){
   membershipReady.value=false;
@@ -435,6 +484,10 @@ async function load(){
     if(targetPage!==loadedPage.value&&stableKey(filterScope(targetFilters))===stableKey(filterScope(loadedFilters[targetSource]))){
       page.value=loadedPage.value;
     }
+  }
+  if(pendingLoad.value&&epoch===listEpoch&&!controller.signal.aborted&&!busy.value){
+    pendingLoad.value=false;
+    void load();
   }
 }
 function changeExclusions(ids:string[]){
@@ -716,13 +769,27 @@ async function confirm(){
   });
 }
 if(poolScope.value)void loadCategories();
+void loadProjectLabelOptions();
 void load();
+function onCardClick(event:MouseEvent,row:any){
+ const target=event.target as Element|null;
+ if(target?.closest('button,a,input,label,.el-checkbox,.media-open-button'))return;
+ if(busy.value||!rowsCurrent.value||!listReady.value||filtersPending.value)return;
+ toggle(row.id);
+}
 </script>
 <template><section class="training-materials">
 <el-alert v-if="error||applyError" :title="error||applyError" type="error" :closable="false"/>
 <div v-if="poolScope" class="pool-context">
  <div><strong>{{sourceLabel(source)}}</strong><span>仅供 Train</span><span>训练历史筛选：{{historyPolicyLabel}}</span></div>
  <p v-if="!hasTargetLabels">选择训练标签后，可按当前目标类别核验并冻结正式负样本。</p>
+</div>
+<div v-if="projectLabelOptions.length||selectedLabelCodes.length" class="training-label-filter" role="group" aria-label="标签筛选">
+ <div class="label-filter-head"><strong>标签筛选</strong><el-input v-model="labelSearch" size="small" clearable placeholder="搜索标签" aria-label="搜索标签"/><el-button v-if="selectedLabelCodes.length" link type="primary" size="small" :disabled="busy" @click="clearLabelFilter">清空标签</el-button><el-button v-if="filteredLabelOptions.length>16&&!labelSearch.trim()" link size="small" @click="labelsExpanded=!labelsExpanded">{{labelsExpanded?'收起':'展开全部'}}</el-button></div>
+ <div class="label-chip-list" aria-label="可选标签">
+  <button v-for="row in visibleLabelOptions" :key="row.code" type="button" class="label-filter-chip" :class="{selected:selectedLabelCodes.includes(row.code)}" :aria-pressed="selectedLabelCodes.includes(row.code)" :data-label="row.code" :disabled="busy&&!!applying" @click="toggleLabelCode(row.code)">{{row.name}}<small v-if="row.name!==row.code">{{row.code}}</small></button>
+ </div>
+ <p v-if="!projectLabelOptions.length&&selectedLabelCodes.length" class="label-filter-fallback">已选标签：{{selectedLabelCodes.join('、')}}</p>
 </div>
 <form @submit.prevent="applyFilters">
  <el-select v-if="poolAllowed&&!explicitOnly" :model-value="source" aria-label="素材来源" :title="sourceLabel(source)" :disabled="busy" @change="changeSource">
@@ -808,6 +875,18 @@ void load();
  </article>
  <el-empty v-if="!rows.length&&!busy" :description="error?'素材加载失败，请重试':'当前筛选条件下没有素材'"/>
 </div>
+<div v-else-if="useMaterialCards" v-loading="busy" class="training-material-gallery el-table__body-wrapper" aria-label="训练素材卡片">
+ <article v-for="row in rows" :key="row.id" class="material-pick-card el-table__row" :class="{chosen:isSelected(row.id),disabled:row.selectable===false}" @click="onCardClick($event,row)">
+  <div class="material-card-media"><MaterialPreview :image="row" :project-id="projectId" framed openable :show-boxes="false" @open="previewRow=row"/></div>
+  <div class="material-card-title"><el-checkbox :aria-label="`选择 ${row.filename||row.id}`" :model-value="isSelected(row.id)" :disabled="busy||!rowsCurrent||(reference?(!edit||!membershipReady||!members.includes(row.id)):row.selectable===false)" @change="toggle(row.id)"/><strong :title="row.filename||row.id">{{row.filename||row.id}}</strong></div>
+  <div class="material-card-tags"><el-tag size="small" type="info" effect="plain">{{annotationLabels[row.annotation_state]||row.annotation_state||'标注待核验'}}</el-tag><span v-if="row.annotation_state!=='confirmed_empty'||row.box_count!==0">{{row.box_count ?? '—' }} 框</span><el-tag v-if="row.sample_role" size="small" effect="plain">{{roleLabels[row.sample_role]||row.sample_role}}</el-tag><el-tag v-if="isSelected(row.id)" size="small" type="success" effect="plain">已选</el-tag><span v-if="(row.labels||[]).length" class="material-card-labels">标签：{{ (row.labels||[]).slice(0,4).map(labelDisplay).join('、') }}{{ (row.labels||[]).length>4?'…':'' }}</span></div>
+  <small v-if="row.testReason" class="history-block">{{row.testReason}}</small>
+  <small v-else-if="row.selectable===false" class="history-block">{{row.training_usage?.excluded?'当前范围受训练历史限制':'当前素材不符合本次训练资格'}}</small>
+  <small v-else-if="row.training_usage?.training_task_count!=null&&row.training_usage?.state!=='unknown'">本算法已使用 {{row.training_usage.training_task_count}} 次<template v-if="row.training_usage.possible_training_task_count>0"> · 可能使用 {{row.training_usage.possible_training_task_count}} 次</template></small>
+  <small v-else class="history-block">历史证据待核验</small>
+ </article>
+ <el-empty v-if="!rows.length&&!busy" :description="error?'素材加载失败，请重试':'当前筛选条件下没有素材'"/>
+</div>
 <el-table v-else :data="rows" v-loading="busy" size="small" max-height="480" :empty-text="busy ? '正在加载素材' : error ? '素材加载失败，请重试' : '当前筛选条件下没有素材'"><el-table-column label="选择" width="70"><template #default="{row}"><el-checkbox :aria-label="`选择 ${row.filename||row.id}`" :model-value="isSelected(row.id)" :disabled="busy||!rowsCurrent||(reference?(!edit||!membershipReady||!members.includes(row.id)):row.selectable===false)" @change="toggle(row.id)"/></template></el-table-column><el-table-column label="预览" width="110"><template #default="{row}"><img v-if="row.thumbnail_url" :src="row.thumbnail_url" loading="lazy" :alt="row.filename||row.name" style="width:80px;height:60px;object-fit:contain"/></template></el-table-column><el-table-column label="素材" prop="filename" min-width="160" show-overflow-tooltip/><el-table-column label="正式标注"><template #default="{row}">{{annotationLabels[row.annotation_state]||row.annotation_state||'待核验'}}</template></el-table-column><el-table-column label="标注框" prop="box_count"/><el-table-column label="正式角色"><template #default="{row}">{{roleLabels[row.sample_role]||row.sample_role||'待核验'}}</template></el-table-column><el-table-column label="训练历史" min-width="140"><template #default="{row}"><template v-if="row.training_usage && row.training_usage.state!=='unknown' && row.training_usage.training_task_count != null">本算法已使用 {{row.training_usage.training_task_count}} 次<span v-if="row.training_usage.possible_training_task_count != null && row.training_usage.possible_training_task_count > 0"> · 可能使用 {{row.training_usage.possible_training_task_count}} 次</span></template><span v-else>历史证据待核验</span><small v-if="row.testReason||row.training_usage?.excluded" class="history-block">{{row.testReason||'当前范围受训练历史限制'}}</small></template></el-table-column></el-table><footer><nav class="picker-pagination" aria-label="素材分页"><el-button :disabled="busy||!canPageLoadedScope||displayPage<=1" @click="page=displayPage-1;load()">上一页</el-button><span>第 {{displayPage}} 页<template v-if="listState==='failed'">（上次成功页）</template></span><el-button :disabled="busy||!canPageLoadedScope||!hasNext" @click="page=displayPage+1;load()">下一页</el-button></nav><el-button :disabled="localBusy" @click="emit('cancel')">取消</el-button><el-button type="primary" :loading="applying" :disabled="busy||!staleSelectionReady||(!count&&!frozenEntries.length&&!poolOnly&&!positiveOnly&&!explicitOnly)" @click="confirm">{{confirmLabel}}</el-button></footer> <el-dialog v-model="selectedPanel"  :title="reference?'本页冻结成员':'已选素材'" width="min(680px,95vw)" append-to-body>
   <el-table v-if="reference" :data="rows.filter(row=>members.includes(row.id))" row-key="id" size="small" max-height="360" empty-text="当前页没有冻结成员">
    <el-table-column prop="filename" label="素材" min-width="220" show-overflow-tooltip/>
@@ -827,6 +906,9 @@ void load();
  <el-dialog :model-value="!!replacementPrompt" title="替换已冻结的选材范围" width="min(600px,95vw)" append-to-body :close-on-click-modal="false" @close="cancelReplacement">
   <p>{{replacementPromptDetails}}</p>
   <template #footer><el-button :disabled="busy" @click="cancelReplacement">保留原范围</el-button><el-button type="primary" :loading="busy" :disabled="busy" @click="confirmReplacement">确认替换并重新冻结</el-button></template>
+ </el-dialog>
+ <el-dialog :model-value="!!previewRow" title="查看素材" width="min(960px,94vw)" append-to-body @update:model-value="(value:boolean)=>{if(!value)previewRow=null}">
+  <MaterialPreview v-if="previewRow" :image="previewRow" :project-id="projectId" full/>
  </el-dialog>
 </section></template>
 <style scoped>
@@ -878,4 +960,27 @@ form>.el-select,form>.negative-category-select{width:150px;max-width:100%}
  .training-pool-gallery{grid-template-columns:repeat(auto-fill,minmax(min(100%,140px),1fr));max-height:50vh}
  .picker-pagination{flex-basis:100%}
 }
+.training-label-filter{display:grid;gap:8px;padding:10px;margin:0 0 10px;border:1px solid var(--ui-border);border-radius:var(--ui-radius-control);background:var(--workspace-surface)}
+.label-filter-head{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px}
+.label-filter-head strong{font-size:13px}
+.label-filter-head :deep(.el-input){width:min(220px,100%)}
+.label-chip-list{display:flex;flex-wrap:wrap;gap:6px}
+.label-filter-chip{display:inline-flex;align-items:center;gap:4px;min-height:28px;padding:3px 10px;border:1px solid var(--ui-border);border-radius:14px;background:var(--ui-surface);color:var(--ui-text-secondary);font:inherit;font-size:12px;cursor:pointer}
+.label-filter-chip small{font-size:10px;color:var(--workspace-muted)}
+.label-filter-chip:hover:enabled{border-color:var(--ui-control-hover-border);background:var(--ui-action-neutral-hover)}
+.label-filter-chip.selected{border-color:var(--ui-primary);background:var(--ui-primary-soft);color:var(--ui-primary-strong);font-weight:600}
+.label-filter-chip:focus-visible{outline:2px solid var(--ui-focus);outline-offset:2px}
+.label-filter-chip:disabled{cursor:default;opacity:.65}
+.label-filter-fallback{margin:0;font-size:12px;color:var(--workspace-muted)}
+.training-material-gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,170px),1fr));gap:10px;max-height:min(52vh,480px);overflow:auto;padding:3px;--media-frame:4 / 3}
+.material-pick-card{display:grid;gap:6px;align-content:start;min-width:0;padding:8px;border:1px solid var(--ui-border-soft);border-radius:var(--ui-radius-control);background:var(--ui-surface);cursor:pointer;transition:border-color var(--ui-motion-fast) var(--ui-ease),box-shadow var(--ui-motion-fast) var(--ui-ease)}
+.material-pick-card:not(.chosen):hover{border-color:var(--ui-control-hover-border)}
+.material-pick-card.chosen{border-color:var(--ui-primary);background:var(--workspace-surface);box-shadow:0 0 0 1px var(--ui-primary)}
+.material-pick-card.disabled{cursor:default;opacity:.78}
+.material-card-media{min-width:0}
+.material-card-title{display:flex;align-items:center;gap:4px;min-width:0}
+.material-card-title strong{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px}
+.material-card-tags{display:flex;flex-wrap:wrap;align-items:center;gap:4px;font-size:11px;color:var(--ui-text-secondary)}
+.material-pick-card small{font-size:11px;line-height:1.45;overflow-wrap:anywhere}
+.material-pick-card .el-empty{grid-column:1/-1}
 </style>

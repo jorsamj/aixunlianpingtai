@@ -4,6 +4,9 @@ declare module '*static/modules/training-draft.js' { export function trainingCon
  export function trainingInheritedActual(algorithm?:any,versionId?:string):Record<string,any>;
  export function trainingBaseVersionFromAlgorithm(algorithm?:any):any;
  export function trainingDraftToRequest(draft:any,parameters?:any):any;
+ export const TRAINING_IMGSZ_SOURCES: readonly ('default'|'preset'|'inherited'|'user'|'unknown')[];
+ export function normalizeTrainingImgszSource(value?:any,fallback?:string):string;
+ export function trainingImgszSourceLabel(value?:any):string;
  export const frozenRevisionKeys: readonly ('repository_revision'|'annotation_revision'|'usage_revision'|'negative_pool_revision'|'negative_confirmation_revision')[];
  export function frozenEdit(parent:{selection_ref:string;count:number},revision:object):any;
  export function frozenEditKey(actor:string,project:string,identity:Record<string,unknown>,role:string,kind:string):string;
@@ -26,6 +29,7 @@ declare module '*static/modules/training-submit.js' {
  export function validateTrainingDevice(draft:any,devices?:any[],target?:any):any;
  export function trainingModePreset(mode:string,hasPrevious?:boolean):any;
  export function trainingModePresetFrom(mode:string,hasPrevious?:boolean,serverPresets?:any):any;
+ export function trainingEffectiveImgsz(options?:any):number;
  export function buildTrainingStartPayload(options:any):any;
  export function validateTrainingCreatedResponse(body:any,taskId?:string,identity?:any):any;
 }

@@ -1,0 +1,365 @@
+import {test,expect,type Page} from '@playwright/test';
+import {mkdir} from 'node:fs/promises';
+import {resolve} from 'node:path';
+
+const evidenceDir=resolve('../artifacts/test-runs/clr4-train');
+const actorKey=JSON.stringify(['local','测试']);
+const receiptScope=JSON.stringify(['training-v2',actorKey,'p','a','','','','']);
+const draftKey='native-training:'+JSON.stringify([receiptScope,'']);
+const revision={repository_revision:1,annotation_revision:1,usage_revision:1,negative_pool_revision:1,negative_confirmation_revision:1};
+const svg=(width:number,height:number,label:string)=>`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><rect width="100%" height="100%" fill="#e5e7eb"/><text x="12" y="34" font-size="18" fill="#334155">${label}</text></svg>`;
+
+const summary={...revision,requested_count:2,matched_count:2,eligible_count:2,pending_annotation_count:0,positive_label_codes:['smoke'],selection_validation:{...revision,requested_count:2,eligible_count:2,excluded_count:0,unknown_count:0}};
+const seededTrain={ids:['img1','img2'],count:2,summary,revision};
+type Fixture={optionsGate?:Promise<void>;assetGate?:Promise<void>;baseGate?:Promise<void>;benchmarkGate?:Promise<void>;benchmarkFailure?:boolean;benchmarkSuccess?:boolean;recovery?:{get?:(n:number)=>any;release?:(n:number)=>any};seedPending?:string;seedDraft?:any;rows?:any[]};
+
+async function mountVue(page:Page,fixture:Fixture={}){
+ let optionsCalls=0,posts=0,startBodies:any[]=[],recoveryGets=0,recoveryReleases=0,pageBodies:any[]=[],freezes=0,benchmarkCalls=0;
+ const rows=fixture.rows||[
+  {id:'img1',filename:'img1.jpg',width:320,height:200,thumbnail_url:'/api/v62/projects/p/training-materials/img1/thumbnail',annotation_state:'annotated',box_count:2,selectable:true,labels:['smoke']},
+  {id:'img2',filename:'long-file-name-for-material-card-layout-check.jpg',width:200,height:320,thumbnail_url:'/api/v62/projects/p/training-materials/img2/thumbnail',annotation_state:'confirmed_empty',box_count:0,selectable:true,labels:['fire']},
+ ];
+ const asset={id:'a',name:'CL-R4 专用训练算法名称布局验证',algorithm_type:'yolo_ultralytics',source_type:'local',versions:[]};
+ await page.route('**/app/**',route=>{
+  const path=new URL(route.request().url()).pathname.slice(5)||'index.html';
+  return route.fulfill({path:resolve('../static/vue-app',path),contentType:path.endsWith('.js')?'text/javascript':path.endsWith('.css')?'text/css':'text/html'});
+ });
+ await page.route('**/api/**',async route=>{
+  const req=route.request(),url=new URL(req.url()),path=url.pathname,data=req.postDataJSON?.();
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,provider:'local',user:{username:'测试'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'CL-R4 隔离项目'}]});
+  if(path==='/api/v12/projects/p/algorithms/a'){
+   if(fixture.assetGate)await fixture.assetGate;
+   return route.fulfill({json:{ok:true,algorithm:asset}});
+  }
+  if(path.endsWith('/base-resolution')){
+   if(fixture.baseGate)await fixture.baseGate;
+   return route.fulfill({json:{ok:true,project_id:'p',algorithm_id:'a',latest_version:null,latest_trainable_version:null,effective_base_version:null,blocked_reason:'NO_HISTORY',latest_block_detail:'',unorderable_version_ids:[],version_count:0,creation_base:{allowed:true,version_id:'',code:'',message:'',solution:''}}});
+  }
+  if(path.endsWith('/pretrained-bases'))return route.fulfill({json:{ok:true,items:[]}});
+  if(path.endsWith('/benchmark-reuse')){
+   benchmarkCalls++;
+   if(fixture.benchmarkGate)await fixture.benchmarkGate;
+   if(fixture.benchmarkFailure&&benchmarkCalls===1)return route.fulfill({status:503,json:{detail:'隔离基准服务暂不可用'}});
+   return route.fulfill({json:fixture.benchmarkSuccess?{available:true,reason:'可复用当前固定 Test 基准',source_version_id:'ver-1',test_image_count:12}:{available:false,reason:'首次训练无历史基准'}});
+  }
+  if(path==='/api/training_options'){
+   optionsCalls++;
+   if(fixture.optionsGate)await fixture.optionsGate;
+   return route.fulfill({json:{targets:[{id:'cpu',name:'隔离CPU',type:'local',framework:'ultralytics',status:'ready',algorithms:[{key:'yolo_detect',name:'Ultralytics Detect',base_model:'yolo11n.pt',default_epochs:150,default_imgsz:640,default_batch:8}],base_models:[{value:'yolo11n.pt',model_status:'FOUND',trainable:true,public_mother_eligible:true,source:'upload'}]}],
+    training_presets:{revision:'clr4-preset-1',modes:{quick:{first:{epochs:12,imgsz:544},iteration:{epochs:7,imgsz:576}}}}}});
+  }
+  if(path==='/api/v62/training-devices')return route.fulfill({json:{ok:true,recommended:'cpu',options:[{id:'auto',label:'自动',available:true},{id:'cpu',label:'隔离CPU',available:true}]}});
+  if(path==='/api/system/recommendation')return route.fulfill({json:{device:'cpu',batch:1,workers:0}});
+  if(path==='/api/system/version')return route.fulfill({json:{version:'42.24.615'}});
+  if(path==='/api/v12/projects/p/labels')return route.fulfill({json:{items:[{code:'smoke',display_name:'烟雾'},{code:'fire',display_name:'火焰'},{code:'defect',display_name:'缺陷'}]}});
+  if(path.endsWith('/thumbnail'))return route.fulfill({body:svg(320,200,'thumb'),contentType:'image/svg+xml'});
+  if(path.endsWith('/transfer-plan'))return route.fulfill({json:{ok:true,preview:{resolved_strategy:'mapped_transfer',requested_strategy:'auto',explanation:'',mapped_class_count:0,new_class_count:1,plan_digest:'clr4-plan',source:{label:'母模型',asset_id:'pt-fixture',nc:2},target:{nc:1},classes:[{target_class_id:0,target_code:'smoke',target_output_name:'smoke',source_class_id:null,source_name:null,status:'newly_initialized',decision:'unmatched'}],source_classes:[{class_id:0,name:'smoke'}]}}});
+  if(path.endsWith('/revision'))return route.fulfill({json:revision});
+  if(path.endsWith('/page')||path.endsWith('/role-page')){
+   pageBodies.push(data||{});
+   if(data?.query==='failed read')return route.fulfill({status:503,json:{detail:'隔离素材读取失败'}});
+   return route.fulfill({json:{...revision,items:rows,page:1,page_size:40,has_next:false,total:rows.length}});
+  }
+  if(path.endsWith('/selection-reference')){
+   freezes++;
+   return route.fulfill({json:{selection_ref:'clr4-ref-'+freezes,count:data?.labels?.length?2:rows.length,role:'train'}});
+  }
+  if(path.endsWith('/selection-summary')){
+   const count=data?.image_ids?.length||Number(data?.train_selection_ref?2:0)||2;
+   return route.fulfill({json:{...revision,requested_count:count,matched_count:count,eligible_count:count,pending_annotation_count:0,positive_label_codes:['smoke'],selection_reference:Boolean(data?.train_selection_ref||data?.test_selection_ref),selection_validation:{...revision,requested_count:count,eligible_count:count,excluded_count:0,unknown_count:0}}});
+  }
+  if(path.endsWith('/selection-membership'))return route.fulfill({json:{items:data?.image_ids||[]}});
+  if(path.endsWith('/compatibility'))return route.fulfill({json:{compatible:true,issue_count:0,issue_counts:{},material_revision:1,annotation_revision:1}});
+  if(path.endsWith('/train/start')){
+   posts++;startBodies.push(data);
+   return route.fulfill({status:202,json:{ok:true,task:{task_id:data.task_id,project_id:'p',kind:'TRAINING',task_type:'TRAINING',status:'QUEUED',algorithm_id:'a'}}});
+  }
+  if(path.includes('/training-create-recovery/')){
+   const taskId=path.split('/').pop()||'';
+   if(path.endsWith('/release')){
+    recoveryReleases++;
+    const value=fixture.recovery?.release?.(recoveryReleases)??{ok:true,project_id:'p',algorithm_id:'a',task_id:taskId,state:'released',can_clear_pending:true,reuse_task_id:false,message:'原创建身份已退役，可以重新创建训练任务'};
+    if(value instanceof Error)throw value;
+    if(value?.abort)return route.abort('connectionreset');
+    return route.fulfill({json:value});
+   }
+   recoveryGets++;
+   const value=fixture.recovery?.get?.(recoveryGets)??{ok:true,project_id:'p',algorithm_id:'a',task_id:taskId,state:'not_created',can_clear_pending:false,release_required:true,reuse_task_id:false,message:'后端未发现原任务，但必须先完成未创建身份解除'};
+   if(value instanceof Error)throw value;
+   return route.fulfill({status:value?.status||200,json:value?.body??value});
+  }
+  return route.fulfill({status:404,json:{detail:'unexpected '+path}});
+ });
+ if(fixture.seedPending){
+  await page.addInitScript(([key,value])=>sessionStorage.setItem(key,value),['training-create-pending:'+receiptScope,JSON.stringify({projectId:'p',algorithmId:'a',taskId:fixture.seedPending})]);
+ }
+ if(fixture.seedDraft){
+  await page.addInitScript(([key,value])=>{if(!sessionStorage.getItem(key))sessionStorage.setItem(key,value)},[draftKey,JSON.stringify(fixture.seedDraft)]);
+ }
+ return {
+  get optionsCalls(){return optionsCalls},get posts(){return posts},get startBodies(){return startBodies},get pageBodies(){return pageBodies},
+  get recoveryGets(){return recoveryGets},get recoveryReleases(){return recoveryReleases},
+ };
+}
+
+test.beforeAll(async()=>{await mkdir(evidenceDir,{recursive:true});});
+
+test('CL-R4 TRAIN-T01/T02/T03/T06/T09/T10 dialog opens before slow regions and protects pending receipt',async({page},info)=>{
+ let releaseOptions!:()=>void;const optionsGate=new Promise<void>(resolve=>{releaseOptions=resolve});
+ let releaseAsset!:()=>void;const assetGate=new Promise<void>(resolve=>{releaseAsset=resolve});
+ const f=await mountVue(page,{optionsGate,assetGate});
+ await page.goto('/app/#/projects/p/training/create?algorithm=a&dialog=1');
+ const dialog=page.getByRole('dialog',{name:'创建训练任务',exact:true});
+ await expect(dialog).toBeVisible();
+ await expect(dialog.getByRole('region',{name:'模型与训练资源'})).toBeVisible();
+ await expect(dialog.locator('[data-region="resources"]')).toContainText('正在读取训练资源');
+ await expect(dialog.locator('[data-region="asset"]')).toContainText('正在读取算法身份');
+ await expect(dialog.getByRole('button',{name:'下一步',exact:true})).toBeVisible();
+ await expect(dialog.getByRole('button',{name:'下一步',exact:true})).toBeDisabled();
+ await page.screenshot({path:resolve('../artifacts/test-runs/clr4-train/vue-clr4-01-loading-partial.png'),animations:'disabled'});
+ await expect(dialog.getByRole('button',{name:'取消',exact:true})).toBeEnabled();
+ expect(f.posts).toBe(0);
+ releaseAsset();releaseOptions();
+ await expect(dialog.getByRole('region',{name:'模型与训练资源'})).toContainText('隔离CPU');
+ await expect(dialog.locator('.training-identity')).toContainText('CL-R4 专用训练算法名称布局验证');
+ expect(f.optionsCalls).toBe(1);
+ await page.screenshot({path:resolve('../artifacts/test-runs/clr4-train/vue-clr4-02-loaded.png'),animations:'disabled'});
+});
+
+test('CL-R4 TRAIN-T05/T08 optional benchmark failure stays local, retries, and keeps user edits',async({page})=>{
+ let releaseBenchmark!:()=>void;const benchmarkGate=new Promise<void>(resolve=>{releaseBenchmark=resolve});
+ const f=await mountVue(page,{benchmarkGate,benchmarkFailure:true,benchmarkSuccess:true});
+ await page.goto('/app/#/projects/p/training/create?algorithm=a&dialog=1');
+ const dialog=page.getByRole('dialog',{name:'创建训练任务',exact:true});
+ await expect(dialog.getByRole('region',{name:'模型与训练资源'})).toContainText('隔离CPU');
+ await dialog.getByRole('button',{name:'2 训练方案',exact:true}).click();
+ await expect(dialog.locator('[data-region="benchmark"]')).toContainText('正在读取固定 Test 基准');
+ const priority=dialog.locator('.el-form-item').filter({hasText:'队列优先级'}).getByRole('spinbutton');
+ await priority.fill('51');
+ await priority.press('Tab');
+ await expect(dialog.locator('[data-mode="quick"]')).toBeEnabled();
+ releaseBenchmark();
+ await expect(dialog.locator('[data-region="benchmark"]')).toContainText('隔离基准服务暂不可用');
+ await expect(priority).toHaveValue('51');
+ await expect(dialog.getByRole('button',{name:'下一步',exact:true})).toBeEnabled();
+ await dialog.locator('[data-region="benchmark"]').getByRole('button').click();
+ await expect(dialog.locator('[data-region="benchmark"]')).toHaveCount(0);
+ await expect(dialog.getByRole('checkbox',{name:/复用当前版本基准 Test/})).toBeEnabled();
+ await expect(priority).toHaveValue('51');
+ await dialog.getByRole('button',{name:'3 确认创建',exact:true}).click();
+ await expect(dialog.getByRole('button',{name:'核验并创建训练',exact:true})).toBeEnabled();
+ expect(f.posts).toBe(0);
+});
+
+test('CL-R4 TRAIN-T01/T06 closing an initializing dialog aborts late reads and stays closed',async({page})=>{
+ let releaseOptions!:()=>void;const optionsGate=new Promise<void>(resolve=>{releaseOptions=resolve});
+ await mountVue(page,{optionsGate});
+ await page.goto('/app/#/projects/p/training/create?algorithm=a&dialog=1');
+ const dialog=page.getByRole('dialog',{name:'创建训练任务',exact:true});
+ await expect(dialog).toBeVisible();
+ await expect(dialog.locator('[data-region="resources"]')).toContainText('正在读取训练资源');
+ await dialog.getByRole('button',{name:'取消',exact:true}).click();
+ await expect(dialog).toBeHidden();
+ releaseOptions();
+ await page.waitForTimeout(150);
+ await expect(dialog).toHaveCount(0);
+});
+
+test('CL-R4 TRAIN-T11/T12/T13/T14/T15/T16/T17/T18/T19/T21 material actions, cards and flat multi-label filtering',async({page},info)=>{
+ const f=await mountVue(page);
+ await page.goto('/app/#/projects/p/training/create?algorithm=a&dialog=1');
+ const dialog=page.getByRole('dialog',{name:'创建训练任务',exact:true});
+ const trainButton=dialog.getByRole('button',{name:/选择训练素材.*正样本组/});
+ await expect(trainButton).toBeVisible();
+ await expect(dialog.getByRole('button',{name:/上一版本训练素材/})).toHaveCount(0);
+ await expect(dialog.getByRole('button',{name:/从公共池添加负样本/})).toBeVisible();
+ await page.screenshot({path:resolve('../artifacts/test-runs/clr4-train/vue-clr4-03-material-actions.png'),animations:'disabled'});
+ await trainButton.click();
+ const picker=page.locator('.training-materials');
+ await expect(picker).toBeVisible();
+ const labels=picker.locator('.training-label-filter');
+ await expect(labels).toBeVisible();
+ await labels.locator('[data-label="smoke"]').click();
+ await expect.poll(()=>f.pageBodies.at(-1)?.labels).toEqual(['smoke']);
+ await labels.locator('[data-label="fire"]').click();
+ await labels.locator('[data-label="defect"]').click();
+ await expect.poll(()=>f.pageBodies.at(-1)?.labels).toEqual(['smoke','fire','defect']);
+ await expect(labels).toBeVisible();
+ await expect(labels.locator('[data-label="smoke"]')).toHaveAttribute('aria-pressed','true');
+ await expect(labels.locator('[data-label="fire"]')).toHaveAttribute('aria-pressed','true');
+ await expect(labels.locator('[data-label="defect"]')).toHaveAttribute('aria-pressed','true');
+ const cards=picker.locator('.training-material-gallery article');
+ await expect(cards).toHaveCount(2);
+ await expect(cards.first().getByRole('img')).toHaveJSProperty('naturalWidth',320);
+ await expect(cards.first()).toContainText('烟雾');
+ const firstCheckbox=picker.getByRole('checkbox',{name:'选择 img1.jpg',exact:true});
+ await cards.first().locator('label.el-checkbox').click();
+ await expect(cards.first()).toHaveClass(/chosen/);
+ await expect(firstCheckbox).toBeChecked();
+ await cards.first().getByRole('button',{name:'预览 img1.jpg'}).click();
+ const preview=page.getByRole('dialog',{name:'查看素材',exact:true});
+ await expect(preview).toBeVisible();
+ await expect(firstCheckbox).toBeChecked();
+ await page.keyboard.press('Escape');
+ await expect(preview).toBeHidden();
+ await expect(firstCheckbox).toBeChecked();
+ await page.screenshot({path:resolve('../artifacts/test-runs/clr4-train/vue-clr4-04-material-cards-labels.png'),animations:'disabled'});
+ await labels.getByRole('button',{name:'清空标签'}).click();
+ await expect.poll(()=>f.pageBodies.at(-1)?.labels).toEqual([]);
+ await expect(firstCheckbox).toBeChecked();
+ await picker.getByRole('button',{name:'确认选择',exact:true}).click();
+ await expect(picker).toBeHidden();
+ await expect(trainButton).toContainText('1 张');
+ await expect(dialog.getByLabel('训练素材数量汇总')).toContainText('正样本 1 张');
+});
+
+test('CL-R4 TRAIN-T26/T29/T30/T33/T39/T41/T42/T44/T45/T46 modes, manual 640 consistency and final confirmation',async({page},info)=>{
+ const f=await mountVue(page,{seedDraft:{
+  draft:{algorithmId:'a',trainingMode:'full',history_policy:'new_for_algorithm',materialIds:['img1','img2'],newLabelCodes:['smoke'],config:{model:'yolo11n.pt',imgsz:640},imgszSource:'user',resource:{device:'cpu'}},
+  train:seededTrain,positive:{ids:['img1','img2'],count:2},negative:{ids:[],count:0},test:{ids:[],count:0},
+ }});
+ await page.goto('/app/#/projects/p/training/create?algorithm=a&dialog=1');
+ const dialog=page.getByRole('dialog',{name:'创建训练任务',exact:true});
+ await dialog.getByRole('button',{name:'2 训练方案',exact:true}).click();
+ await expect(dialog.locator('[data-mode="full"]')).toBeVisible();
+ for(const mode of ['quick','full','complex','custom'])await expect(dialog.locator(`[data-mode="${mode}"]`)).toBeVisible();
+ await expect(dialog.locator('[data-mode="quick"]')).toContainText('Epochs 12');
+ await expect(dialog.locator('[data-mode="quick"]')).toContainText('图像尺寸 544');
+ await expect(dialog.locator('[data-param="图像尺寸"]')).toContainText('640 px');
+ await expect(dialog.locator('[data-param="图像尺寸"]')).toContainText('用户设置');
+ await page.screenshot({path:resolve('../artifacts/test-runs/clr4-train/vue-clr4-05-mode-cards-params.png'),animations:'disabled'});
+ await dialog.locator('.training-key-params').scrollIntoViewIfNeeded();
+ await page.screenshot({path:resolve('../artifacts/test-runs/clr4-train/vue-clr4-05b-key-params.png'),animations:'disabled'});
+ // manual 640 survives switching to quick/full; reset follows the active preset
+ await dialog.locator('[data-mode="quick"]').click();
+ await expect(dialog.locator('[data-param="图像尺寸"]')).toContainText('640 px');
+ await expect(dialog.locator('[data-param="Epochs"]')).toContainText('12');
+ await dialog.locator('[data-param="图像尺寸"]').getByRole('button',{name:'恢复默认'}).click();
+ await expect(dialog.locator('[data-param="图像尺寸"]')).toContainText('544 px');
+ await expect(dialog.locator('[data-param="图像尺寸"]')).toContainText('训练方案');
+ await dialog.locator('[data-mode="custom"]').click();
+ const sizeInput=dialog.locator('.imgsz-field input').first();
+ await sizeInput.fill('640');
+ await sizeInput.blur();
+ await expect(dialog.locator('[data-param="图像尺寸"]')).toContainText('640 px');
+ await expect(dialog.locator('[data-param="图像尺寸"]')).toContainText('用户设置');
+ await dialog.locator('[data-mode="full"]').click();
+ await expect(dialog.locator('[data-param="图像尺寸"]')).toContainText('640 px');
+ await expect(dialog.locator('[data-param="图像尺寸"]')).toContainText('用户设置');
+ // step 3 final confirmation: no POST before explicit confirm, cancel keeps draft
+ await dialog.getByRole('button',{name:'3 确认创建',exact:true}).click();
+ const submit=dialog.getByRole('button',{name:'核验并创建训练',exact:true});
+ await submit.click();
+ const confirmation=page.getByRole('dialog',{name:'确认本次训练',exact:true});
+ await expect(confirmation).toBeVisible();
+ await expect(confirmation).toContainText('640 px（用户设置）');
+ await expect(confirmation).toContainText('CL-R4 隔离项目');
+ await expect(confirmation).toContainText('Epochs');
+ await expect(confirmation).toContainText('素材冻结引用');
+ expect(f.posts).toBe(0);
+ await page.screenshot({path:resolve('../artifacts/test-runs/clr4-train/vue-clr4-06-final-confirmation.png'),animations:'disabled'});
+ await confirmation.getByRole('button',{name:'返回修改',exact:true}).click();
+ await expect(confirmation).toBeHidden();
+ expect(f.posts).toBe(0);
+ // T45: changing the draft after the first confirmation requires a fresh confirmation.
+ await dialog.getByRole('button',{name:'2 训练方案',exact:true}).click();
+ const priority=dialog.locator('.el-form-item').filter({hasText:'队列优先级'}).getByRole('spinbutton');
+ await priority.fill('51');
+ await priority.press('Tab');
+ await dialog.getByRole('button',{name:'3 确认创建',exact:true}).click();
+ // Re-open, verify changed priority, then double click confirm: only one POST with explicit 640
+ await submit.click();
+ await expect(confirmation).toBeVisible();
+ await expect(confirmation.locator('dt').filter({hasText:'队列优先级'}).locator('xpath=following-sibling::dd[1]')).toContainText('51');
+ expect(f.posts).toBe(0);
+ const confirm=confirmation.getByRole('button',{name:'确认核验并创建',exact:true});
+ await confirm.click();
+ await confirm.click({force:true}).catch(()=>undefined);
+ await expect.poll(()=>f.posts).toBe(1);
+ expect(f.startBodies).toHaveLength(1);
+ expect(f.startBodies[0].imgsz).toBe(640);
+ expect(f.startBodies[0].training_mode).toBe('full');
+ expect(f.startBodies[0].queue_priority).toBe(51);
+});
+
+test('CL-R4 TRAIN-T42/T44 independent page shows confirmation and cancel sends zero POST',async({page})=>{
+ const f=await mountVue(page,{seedDraft:{
+  draft:{algorithmId:'a',trainingMode:'quick',history_policy:'new_for_algorithm',materialIds:['img1','img2'],newLabelCodes:['smoke'],config:{model:'yolo11n.pt'},resource:{device:'cpu'}},
+  train:seededTrain,positive:{ids:['img1','img2'],count:2},negative:{ids:[],count:0},test:{ids:[],count:0},
+ }});
+ await page.goto('/app/#/projects/p/training/create?algorithm=a');
+ const submit=page.getByRole('button',{name:'核验并创建训练',exact:true});
+ await expect(submit).toBeVisible();
+ await submit.click();
+ const confirmation=page.getByRole('dialog',{name:'确认本次训练',exact:true});
+ await expect(confirmation).toBeVisible();
+ expect(f.posts).toBe(0);
+ await confirmation.getByRole('button',{name:'返回修改',exact:true}).click();
+ await expect(confirmation).toBeHidden();
+ expect(f.posts).toBe(0);
+});
+
+test('CL-R4 TRAIN-T51/T53/T54/T55/T57 not_created recovery shows explicit release then allows a new planned id without auto POST',async({page},info)=>{
+ const oldTask='train_'+'a'.repeat(32);
+ const f=await mountVue(page,{seedPending:oldTask,seedDraft:{
+  draft:{algorithmId:'a',trainingMode:'quick',history_policy:'new_for_algorithm',materialIds:['img1','img2'],newLabelCodes:['smoke'],config:{model:'yolo11n.pt'},resource:{device:'cpu'}},
+  train:seededTrain,positive:{ids:['img1','img2'],count:2},negative:{ids:[],count:0},test:{ids:[],count:0},
+ },recovery:{
+  get:()=>({ok:true,project_id:'p',algorithm_id:'a',task_id:oldTask,state:'not_created',can_clear_pending:false,release_required:true,reuse_task_id:false,message:'后端未发现原任务，但必须先完成未创建身份解除'}),
+  release:()=>({ok:true,project_id:'p',algorithm_id:'a',task_id:oldTask,state:'released',can_clear_pending:true,reuse_task_id:false,message:'原创建身份已退役，可以重新创建训练任务'}),
+ }});
+ await page.goto('/app/#/projects/p/training/create?algorithm=a&dialog=1');
+ const dialog=page.getByRole('dialog',{name:'创建训练任务',exact:true});
+ await expect(dialog.getByRole('button',{name:'核验原任务结果',exact:true})).toBeVisible();
+ await expect(dialog.getByRole('button',{name:'核验并创建训练',exact:true})).toHaveCount(0);
+ await dialog.getByRole('button',{name:'核验原任务结果',exact:true}).click();
+ await expect(dialog.locator('[data-training-recovery]')).toContainText('未创建（需解除）');
+ const release=dialog.getByRole('button',{name:'解除未创建记录',exact:true});
+ await expect(release).toBeVisible();
+ expect(f.recoveryGets).toBe(1);
+ expect(f.recoveryReleases).toBe(0);
+ expect(f.posts).toBe(0);
+ await page.screenshot({path:resolve('../artifacts/test-runs/clr4-train/vue-clr4-07-unknown-not-created.png'),animations:'disabled'});
+ await release.click();
+ await expect(dialog.locator('[data-training-recovery]')).toHaveCount(0);
+ await expect(dialog.locator('.el-alert--success')).toContainText('原创建身份已退役');
+ expect(f.recoveryReleases).toBe(1);
+ expect(f.posts).toBe(0);
+ await dialog.getByRole('button',{name:'2 训练方案',exact:true}).click();
+ await dialog.getByRole('button',{name:'3 确认创建',exact:true}).click();
+ await dialog.getByRole('button',{name:'核验并创建训练',exact:true}).click();
+ const confirmation=page.getByRole('dialog',{name:'确认本次训练',exact:true});
+ await confirmation.getByRole('button',{name:'确认核验并创建',exact:true}).click();
+ await expect.poll(()=>f.posts).toBe(1);
+ expect(f.startBodies[0].task_id).not.toBe(oldTask);
+ await page.screenshot({path:resolve('../artifacts/test-runs/clr4-train/vue-clr4-08-recovered-created.png'),animations:'disabled'});
+});
+
+test('CL-R4 TRAIN-T52/T56/T58/T59 in_progress keeps receipt; release response loss re-queries without resending release or training',async({page})=>{
+ const taskId='train_'+'b'.repeat(32);
+ const f=await mountVue(page,{seedPending:taskId,recovery:{
+  get:(n)=>n===1
+   ?{ok:true,project_id:'p',algorithm_id:'a',task_id:taskId,state:'in_progress',can_clear_pending:false,reuse_task_id:false,message:'训练创建仍在正式受理中，请稍后再次核验'}
+   :{ok:true,project_id:'p',algorithm_id:'a',task_id:taskId,state:'not_created',can_clear_pending:false,release_required:true,reuse_task_id:false,message:'后端未发现原任务，但必须先完成未创建身份解除'},
+  release:()=>({abort:true}),
+ }});
+ await page.goto('/app/#/projects/p/training/create?algorithm=a&dialog=1');
+ const dialog=page.getByRole('dialog',{name:'创建训练任务',exact:true});
+ await dialog.getByRole('button',{name:'核验原任务结果',exact:true}).click();
+ await expect(dialog.locator('[data-training-recovery]')).toContainText('仍在处理');
+ await expect(dialog.getByRole('button',{name:'解除未创建记录',exact:true})).toHaveCount(0);
+ await expect(dialog.getByRole('button',{name:'核验并创建训练',exact:true})).toHaveCount(0);
+ await dialog.getByRole('button',{name:'核验原任务结果',exact:true}).click();
+ await expect.poll(()=>f.recoveryGets).toBe(2);
+ const release=dialog.getByRole('button',{name:'解除未创建记录',exact:true});
+ await expect(release).toBeVisible();
+ await release.click();
+ await expect.poll(()=>f.recoveryReleases).toBe(1);
+ // release response lost: only re-query original identity, never resend release or train/start
+ await expect.poll(()=>f.recoveryGets).toBe(3);
+ await expect(dialog.locator('[data-training-recovery]')).toContainText('未创建（需解除）');
+ expect(f.recoveryReleases).toBe(1);
+ expect(f.posts).toBe(0);
+ await expect(dialog.getByRole('button',{name:'核验并创建训练',exact:true})).toHaveCount(0);
+});

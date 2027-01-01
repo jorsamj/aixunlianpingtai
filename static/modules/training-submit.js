@@ -1,5 +1,6 @@
 import {withRequestDeadline} from './api.js?v=20261021s';
 import {trainingResourceUnavailableReason} from './training-create-hydration.js?v=4226518';
+import {normalizeTrainingImgszSource} from './training-draft.js?v=42.25.628';
 
 function required(value, message) {
   if (value === null || value === undefined || String(value).trim() === '') throw new Error(message);
@@ -158,6 +159,22 @@ export function normalizeTrainingTimeLimit(value) {
   return hours;
 }
 
+export function trainingEffectiveImgsz({draft, preset, algorithm} = {}) {
+  const source = normalizeTrainingImgszSource(draft?.imgszSource, 'default');
+  const raw = Number(draft?.config?.imgsz);
+  const rawValid = Number.isInteger(raw) && raw > 0;
+  const presetSize = Number(preset?.imgsz);
+  const presetValid = Number.isInteger(presetSize) && presetSize > 0;
+  if (preset && presetValid) {
+    if (source === 'user' || source === 'unknown') return rawValid ? raw : presetSize;
+    return presetSize;
+  }
+  if (rawValid) return raw;
+  if (presetValid) return presetSize;
+  const fallback = Number(algorithm?.default_imgsz) || 640;
+  return Number.isInteger(fallback) && fallback > 0 ? fallback : 640;
+}
+
 export function buildTrainingEngineParameters({draft, target, algorithm, preset: presetOverride} = {}) {
   if (!draft) throw new Error('训练草稿尚未就绪，请关闭训练窗口后重新打开。');
   required(target?.id, '请选择可用训练资源');
@@ -174,20 +191,21 @@ export function buildTrainingEngineParameters({draft, target, algorithm, preset:
   // Presets never inherit hidden manual/advanced values from a previous custom
   // task or an old dialog session. Keep the explicitly selected mother model and precision;
   // existing optimizer, augmentation and quality defaults remain canonical here.
-  const rawSize = Number(rawConfig.imgsz);
-  // The legacy draft default is 640; a different value is an explicit user
-  // selection and must survive every predefined mode. Mode presets own epochs
-  // and fallback size, never an explicit size.
-  const explicitSize = Number.isInteger(rawSize) && rawSize > 0 && rawSize !== 640;
+  // Image size provenance is explicit metadata on the canonical draft: values that
+  // equal the default/preset (including 640/800) are never guessed as manual.
+  const imgsz = trainingEffectiveImgsz({draft, preset, algorithm});
+  if (!Number.isInteger(imgsz) || imgsz < 32 || imgsz > 4096) {
+    throw new Error('图像尺寸 imgsz 必须是 32~4096 的整数');
+  }
   // The template stage owns epochs/size/workers and the advanced values the page
   // applied from it; an explicit post-apply edit is carried by rawConfig.
   const config = preset
     ? {...rawConfig, model: rawConfig.model,
-       imgsz: explicitSize ? rawSize : preset.imgsz,
+       imgsz,
        epochs: preset.epochs,
        workers: preset.workers ?? rawConfig.workers,
        stop_threshold: .90, eval_interval: 10, eval_metric: 'map50'}
-    : rawConfig;
+    : {...rawConfig, imgsz};
   return {
     framework: target.framework === 'paddle' ? 'paddle' : 'ultralytics',
     target: target.type === 'server' ? 'remote' : 'local',
@@ -195,7 +213,7 @@ export function buildTrainingEngineParameters({draft, target, algorithm, preset:
     algorithm: algorithm.key || '',
     model: config.model || algorithm.base_model || '',
     epochs: preset?.epochs ?? config.epochs ?? (draft.baseVersionId ? 80 : (algorithm.default_epochs ?? 150)),
-    imgsz: config.imgsz ?? preset?.imgsz ?? algorithm.default_imgsz ?? 640,
+    imgsz,
     batch: integerParameter(draft.resource?.batch ?? config.batch ?? algorithm.default_batch, 8, 'Batch'),
     device: draft.resource?.device || config.device || 'auto',
     include_empty: false,

@@ -137,7 +137,7 @@ const annotationLabels: Record<string, string> = {
 </script>
 
 <template>
-  <el-button :disabled="disabled" @click="show">上一版本训练素材</el-button>
+  <el-button :disabled="disabled" :title="'沿用上版（上一版本训练素材）'" @click="show"><span aria-hidden="true">沿用上版</span><span class="workspace-sr-only">上一版本训练素材</span></el-button>
   <el-dialog align-center v-model="open" title="上一版本训练素材" width="min(960px, 94vw)" append-to-body
     :close-on-click-modal="false" :close-on-press-escape="!busy" :show-close="!busy">
     <el-alert v-if="error" :title="error" type="error" :closable="false" />

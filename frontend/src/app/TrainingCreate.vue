@@ -14,8 +14,8 @@ import TrainingCreationConfirmation from './TrainingCreationConfirmation.vue';
 import TrainingAlgorithmPicker from './TrainingAlgorithmPicker.vue';
 import {previewMatchesOutputLabels,type AdvancedOutputLabel,type TransferPreview} from './training-output-labels';
 import {removeResolvedTrainingMaterials} from '../../../static/modules/training-material-summary-runtime.js';
-import {createTrainingDraft,trainingConfigurationDefaults,trainingInheritedDefaults,trainingInheritedActual,trainingDraftToRequest} from '../../../static/modules/training-draft.js';
-import {trainingModePreset,trainingModePresetFrom,buildTrainingStartPayload,validateTrainingDevice} from '../../../static/modules/training-submit.js';
+import {createTrainingDraft,trainingConfigurationDefaults,trainingInheritedDefaults,trainingInheritedActual,trainingDraftToRequest,normalizeTrainingImgszSource,trainingImgszSourceLabel} from '../../../static/modules/training-draft.js';
+import {trainingModePreset,trainingModePresetFrom,buildTrainingStartPayload,validateTrainingDevice,trainingEffectiveImgsz} from '../../../static/modules/training-submit.js';
 import * as trainingApi from './training-api';
 import {localizedReason,verificationReasonText,verificationStatusLabel} from './verification-reasons';
 import {isDigest,readIteration,readTrainingSource,type IterationSource} from '../api/training-iteration';
@@ -42,6 +42,7 @@ const router=useRouter();
 const route=useRoute(),projectId=String(route.params.projectId),algorithmId=String(props.algorithm??(route.params.algorithmId||route.query.algorithm||''));
 const workspace=useWorkspace();
 const actorKey=workspace.actorKey;
+const projectDisplayName=computed(()=>workspace.projects?.find((row:any)=>String(row.id)===projectId)?.name||projectId);
 const sourceQuery=(key:string)=>typeof route.query[key]==='string'?String(route.query[key]):'';
 const requestedSource=sourceQuery('source_version')||sourceQuery('action')||sourceQuery('evaluation')||sourceQuery('supplement');
 const source:IterationSource|undefined=requestedSource?{projectId,algorithmId,versionId:sourceQuery('source_version'),
@@ -58,8 +59,15 @@ const pickerApply=shallowRef<AbortController|null>(null),pickerError=ref('');
 onBeforeUnmount(()=>{controller.abort();pickerApply.value?.abort()});
 const asset=ref<any>(null),targets=ref<any[]>([]),devices=ref<any[]>([]),targetId=ref(''),engineKey=ref(''),busy=ref(false),error=ref(''),notice=ref(''),ready=ref(false),picker=ref<'train'|'test'|'negative'|'robustness'|null>(null),taskId=ref(''),stage=ref('idle'),result=ref<any>(null);
 type DeviceLoadState='idle'|'loading'|'ready'|'failed'|'unavailable';
+type RegionLoadState='idle'|'loading'|'ready'|'failed';
 const deviceState=ref<DeviceLoadState>('idle'),deviceError=ref('');
+const assetState=ref<RegionLoadState>('idle'),assetError=ref('');
+const baseState=ref<RegionLoadState>('idle'),baseError=ref('');
+const optionsState=ref<RegionLoadState>('idle'),optionsError=ref('');
+const benchmarkState=ref<RegionLoadState>('idle');
+const sourceState=ref<RegionLoadState>('idle'),sourceError=ref('');
 let deviceRequestEpoch=0;
+let formInitializedEpoch=0;
 const draft=reactive(createTrainingDraft({algorithmId})),train=ref<any>({ids:[],count:0}),test=ref<any>({ids:[],count:0}),labels=ref<string[]>([]);
 type PickerSelection={ids:string[];count:number;reference?:string;summary?:any;revision?:any;positiveReference?:string;positiveCount?:number};
 const positive=ref<PickerSelection>({ids:[],count:0}),negative=ref<PickerSelection>({ids:[],count:0});
@@ -189,6 +197,35 @@ const currentVersionName=computed(()=>{
   return (asset.value?.versions||[]).find((row:any)=>String(row.id||row.version_id)===String(id))?.version_name||id;
 });
 const stageLabel=computed(()=>({idle:'草稿',checking:'正在核验',unknown:'创建结果待核验',created:'训练任务已受理'}[stage.value]||stage.value));
+const recoveryResult=ref<trainingApi.TrainingCreationRecoveryResult|null>(null);
+function recoveryStateLabel(state:string){
+ return ({created:'已创建',in_progress:'仍在处理',unknown:'结果待确认',not_created:'未创建（需解除）',released:'已解除',deleted:'已删除'} as Record<string,string>)[state]||state;
+}
+function applyRecoveryResult(result:trainingApi.TrainingCreationRecoveryResult|null){
+ if(!result)return;
+ recoveryResult.value=result;
+ if(result.state==='created'&&result.task){
+  taskId.value=String(result.task.task_id||result.receipt.taskId);
+  stage.value='created';
+  finalConfirm.value=false;
+  error.value='';
+  notice.value='';
+  return;
+ }
+ if((result.state==='released'||result.state==='deleted')&&result.canClearPending){
+  recoveryResult.value=null;
+  taskId.value='';
+  stage.value='idle';
+  finalConfirm.value=false;
+  error.value='';
+  notice.value=result.message||'原创建身份已解除，可重新确认创建。';
+  return;
+ }
+ stage.value='unknown';
+ taskId.value=result.receipt.taskId;
+ finalConfirm.value=false;
+ error.value=result.state==='deleted'?(result.message||'原训练任务已删除，但相关保护尚未解除'):'';
+}
 function baseFileName(value:any){
   const raw=String(value||'').trim();
   return raw?raw.split(/[\\/]/).pop()||'':'';
@@ -265,37 +302,97 @@ const inheritedActual=computed<Record<string,any>>(()=>trainingInheritedActual(a
 const parameterSources=computed(()=>{
   const custom=draft.trainingMode==='custom';
   const origin=(value:any,inherited:any)=>!custom?'平台预设':(inherited!==undefined&&inherited===value?'继承基座':'用户设置');
+  const effectiveEpochs=preset.value?.epochs??draft.config.epochs??(draft.baseVersionId?80:150);
+  const effectiveSize=validImageSize(draft.config.imgsz)?Number(draft.config.imgsz):(validImageSize(preset.value?.imgsz)?Number(preset.value?.imgsz):640);
   return [
     {label:'精度',value:String(draft.config.precision||'auto'),source:!custom?'平台预设':(String(draft.config.precision||'auto')==='auto'?'Worker 自动解析':'用户设置')},
     {label:'AMP',value:draft.config.amp?'开启':'关闭',source:origin(draft.config.amp,inheritedDefaults.value.amp)},
-    {label:'图像尺寸',value:String(draft.config.imgsz),source:origin(draft.config.imgsz,inheritedDefaults.value.imgsz)},
-    {label:'Epochs',value:String(draft.config.epochs),source:origin(draft.config.epochs,inheritedDefaults.value.epochs)},
+    {label:'图像尺寸',value:String(effectiveSize),source:imgszSourceLabel.value},
+    {label:'Epochs',value:String(effectiveEpochs),source:origin(effectiveEpochs,inheritedDefaults.value.epochs)},
     {label:'基座历史精度',value:String(inheritedActual.value.effective_precision||inheritedActual.value.runtime_precision||inheritedActual.value.precision||'未取得'),source:'继承基座（历史 actual）'},
     {label:'基座历史 epochs',value:String(inheritedActual.value.epochs??'未取得'),source:'继承基座（历史 actual）'},
   ];
 });
 const target=computed(()=>targets.value.find(row=>String(row.id)===targetId.value)),engine=computed(()=>target.value?.algorithms?.find((row:any)=>String(row.key)===engineKey.value)),base=computed(()=>trainingApi.formalTrainingBase(creationBase.value)),preset=computed(()=>trainingModePresetFrom(draft.trainingMode,Boolean(draft.baseVersionId),serverPresets.value));
 const trainingModeLabels:Record<string,string>={quick:'快速',full:'完整',complex:'复杂',custom:'自定义'};
+const trainingModeOrder=['quick','full','complex','custom'] as const;
+const trainingModeDescriptions:Record<string,string>={quick:'适合快速验证训练效果',full:'适合正式训练',complex:'保留更充分的复杂训练配置',custom:'按现行合同手动设置训练参数'};
+const modeCards=computed(()=>trainingModeOrder.map(mode=>{
+ const row=mode==='custom'?null:trainingModePresetFrom(mode,Boolean(draft.baseVersionId),serverPresets.value);
+ const params=mode==='custom'
+  ?`可手动调整 Epochs / 图像尺寸 / 资源参数`
+  :`Epochs ${row?.epochs??'—'} · 图像尺寸 ${row?.imgsz??'—'}${row?.workers!=null?` · Workers ${row.workers}`:''}`;
+ return {mode,label:trainingModeLabels[mode],description:trainingModeDescriptions[mode],params,selected:draft.trainingMode===mode};
+}));
+function validImageSize(value:unknown){const size=Number(value);return Number.isInteger(size)&&size>=32&&size<=4096;}
+const imgszSourceKey=computed(()=>normalizeTrainingImgszSource(draft.imgszSource,'default'));
+const imgszSourceLabel=computed(()=>trainingImgszSourceLabel(draft.imgszSource));
+function setTrainingMode(mode:string){if(busy.value||draft.trainingMode===mode)return;draft.trainingMode=mode as any;changeMode();}
+function setImgszValue(value:number|null|undefined){draft.config.imgsz=value as any;draft.imgszSource='user';}
+function resetImgszDefault(){
+ const source=preset.value?'preset':(validImageSize(inheritedDefaults.value?.imgsz)?'inherited':'default');
+ draft.imgszSource=source;
+ draft.config.imgsz=trainingEffectiveImgsz({draft:{...draft,imgszSource:source},preset:preset.value,algorithm:engine.value});
+}
+const keyParamCards=computed(()=>{
+ const row=preset.value;
+ const deviceLabel=devices.value.find((item:any)=>String(item.id)===String(draft.resource.device))?.label||draft.resource.device||'自动';
+ return [
+  {label:'Epochs',value:row?.epochs??draft.config.epochs??'待确认',note:''},
+  {label:'图像尺寸',value:validImageSize(draft.config.imgsz)?`${draft.config.imgsz} px`:(row?.imgsz?`${row.imgsz} px`:'待确认'),note:imgszSourceLabel.value},
+  {label:'Batch',value:draft.resource.batch??(draft.trainingMode==='custom'?'待填写':'自动调度'),note:''},
+  {label:'Workers',value:draft.resource.workers??row?.workers??(draft.trainingMode==='custom'?'待填写':'自动调度'),note:''},
+  {label:'设备',value:deviceLabel,note:''},
+  {label:'精度',value:draft.config.precision||'auto',note:''},
+  {label:'早停',value:draft.config.early_stopping_enabled?`启用 · 耐心 ${draft.config.patience??'—'}`:'关闭',note:''},
+ ];
+});
 // Step 3 confirms the real submitted scope, not a decorative summary: split mode,
 // frozen material references, base identity and the common parameters that the
 // server will receive.
-const confirmFacts=computed<[string,unknown][]>(()=>[
-  ['训练算法',asset.value?.name||algorithmId],
-  ['训练基座',baseSummaryLabel.value],
-  ['运行资源',target.value?.name||'尚未选择'],
-  ['训练模式',trainingModeLabels[draft.trainingMode]||draft.trainingMode],
-  ['设备',devices.value.find((row:any)=>String(row.id)===String(draft.resource.device))?.label||draft.resource.device||'自动'],
-  ['队列优先级',draft.priority],
-  ['Train 素材',draft.splitMode==='fixed_zip_train_val_test'
-    ?`${draft.zipSourceJobIds.length} 个 ZIP 来源`:`${train.value.count} 张`],
-  ['Val',draft.splitMode==='fixed_zip_train_val_test'?'按 ZIP 来源固定划分':`${draft.validationPercent}%`],
-  ['Test',draft.splitMode==='independent_test_set'?`${test.value.count} 张`
-    :draft.splitMode==='random_test_from_training_pool'?`${draft.experimentPercent}%`:'按 ZIP 来源固定划分'],
-  ['正式 GT 标签',draft.newLabelCodes.join('、')||'继承版本合同'],
-  ['Epochs',draft.config.epochs],['图像尺寸',draft.config.imgsz],
-  ['Batch',draft.resource.batch],['精度',draft.config.precision||'自动'],
-  ['素材冻结引用',draft.trainSelectionRef||positive.value.reference],
-]);
+const confirmFacts=computed<[string,unknown][]>(()=>{
+  const splitModeLabels:Record<string,string>={random_test_from_training_pool:'训练池随机 Test',independent_test_set:'独立 Test',fixed_zip_train_val_test:'按 ZIP 来源固定划分'};
+  const baseSource=baseMode.value==='authoritative'
+    ?(externalAlgorithm.value
+      ?`新畅联正式 PT${inheritedBaseFacts.value.weightId?` · 权重 ${inheritedBaseFacts.value.weightId}`:''}${inheritedBaseFacts.value.sha?` · SHA ${inheritedBaseFacts.value.sha.slice(0,12)}…`:''}`
+      :`正式继承版本 ${inheritedBaseFacts.value.versionLabel}`)
+    :baseMode.value==='mother'?`母模型 ${baseSummaryLabel.value}`:'正式训练基座未通过校验';
+  const trainSummary=train.value.summary||{};
+  const pendingCount=trainSummary.pending_annotation_count ?? poolEvidence.value?.pending_count;
+  const eligibleCount=trainSummary.selection_validation?.eligible_count ?? trainSummary.matched_count;
+  const metric=(label:string)=>keyParamCards.value.find(row=>row.label===label)?.value;
+  return [
+    ['当前项目',projectDisplayName.value],
+    ['训练算法',asset.value?.name||algorithmId],
+    ['训练类型',draft.baseVersionId?'迭代训练':'首次训练'],
+    ['训练基座',baseSummaryLabel.value],
+    ['基座来源',baseSource],
+    ['训练模式',trainingModeLabels[draft.trainingMode]||draft.trainingMode],
+    ['运行资源',target.value?.name||'尚未选择'],
+    ['设备',devices.value.find((row:any)=>String(row.id)===String(draft.resource.device))?.label||draft.resource.device||'自动'],
+    ['资源策略',draft.trainingMode==='custom'?'手动资源':'自动调度'],
+    ['队列优先级',draft.priority],
+    ['Train 素材',draft.splitMode==='fixed_zip_train_val_test'
+      ?`${draft.zipSourceJobIds.length} 个 ZIP 来源`:`${train.value.count} 张`],
+    ['正样本数量',`${Number(positive.value.count||0)} 张${positive.value.reference?'（冻结引用）':''}`],
+    ['已确认负样本数量',`${Number(negative.value.count||0)} 张`],
+    ['待正式核验数量',pendingCount===undefined||pendingCount===null?'以服务端冻结核验为准':`${Number(pendingCount)} 张`],
+    ['合并去重后数量',eligibleCount===undefined||eligibleCount===null?`${train.value.count} 张（以服务端正式处理为准）`:`${Number(eligibleCount)} 张`],
+    ['正式 GT 标签',draft.newLabelCodes.join('、')||'继承版本合同'],
+    ['划分方式',splitModeLabels[draft.splitMode]||draft.splitMode],
+    ['Val',draft.splitMode==='fixed_zip_train_val_test'?'按 ZIP 来源固定划分':`${draft.validationPercent}%`],
+    ['Test',draft.splitMode==='independent_test_set'?`${test.value.count} 张`
+      :draft.splitMode==='random_test_from_training_pool'?`${draft.experimentPercent}%`:'按 ZIP 来源固定划分'],
+    ['历史素材策略',draft.history_policy==='include_history'?'包含历史素材':'仅本算法新素材'],
+    ['历史素材复用',historicalEvidence.value&&historicalEvidence.value.positiveRef===positive.value.reference?`复用 ${historicalEvidence.value.count} 张（来源任务 ${historicalEvidence.value.taskId}）`:'未复用历史素材'],
+    ['固定 Test 基准',draft.benchmarkReuseEnabled?`复用版本 ${benchmark.value?.source_version_id||'当前版本'}`:'不复用'],
+    ['Epochs',metric('Epochs')],['图像尺寸',`${metric('图像尺寸')||'待确认'}（${imgszSourceLabel.value}）`],
+    ['Batch',metric('Batch')],['Workers',metric('Workers')],
+    ['精度',metric('精度')],['早停策略',metric('早停')],
+    ['自动转换目标',(draft.config.auto_convert_targets||[]).join('、')||'不自动转换'],
+    ['素材冻结引用',draft.trainSelectionRef||positive.value.reference||draft.testSelectionRef||''],
+  ];
+});
 function motherModelUnavailable(row:any){
   if(target.value?.type==='local'&&target.value.environment_status&&target.value.environment_status!=='AVAILABLE')return '本机训练环境尚不可用';
   if(row.public_mother_eligible===false)return row.public_mother_code==='PUBLIC_ELIGIBILITY_UNREGISTERED'?'未登记为公共母模型，请先登记并核对来源':'未取得公共母模型资格';
@@ -361,16 +458,46 @@ const defaults=trainingConfigurationDefaults(),recommendation=ref<any>(null);
 void trainingApi.loadTrainingRecommendation(controller.signal).then(value=>{if(!controller.signal.aborted)recommendation.value=value}).catch(()=>{});
 function robustnessMode(){if(draft.robustness_policy.mode==='enabled'){draft.robustness_policy={selection:{mode:'ratio',ratio:20,count:100,image_ids:[]},copies:1,seed:0,presets:['bt601_limited','bt601_full','bt709_limited','bt709_full'],...draft.robustness_policy};}}
 
-function changeMode(){const selectedSize=Number(draft.config.imgsz),explicitSize=Number.isInteger(selectedSize)&&selectedSize>0&&selectedSize!==640;Object.assign(draft,createTrainingDraft({...draft,trainingMode:draft.trainingMode}));if(preset.value){Object.assign(draft.config,trainingInheritedDefaults(asset.value),preset.value);if(explicitSize)draft.config.imgsz=selectedSize;}else{draft.resource.batch??=draft.config.batch;draft.resource.workers??=draft.config.workers;draft.resource.cache??=draft.config.cache;}
- // 自定义模式要求手动资源策略的 batch/workers/cache 有具体值；preset 分支也必须给出合法默认，
- // 否则创建会被 RESOURCE_MANUAL_INVALID 拒绝。
- if(draft.trainingMode==='custom'){
-  // 只补空值；用户已填写的数值不做静默改写，非法值由 assertManualResources 明确提示。
-  const manual=trainingConfigurationDefaults();
-  draft.resource.batch??=manual.batch;
-  draft.resource.workers??=manual.workers;
-  draft.resource.cache??=manual.cache;
- }}
+function changeMode(){
+ const source=normalizeTrainingImgszSource(draft.imgszSource,'default');
+ const preserveManual=source==='user'||source==='unknown';
+ const preservedSize=Number(draft.config.imgsz);
+ Object.assign(draft,createTrainingDraft({...draft,trainingMode:draft.trainingMode}));
+ if(preset.value){
+  Object.assign(draft.config,trainingInheritedDefaults(asset.value),preset.value);
+  if(preserveManual&&validImageSize(preservedSize)){
+   draft.config.imgsz=preservedSize;
+   draft.imgszSource=source;
+  }else{
+   draft.config.imgsz=Number(preset.value.imgsz)||Number(engine.value?.default_imgsz)||640;
+   draft.imgszSource='preset';
+  }
+ }else{
+  if(preserveManual&&validImageSize(preservedSize)){
+   draft.config.imgsz=preservedSize;
+   draft.imgszSource=source;
+  }else if(source==='inherited'&&validImageSize(trainingInheritedDefaults(asset.value)?.imgsz)){
+   draft.config.imgsz=Number(trainingInheritedDefaults(asset.value).imgsz);
+   draft.imgszSource='inherited';
+  }else if(validImageSize(preservedSize)){
+   draft.config.imgsz=preservedSize;
+   draft.imgszSource=source;
+  }else if(validImageSize(trainingInheritedDefaults(asset.value)?.imgsz)){
+   draft.config.imgsz=Number(trainingInheritedDefaults(asset.value).imgsz);
+   draft.imgszSource='inherited';
+  }else{
+   draft.config.imgsz=Number(engine.value?.default_imgsz)||640;
+   draft.imgszSource='default';
+  }
+  if(draft.trainingMode==='custom'){
+   // 只补空值；用户已填写的数值不做静默改写，非法值由 assertManualResources 明确提示。
+   const manual=trainingConfigurationDefaults();
+   draft.resource.batch??=manual.batch;
+   draft.resource.workers??=manual.workers;
+   draft.resource.cache??=manual.cache;
+  }
+ }
+}
 const diagnosis=ref<any>(null),diagnosisSelected=ref<string[]>([]),resolvedExclusion=ref<any>(null),exclusionConfirmed=ref(false),diagnosisSignature=ref('');
 const previewSignature=ref('');
 const fixedSources=ref<any[]>([]),fixedNext=ref<number|null>(0),fixedPreview=ref<any>(null),fixedSignature=ref(''),fixedRequestId=ref(''),projectLabels=ref<string[]>([]);
@@ -686,6 +813,10 @@ async function refreshTrainingDevices(epoch=loadEpoch){
 function retryTrainingDevices(){void refreshTrainingDevices(loadEpoch);}
 function finalActionBlocker(){
  if(!ready.value)return '训练配置尚未完成初始化，请稍候';
+ if(assetState.value!=='ready'||!asset.value)return assetError.value||'训练算法身份尚未读取完成';
+ if(optionsState.value!=='ready')return optionsError.value||'训练资源尚未读取完成';
+ if(baseMode.value==='blocked'||baseBlocked.value)return baseBlocked.value?.message||'正式训练基座尚未就绪';
+ if(source&&sourceState.value!=='ready')return sourceState.value==='failed'?(sourceError.value||'训练来源读取失败'):'训练来源仍在读取，完成后才能核验或提交';
  if(target.value?.scheduler_owned!==true&&deviceState.value!=='ready'){
   if(deviceState.value==='idle'||deviceState.value==='loading')return '训练设备仍在读取，完成后才能核验或提交';
   if(deviceState.value==='unavailable')return '训练设备暂不可用，请重试读取后再核验或提交';
@@ -698,45 +829,169 @@ function assertFinalActionReady(){
  const blocker=finalActionBlocker();
  if(blocker)throw new Error(blocker);
 }
-async function load(){
- if(!algorithmId)return;
- const epoch=++loadEpoch,signal=controller.signal;
- const current=()=>epoch===loadEpoch&&!signal.aborted;
- const project=encodeURIComponent(projectId),algorithm=encodeURIComponent(algorithmId);
- const baseRoot=`/api/v63/external-algorithm-platform/projects/${project}/algorithms/${algorithm}`;
- busy.value=true;ready.value=false;error.value='';
+function initializeFormAfterCore(){
+ confirmedBaseIdentity.value=baseResolution.value
+   ?trainingApi.trainingBaseIdentity(projectId,algorithmId,asset.value,baseResolution.value.creation_base)
+   :null;
+ applyCreationBase(baseResolution.value);
+ Object.assign(draft.config,defaults,{imgsz:null},trainingInheritedDefaults(asset.value));
+ draft.imgszSource='default';
+ targetId.value=targets.value.find(row=>row.status==='ready')?.id||'';
+ chooseTarget();
+ changeMode();
+ restoreTrainingDraft();
+}
+async function loadAssetRegion(epoch:number,signal:AbortSignal,current:()=>boolean){
+ assetState.value='loading';assetError.value='';
  try{
-  void refreshTrainingDevices(epoch);
-  void request<{items?:any[]}>(`${baseRoot}/pretrained-bases`,{signal})
-   .then(result=>{if(current())pretrainedBases.value=result.items||[]})
-   .catch(()=>{if(current())pretrainedBases.value=[]});
-  const [response,resolution,options,benchmarkView]=await Promise.all([
-   request<{algorithm:any}>(`/api/v12/projects/${project}/algorithms/${algorithm}`,{signal}),
-   trainingApi.loadTrainingBaseResolution(projectId,algorithmId,signal).catch(()=>null),
-   trainingApi.loadTrainingOptions(projectId,algorithmId,signal),
-   trainingApi.loadTrainingBenchmark(projectId,algorithmId,signal)
-    .catch((cause:Error)=>({available:false,reason:'固定 Test 基准读取失败，请刷新后再启用复用：'+cause.message})),
-  ]);
-  if(!current())return;
-  asset.value=response.algorithm;
-  baseResolution.value=resolution;
-  confirmedBaseIdentity.value=resolution
-    ?trainingApi.trainingBaseIdentity(projectId,algorithmId,response.algorithm,resolution.creation_base)
-    :null;
-  applyCreationBase(resolution);
-  Object.assign(draft.config,defaults,{imgsz:null},trainingInheritedDefaults(asset.value));
+  const response=await request<{algorithm:any}>(`/api/v12/projects/${encodeURIComponent(projectId)}/algorithms/${encodeURIComponent(algorithmId)}`,{signal});
+  if(!current())return false;
+  asset.value=response.algorithm;assetState.value='ready';return true;
+ }catch(cause){
+  if(current()){assetState.value='failed';assetError.value=(cause as Error)?.message||String(cause||'训练算法读取失败');}
+  return false;
+ }
+}
+async function loadBaseRegion(epoch:number,signal:AbortSignal,current:()=>boolean){
+ baseState.value='loading';baseError.value='';
+ try{
+  const resolution=await trainingApi.loadTrainingBaseResolution(projectId,algorithmId,signal);
+  if(!current())return false;
+  baseResolution.value=resolution;baseState.value='ready';return true;
+ }catch(cause){
+  if(current()){
+   baseResolution.value=null;
+   applyCreationBase(null);
+   baseState.value='failed';
+   baseError.value=baseBlocked.value?.message||(cause as Error)?.message||'正式训练基座读取失败';
+  }
+  return false;
+ }
+}
+async function loadOptionsRegion(epoch:number,signal:AbortSignal,current:()=>boolean){
+ optionsState.value='loading';optionsError.value='';
+ try{
+  const options=await trainingApi.loadTrainingOptions(projectId,algorithmId,signal);
+  if(!current())return false;
   targets.value=options.targets||[];
   serverPresets.value=options.training_presets||null;
-  targetId.value=targets.value.find(row=>row.status==='ready')?.id||'';
-  chooseTarget();
-  changeMode();
-  benchmark.value=benchmarkView;
-  restoreTrainingDraft();
-  await loadSource(epoch);
+  optionsState.value='ready';return true;
+ }catch(cause){
+  if(current()){
+   targets.value=[];
+   optionsState.value='failed';
+   optionsError.value=(cause as Error)?.message||String(cause||'训练资源读取失败');
+  }
+  return false;
+ }
+}
+async function loadBenchmarkRegion(epoch:number,signal:AbortSignal,current:()=>boolean){
+ benchmarkState.value='loading';
+ try{
+  const view=await trainingApi.loadTrainingBenchmark(projectId,algorithmId,signal);
   if(!current())return;
+  benchmark.value=view;benchmarkState.value='ready';
+ }catch(cause){
+  if(!current())return;
+  benchmark.value={available:false,reason:'固定 Test 基准读取失败，请刷新后再启用复用：'+((cause as Error)?.message||String(cause||''))};
+  benchmarkState.value='failed';
+ }
+}
+async function loadSourceTracked(epoch:number){
+ if(!source){sourceState.value='idle';return;}
+ sourceState.value='loading';sourceError.value='';
+ try{
+  if(!source.versionId||!isDigest(source.actionId)||!isDigest(source.evaluationId)
+     ||(source.candidateSetId&&!isDigest(source.candidateSetId))||source.versionId!==draft.baseVersionId)
+   throw new Error('训练来源链接不完整或当前版本已变化，请返回原评测');
+  await loadSource(epoch);
+  if(epoch!==loadEpoch||controller.signal.aborted)return;
+  sourceState.value='ready';
+ }catch(cause){
+  if(epoch===loadEpoch&&!controller.signal.aborted){
+   sourceState.value='failed';
+   sourceError.value=(cause as Error)?.message||String(cause||'训练来源读取失败');
+   error.value=sourceError.value;
+  }
+ }
+}
+async function retryAssetRegion(){
+ if(busy.value)return;
+ const epoch=(loadEpoch||1),signal=controller.signal,current=()=>epoch===loadEpoch&&!signal.aborted;
+ busy.value=true;error.value='';
+ try{
+  await loadAssetRegion(epoch,signal,current);
+  if(current()&&assetState.value==='ready'&&optionsState.value==='ready'&&!ready.value){
+   initializeFormAfterCore();ready.value=true;void loadSourceTracked(epoch);
+  }
+ }finally{if(current())busy.value=false}
+}
+async function retryBaseRegion(){
+ if(busy.value)return;
+ const epoch=(loadEpoch||1),signal=controller.signal,current=()=>epoch===loadEpoch&&!signal.aborted;
+ busy.value=true;error.value='';
+ try{
+  if(await loadBaseRegion(epoch,signal,current)&&current()){
+   confirmedBaseIdentity.value=baseResolution.value
+     ?trainingApi.trainingBaseIdentity(projectId,algorithmId,asset.value,baseResolution.value.creation_base):null;
+   applyCreationBase(baseResolution.value);
+   if(ready.value)finalConfirm.value=false;
+  }
+ }finally{if(current())busy.value=false}
+}
+async function retryOptionsRegion(){
+ if(busy.value)return;
+ const epoch=(loadEpoch||1),signal=controller.signal,current=()=>epoch===loadEpoch&&!signal.aborted;
+ busy.value=true;error.value='';
+ try{
+  await loadOptionsRegion(epoch,signal,current);
+  if(current()&&assetState.value==='ready'&&optionsState.value==='ready'&&!ready.value){
+   initializeFormAfterCore();ready.value=true;void loadSourceTracked(epoch);
+  }
+ }finally{if(current())busy.value=false}
+}
+async function retryBenchmarkRegion(){
+ if(busy.value)return;
+ const epoch=(loadEpoch||1),signal=controller.signal,current=()=>epoch===loadEpoch&&!signal.aborted;
+ await loadBenchmarkRegion(epoch,signal,current);
+}
+function retrySourceRegion(){
+ if(!source||busy.value)return;
+ error.value='';
+ void loadSourceTracked(loadEpoch||1);
+}
+async function load(){
+ if(!algorithmId){ready.value=false;busy.value=false;return;}
+ const epoch=++loadEpoch,signal=controller.signal;
+ const current=()=>epoch===loadEpoch&&!signal.aborted;
+ const baseRoot=`/api/v63/external-algorithm-platform/projects/${encodeURIComponent(projectId)}/algorithms/${encodeURIComponent(algorithmId)}`;
+ busy.value=true;ready.value=false;error.value='';notice.value='';recoveryResult.value=null;
+ // Receipt/journal protection is established synchronously before any network
+ // wait, so loading optimizations can never open a duplicate-create window.
+ try{
   if(trainingApi.pendingTrainingCreation(projectId,receiptScope))stage.value='unknown';
   legacyReceiptWarning.value=sessionStorage.getItem('training-create-pending:'+legacyReceiptScope)!==null;
-  ready.value=true;
+ }catch(journalError){stage.value='unknown';error.value=(journalError as Error).message;}
+ assetError.value='';baseError.value='';optionsError.value='';sourceError.value='';
+ void refreshTrainingDevices(epoch);
+ void request<{items?:any[]}>(`${baseRoot}/pretrained-bases`,{signal})
+  .then(result=>{if(current())pretrainedBases.value=result.items||[]})
+  .catch(()=>{if(current())pretrainedBases.value=[]});
+ void loadBenchmarkRegion(epoch,signal,current);
+ try{
+  await Promise.all([
+   loadAssetRegion(epoch,signal,current),
+   loadBaseRegion(epoch,signal,current),
+   loadOptionsRegion(epoch,signal,current),
+  ]);
+  if(!current())return;
+  if(assetState.value==='ready'&&optionsState.value==='ready'){
+   initializeFormAfterCore();
+   ready.value=true;
+   void loadSourceTracked(epoch);
+  }else{
+   error.value=assetError.value||optionsError.value||'训练配置初始化未完成，请重试读取';
+  }
  }catch(cause){
   if(current())error.value=(cause as Error).message;
  }finally{
@@ -749,7 +1004,16 @@ function restoreTrainingDraft(){
   loadTestSelectionMemory();
   const saved=JSON.parse(sessionStorage.getItem(draftStorageKey.value)||'null');
   if(saved?.draft?.algorithmId!==algorithmId)return;
-  Object.assign(draft,createTrainingDraft(saved.draft));
+  const savedHasSize=saved.draft?.config&&Object.hasOwn(saved.draft.config,'imgsz')
+    &&saved.draft.config.imgsz!==null&&saved.draft.config.imgsz!==undefined&&saved.draft.config.imgsz!=='';
+  const currentSize=draft.config.imgsz,currentSource=draft.imgszSource;
+  const restored=createTrainingDraft(saved.draft);
+  Object.assign(draft,restored);
+  draft.config={...defaults,...restored.config};
+  if(!savedHasSize&&restored.imgszSource==='default'){
+   draft.config.imgsz=currentSize;
+   draft.imgszSource=currentSource;
+  }
   draft.baseVersionId=baseMode.value==='authoritative'?String(creationBase.value?.version_id||''):'';
   applySplitPercents(saved.draft,draft.splitMode);
   if(saved.targetId){
@@ -881,6 +1145,7 @@ async function submit(){
   }
   requireConfirmedOutputLabels();
   stage.value='checking';
+  recoveryResult.value=null;
   result.value=await trainingApi.submitNativeTraining({
    projectId,receiptScope,source,asset:asset.value,draft:JSON.parse(signature),target:target.value,engine:engine.value,devices:devices.value,
    trainSummary:train.value.summary,trainRevision:train.value.revision,testSummary:test.value.summary,testRevision:test.value.revision,
@@ -904,14 +1169,30 @@ async function recover(){
  busy.value=true;
  try{
   await verifySession();
-  result.value=await trainingApi.recoverNativeTraining(projectId,controller.signal,receiptScope);
-  if(result.value){
-   taskId.value=result.value.task_id;
-   stage.value='created';
-   error.value='';
-  }
+  const result=await trainingApi.reconcileTrainingCreation(projectId,controller.signal,receiptScope);
+  if(result)applyRecoveryResult(result);
  }catch(e){error.value=(e as Error).message;}
  finally{busy.value=false;}
+}
+async function releaseCreationIdentity(){
+ if(busy.value)return;
+ busy.value=true;error.value='';
+ try{
+  await verifySession();
+  const result=await trainingApi.releaseTrainingCreationIdentity(projectId,controller.signal,receiptScope);
+  applyRecoveryResult(result);
+ }catch(e){
+  const message=(e as Error)?.message||'解除结果尚未确认';
+  // A lost/failed release response must be re-queried by its original identity;
+  // never blindly resend the release POST or start a new training.
+  try{
+   const result=await trainingApi.queryTrainingCreationRecovery(projectId,controller.signal,receiptScope);
+   if(result){
+    applyRecoveryResult(result);
+    if(result.state==='not_created')error.value='解除未创建记录的响应尚未确认：'+message;
+   }else error.value=message;
+  }catch{error.value='解除结果待核验：'+message;}
+ }finally{busy.value=false;}
 }
 watch(()=>draft.splitMode,(mode,previous)=>{
  if(previous==='independent_test_set'&&mode!=='independent_test_set')rememberTestSelection();
@@ -932,7 +1213,7 @@ watch(stage,value=>{
  if(props.embedded&&(value==='unknown'||value==='created'))step.value=3;
  if(value==='created'&&taskId.value)emit('created',taskId.value);
 });
-defineExpose({isCloseBlocked:()=>busy.value});
+defineExpose({isCloseBlocked:()=>stage.value==='checking'});
 void load();
 </script>
 <template>
@@ -955,6 +1236,10 @@ void load();
       <h2>{{asset?.name||algorithmId||'选择训练算法'}}</h2>
       <p v-if="!embedded&&baseMode==='authoritative'&&draft.baseVersionId">继承 {{inheritedBaseFacts.versionLabel}}</p>
       <p v-if="source">来源版本 {{source.versionId}} · 冻结评测 {{source.evaluationId}}<template v-if="source.candidateSetId"> · 补数回执 {{source.candidateSetId}}</template></p>
+      <p v-if="assetState==='loading'" class="region-loading" role="status" data-region="asset">正在读取算法身份…</p>
+      <p v-else-if="assetState==='failed'" class="region-error" role="alert" data-region="asset"><span>{{assetError||'训练算法读取失败'}}</span><el-button link type="primary" :disabled="busy" @click="retryAssetRegion">重试读取算法</el-button></p>
+      <p v-if="source&&sourceState==='loading'" class="region-loading" role="status" data-region="source">正在读取训练来源上下文…</p>
+      <p v-else-if="source&&sourceState==='failed'" class="region-error" role="alert" data-region="source"><span>{{sourceError||'训练来源读取失败'}}</span><el-button link type="primary" :disabled="busy" @click="retrySourceRegion">重试读取来源</el-button></p>
     </div>
     <el-button v-if="!source&&algorithmId" :icon="Search" @click="choosingAlgorithm=true">切换算法</el-button>
   </header>
@@ -962,13 +1247,17 @@ void load();
     :project-id="projectId" :algorithm-id="algorithmId" @select="switchAlgorithm"/>
   <el-alert v-if="inheritedBaseVersion&&externalAlgorithm" title="新畅联正式 PT 预训练" type="info" :closable="false">当前基座来自该算法最新正式有效 PT，将以预训练权重重新开始训练，不执行断点恢复；类别顺序已由服务端核验。</el-alert>
 <el-alert v-if="legacyReceiptWarning" class="training-journal-warning" type="warning" :closable="false" title="检测到无法确认账号的旧训练回执。请先在训练任务中核对原操作。"/>
-<el-alert v-if="error&&!finalConfirm" :title="error" type="error" :closable="false"/><el-alert v-if="notice&&!error&&!finalConfirm" :title="notice" type="success" :closable="false" role="status"/><div v-if="baseBlocked&&!error" class="base-block" role="alert"><el-alert :title="baseBlocked.message" type="warning" :closable="false"/><p class="base-block-code">错误码：{{baseBlocked.code}}</p><p v-if="baseBlocked.solution" class="base-block-solution">{{baseBlocked.solution}}</p><p class="base-block-actions">可核对真实状态：<a :href="algorithmsRoute">算法库中的版本与 PT 记录</a><a :href="environmentsRoute">训练环境与母模型校验</a><a v-if="externalAlgorithm" :href="platformIntegrationRoute">平台对接重新同步</a></p></div><el-button v-if="error&&!busy&&!finalConfirm" size="small" @click="load">重新读取初始化</el-button><el-skeleton v-if="busy&&!ready" :rows="8" animated/><template v-if="ready"><!-- The draft owns training-parameter validation (inspect/submit + server admission). Native
+<el-alert v-if="error&&!finalConfirm" :title="error" type="error" :closable="false"/><el-alert v-if="notice&&!error&&!finalConfirm" :title="notice" type="success" :closable="false" role="status"/><div v-if="stage==='unknown'" class="training-recovery-panel" role="status" data-training-recovery><h3>训练创建结果待核验</h3><p>{{ recoveryResult?.message || '训练创建请求结果尚未确认，系统不会自动重复创建；请核验原任务状态。' }}</p><p v-if="recoveryResult">原任务 {{ recoveryResult.receipt.taskId }} · 状态 {{ recoveryStateLabel(recoveryResult.state) }}<template v-if="recoveryResult.prepareStatus"> · 准备任务 {{ recoveryResult.prepareStatus }}</template></p><p v-if="recoveryResult?.state==='not_created'">后端未发现原任务，但必须先完成未创建身份解除。解除操作不会自动发起新训练，成功后可使用新的任务 ID 重新确认。</p><p v-else-if="recoveryResult?.state==='in_progress'||recoveryResult?.state==='unknown'">原任务尚未完成或无法可靠判断，当前禁止重复创建；请稍后再次核验，不会自动轮询。</p><p v-else-if="recoveryResult?.state==='deleted'">原任务已删除，但活动准备或保护尚未解除，当前不能重新创建。</p><div v-if="recoveryResult?.state==='not_created'" class="recovery-actions"><el-button type="primary" :disabled="busy" :loading="busy" @click="releaseCreationIdentity">解除未创建记录</el-button><small>将退役原任务 {{ recoveryResult.receipt.taskId }}，不会复用该任务 ID 发起新训练。</small></div><el-button v-if="!embedded" size="small" :disabled="busy" @click="emit('cancel')">关闭</el-button></div><div v-if="baseBlocked&&!error" class="base-block" role="alert"><el-alert :title="baseBlocked.message" type="warning" :closable="false"/><p class="base-block-code">错误码：{{baseBlocked.code}}</p><p v-if="baseBlocked.solution" class="base-block-solution">{{baseBlocked.solution}}</p><p class="base-block-actions">可核对真实状态：<a :href="algorithmsRoute">算法库中的版本与 PT 记录</a><a :href="environmentsRoute">训练环境与母模型校验</a><a v-if="externalAlgorithm" :href="platformIntegrationRoute">平台对接重新同步</a></p></div><el-button v-if="error&&!busy&&!finalConfirm" size="small" @click="load">重新读取初始化</el-button><!-- The draft owns training-parameter validation (inspect/submit + server admission). Native
      constraint validation must never block the submit event: Element Plus renders number inputs with
      step="1", so decimal custom hyper-parameters (lr0, lrf, momentum…) inside the collapsed advanced
      section would silently prevent "核验并创建训练" from running at all. -->
-<el-form :id="formId" :disabled="busy" label-position="top" novalidate @submit.prevent="embedded&&step<3?changeStep(step+1):inspect()"><div class="training-layout" :class="{'creation-single':embedded&&step===3}">
+<el-form :id="formId" :disabled="busy||!ready" label-position="top" novalidate @submit.prevent="embedded&&step<3?changeStep(step+1):inspect()"><div class="training-layout" :class="{'creation-single':embedded&&step===3}">
 <div class="training-main">
 <section v-show="!embedded||step===1" aria-label="模型与训练资源"><h2><el-icon><Cpu /></el-icon>模型与训练资源</h2>
+  <div v-if="baseState==='loading'" class="region-loading" role="status" data-region="base">正在读取正式训练基座…</div>
+  <div v-else-if="baseState==='failed'" class="region-error" role="alert" data-region="base"><span>{{baseError||'正式训练基座读取失败'}}</span><el-button size="small" :disabled="busy" @click="retryBaseRegion">重试读取基座</el-button></div>
+  <div v-if="optionsState==='loading'" class="region-loading" role="status" data-region="resources">正在读取训练资源…</div>
+  <div v-else-if="optionsState==='failed'" class="region-error" role="alert" data-region="resources"><span>{{optionsError||'训练资源读取失败'}}</span><el-button size="small" :disabled="busy" @click="retryOptionsRegion">重试读取资源</el-button></div>
   <div v-if="baseMode==='authoritative'" class="base-card" aria-label="自动继承训练基座"><div class="base-card-head"><strong>自动继承训练基座</strong><span>自动继承，无需选择模型文件</span></div><dl class="base-facts"><div><dt>训练算法</dt><dd>{{asset?.name||algorithmId}}</dd></div><div><dt>算法来源</dt><dd>{{externalAlgorithm?'新畅联':'本平台'}}</dd></div><div><dt>正式继承版本</dt><dd>{{inheritedBaseFacts.versionLabel}}</dd></div><div><dt>模型文件</dt><dd class="mono">{{inheritedBaseFacts.modelFile}}</dd></div><div><dt>{{externalAlgorithm?'PT 下载及校验状态':'模型产物状态'}}</dt><dd>{{inheritedBaseFacts.status}}</dd></div><div><dt>模型框架</dt><dd>{{inheritedBaseFacts.framework}} · {{inheritedBaseFacts.task}}</dd></div><div><dt>继承标签</dt><dd>{{inheritedBaseFacts.classCount}} 类<template v-if="inheritedBaseFacts.labels.length"> · {{inheritedBaseFacts.labels.slice(0,8).join('、')}}{{inheritedBaseFacts.labels.length>8?'…':''}}</template></dd></div></dl><el-collapse class="base-technical"><el-collapse-item title="技术详情" name="base-technical"><dl class="base-facts"><div><dt>版本 ID</dt><dd class="mono">{{inheritedBaseFacts.versionId}}</dd></div><div v-if="inheritedBaseFacts.externalVersionNo"><dt>业务版本号</dt><dd>{{inheritedBaseFacts.externalVersionNo}}</dd></div><div v-if="inheritedBaseFacts.productId"><dt>外部产品 ID</dt><dd class="mono">{{inheritedBaseFacts.productId}}</dd></div><div v-if="inheritedBaseFacts.weightId"><dt>权重 ID</dt><dd class="mono">{{inheritedBaseFacts.weightId}}</dd></div><div v-if="inheritedBaseFacts.sha"><dt>SHA256</dt><dd class="mono">{{inheritedBaseFacts.sha}}</dd></div></dl><a :href="inheritedBaseFacts.libraryHref">在算法库查看该版本</a></el-collapse-item></el-collapse></div>
   <div class="form-grid" :class="{'inherited-resource-grid':baseMode==='authoritative'}">
    <el-form-item label="训练资源">
@@ -991,7 +1280,7 @@ void load();
 
   </div>
   <div class="training-resource-notes">
-   <p v-if="!targets.some(row=>row.status==='ready')" class="base-warning">
+   <p v-if="optionsState==='ready'&&!targets.some(row=>row.status==='ready')" class="base-warning">
     当前没有通过可用性核验的训练资源<template v-if="targets.some(row=>row.type==='local'&&row.environment_status&&row.environment_status!=='AVAILABLE')">，请检查本机训练环境</template>。
    </p>
    <template v-if="baseMode==='mother'">
@@ -1002,10 +1291,10 @@ void load();
    </template>
   </div>
 </section>
-<section v-show="!embedded||step===1"><h2><el-icon><Files /></el-icon>Train / Val / Test</h2><div class="split-fields"><el-form-item label="划分模式"><el-select v-model="draft.splitMode"><el-option value="random_test_from_training_pool" label="训练池随机 Test"/><el-option value="independent_test_set" label="独立 Test"/><el-option value="fixed_zip_train_val_test" label="按 ZIP 来源固定划分"/></el-select></el-form-item></div><template v-if="draft.splitMode==='fixed_zip_train_val_test'"><p>选择已归集的 ZIP 来源；未指定用途素材不会参与训练。</p><el-checkbox-group v-model="draft.zipSourceJobIds"><div v-for="source in fixedSources" :key="source.job_id"><el-checkbox :value="source.job_id">{{source.job_id}} · {{source.image_count}} 张</el-checkbox></div></el-checkbox-group><el-button v-if="fixedNext!==null" @click="loadFixedSources">加载更多来源</el-button><h3>正式 GT 标签</h3><el-checkbox-group v-model="draft.newLabelCodes"><el-checkbox v-for="code in projectLabels" :key="code" :value="code">{{code}}</el-checkbox></el-checkbox-group><el-checkbox :model-value="backgroundConfirmed" @update:model-value="setBackgroundConfirmation">我确认审核本次训练范围内全部背景素材</el-checkbox><el-button @click="previewFixed" :disabled="!draft.zipSourceJobIds.length">预览固定划分</el-button><div v-if="fixedPreview" aria-label="固定划分核验结果"><el-table :data="fixedRoleRows"><el-table-column prop="role" label="角色"/><el-table-column prop="total" label="素材"/><el-table-column prop="positive" label="正样本"/><el-table-column prop="negative" label="已确认负样本"/><el-table-column prop="pending" label="待确认"/><el-table-column prop="ineligible" label="资格不足"/></el-table><p>未指定 {{fixedPreview.unassigned}} 张 · 问题 {{fixedPreview.issue_count}} · 冲突 {{fixedPreview.conflict_count}}</p><ul v-if="fixedPreview.problems?.length"><li v-for="(problem,index) in fixedPreview.problems" :key="index">{{problem}}</li></ul></div></template><template v-else><el-button @click="picker='train'">选择训练素材 · 正样本组 {{positive.count}} 张</el-button><TrainingHistoricalMaterials v-if="draft.baseVersionId" :project-id="projectId" :algorithm-id="algorithmId"
+<section v-show="!embedded||step===1"><h2><el-icon><Files /></el-icon>Train / Val / Test</h2><div class="split-fields"><el-form-item label="划分模式"><el-select v-model="draft.splitMode"><el-option value="random_test_from_training_pool" label="训练池随机 Test"/><el-option value="independent_test_set" label="独立 Test"/><el-option value="fixed_zip_train_val_test" label="按 ZIP 来源固定划分"/></el-select></el-form-item></div><template v-if="draft.splitMode==='fixed_zip_train_val_test'"><p>选择已归集的 ZIP 来源；未指定用途素材不会参与训练。</p><el-checkbox-group v-model="draft.zipSourceJobIds"><div v-for="source in fixedSources" :key="source.job_id"><el-checkbox :value="source.job_id">{{source.job_id}} · {{source.image_count}} 张</el-checkbox></div></el-checkbox-group><el-button v-if="fixedNext!==null" @click="loadFixedSources">加载更多来源</el-button><h3>正式 GT 标签</h3><el-checkbox-group v-model="draft.newLabelCodes"><el-checkbox v-for="code in projectLabels" :key="code" :value="code">{{code}}</el-checkbox></el-checkbox-group><el-checkbox :model-value="backgroundConfirmed" @update:model-value="setBackgroundConfirmation">我确认审核本次训练范围内全部背景素材</el-checkbox><el-button @click="previewFixed" :disabled="!draft.zipSourceJobIds.length">预览固定划分</el-button><div v-if="fixedPreview" aria-label="固定划分核验结果"><el-table :data="fixedRoleRows"><el-table-column prop="role" label="角色"/><el-table-column prop="total" label="素材"/><el-table-column prop="positive" label="正样本"/><el-table-column prop="negative" label="已确认负样本"/><el-table-column prop="pending" label="待确认"/><el-table-column prop="ineligible" label="资格不足"/></el-table><p>未指定 {{fixedPreview.unassigned}} 张 · 问题 {{fixedPreview.issue_count}} · 冲突 {{fixedPreview.conflict_count}}</p><ul v-if="fixedPreview.problems?.length"><li v-for="(problem,index) in fixedPreview.problems" :key="index">{{problem}}</li></ul></div></template><template v-else><div class="training-material-actions" role="group" aria-label="训练素材操作"><el-button class="material-primary-action" :title="`选择训练素材（当前正样本组 ${positive.count} 张）`" @click="picker='train'"><span aria-hidden="true">选素材</span><span class="action-count" aria-hidden="true">{{positive.count}}</span><span class="workspace-sr-only">选择训练素材 · 正样本组 {{positive.count}} 张</span></el-button><TrainingHistoricalMaterials v-if="draft.baseVersionId" :project-id="projectId" :algorithm-id="algorithmId"
     :version-id="draft.baseVersionId" :new-labels="draft.newLabelCodes" :disabled="busy||historicalScopeBlocked||stage==='unknown'||stage==='created'"
     :apply-selection="applyHistoricalTrain" />
-  <el-button @click="picker='negative'">从公共池添加负样本 · {{negative.count}} 张</el-button><p>最终确认 {{train.count}} 张 · 合并后 {{train.count}} 张（去重）；正式角色以当前目标标签核验为准。</p>
+  <el-button :title="`从公共池添加负样本（当前 ${negative.count} 张）`" @click="picker='negative'"><span aria-hidden="true">加公共负样本</span><span class="action-count" aria-hidden="true">{{negative.count}}</span><span class="workspace-sr-only">从公共池添加负样本 · {{negative.count}} 张</span></el-button></div><div class="training-material-summary" aria-label="训练素材数量汇总"><span>正样本 <strong>{{positive.count}}</strong> 张</span><span>负样本 <strong>{{negative.count}}</strong> 张</span><span>最终确认 {{train.count}} 张 · 合并后 {{train.count}} 张（去重）</span></div><p class="material-role-note">正式角色以当前目标标签核验为准。</p>
   <p v-if="historicalScopeBlocked&&draft.baseVersionId">当前冻结选择使用「仅本算法新素材」策略。清除原冻结选择后可加入上一版本训练素材。</p>
   <p v-if="historicalEvidence&&historicalEvidence.positiveRef===positive.reference&&historicalEvidence.versionId===draft.baseVersionId"
     role="status">本次确认复用历史 Train {{historicalEvidence.count}} 张 · 来源任务 {{historicalEvidence.taskId}}</p>
@@ -1017,17 +1306,15 @@ void load();
         <el-input-number v-model="draft.priority" :min="1" :max="999" :step="1" :precision="0"/>
         <small class="priority-hint">同一队列内，数值越小优先级越高。</small>
       </el-form-item>
-      <el-form-item label="训练模式">
-        <el-radio-group v-if="embedded" v-model="draft.trainingMode" class="training-mode-options" aria-label="训练模式" @change="changeMode">
-          <el-radio-button value="quick">快速</el-radio-button>
-          <el-radio-button value="full">完整</el-radio-button>
-          <el-radio-button value="complex">复杂</el-radio-button>
-          <el-radio-button value="custom">自定义</el-radio-button>
-        </el-radio-group>
-        <el-select v-else v-model="draft.trainingMode" @change="changeMode">
-          <el-option value="quick" label="快速"/><el-option value="full" label="完整"/>
-          <el-option value="complex" label="复杂"/><el-option value="custom" label="自定义"/>
-        </el-select>
+      <el-form-item label="训练方案" class="training-mode-field">
+        <div class="training-mode-cards" role="radiogroup" aria-label="训练方案">
+          <button v-for="card in modeCards" :key="card.mode" type="button" class="training-mode-card" :class="{selected:card.selected}"
+            role="radio" :aria-checked="card.selected" :data-mode="card.mode" :disabled="busy||!ready" @click="setTrainingMode(card.mode)">
+            <span class="mode-card-head"><strong>{{card.label}}</strong><span v-if="card.selected" class="mode-card-selected">已选</span></span>
+            <span class="mode-card-desc">{{card.description}}</span>
+            <span class="mode-card-params">{{card.params}}</span>
+          </button>
+        </div>
       </el-form-item>
       <el-form-item label="设备" :data-device-state="deviceState">
         <el-select v-model="draft.resource.device" :disabled="busy||deviceState!=='ready'" aria-label="训练设备">
@@ -1042,16 +1329,30 @@ void load();
       </el-form-item>
     </div>
   </section>
+<section class="training-key-params" aria-label="关键训练参数">
+  <header><h3>关键参数</h3><span>当前方案：{{trainingModeLabels[draft.trainingMode]||draft.trainingMode}} · 图像尺寸来源：{{imgszSourceLabel}}</span></header>
+  <div class="key-param-grid">
+    <div v-for="item in keyParamCards" :key="item.label" class="key-param-card" :data-param="item.label">
+      <span>{{item.label}}</span><strong>{{item.value}}</strong>
+      <small v-if="item.note">{{item.note}}</small>
+      <el-button v-if="item.label==='图像尺寸'&&(imgszSourceKey==='user'||imgszSourceKey==='unknown')" link type="primary" size="small" :disabled="busy||!ready" @click="resetImgszDefault">恢复默认</el-button>
+    </div>
+  </div>
+</section>
 <section v-if="draft.trainingMode==='custom'" aria-label="常用训练参数">
 <h2><el-icon><Setting /></el-icon>常用训练参数</h2>
-<div class="form-grid"><el-form-item v-for="[key,label] in numericFields.slice(0,3)" :key="key" :label="label"><el-input-number v-model="draft.config[key]"/></el-form-item></div>
+<div class="form-grid">
+  <el-form-item label="Epochs"><el-input-number v-model="draft.config.epochs" :min="1" :max="2000"/></el-form-item>
+  <el-form-item label="图像尺寸"><div class="imgsz-field"><el-input-number :model-value="draft.config.imgsz" :min="32" :max="4096" :step="32" @update:model-value="setImgszValue"/><small class="imgsz-source">来源：{{imgszSourceLabel}}</small></div></el-form-item>
+  <el-form-item label="早停耐心"><el-input-number v-model="draft.config.patience" :min="0"/></el-form-item>
+</div>
 </section>
 <details class="training-advanced"><summary>高级参数 · {{draft.trainingMode==='custom'?'自定义值生效':'预设模式由正式策略决定参数'}}</summary><div class="form-grid">
 <el-form-item label="资源策略档位"><el-select v-model="draft.resource.profile" :disabled="draft.trainingMode!=='custom'"><el-option value="performance" label="性能优先"/><el-option value="balanced" label="均衡"/><el-option value="stability" label="稳定优先"/></el-select></el-form-item>
 <el-form-item label="精度"><el-select v-model="draft.config.precision"><el-option value="auto" label="自动"/><el-option value="fp16" label="FP16"/><el-option value="fp32" label="FP32"/></el-select></el-form-item>
 
-<el-form-item label="参数来源"><ul class="parameter-sources"><li v-for="item in parameterSources" :key="item.label">{{item.label}}：{{item.value}} · {{item.source}}</li><li>权重 dtype：{{inheritedActual.weight_dtype||inheritedActual.model_dtype||'未取得（服务端尚未记录该基座的训练权重精度）'}}</li></ul></el-form-item>
-<el-form-item v-for="[key,label] in (draft.trainingMode==='custom'?numericFields.slice(3):numericFields)" :key="key" :label="label"><el-input-number v-model="draft.config[key]" :disabled="draft.trainingMode!=='custom'"/></el-form-item><el-form-item label="Batch"><el-input-number v-model="draft.resource.batch" :disabled="draft.trainingMode!=='custom'"/></el-form-item><el-form-item label="Workers"><el-input-number v-model="draft.resource.workers" :disabled="draft.trainingMode!=='custom'"/></el-form-item><el-form-item label="Cache"><el-select v-model="draft.resource.cache" :disabled="draft.trainingMode!=='custom'"><el-option v-for="value in ['False','True','ram','disk']" :key="value" :value="value" :label="value"/></el-select></el-form-item><el-form-item label="评测指标"><el-select v-model="draft.config.eval_metric" :disabled="draft.trainingMode!=='custom'"><el-option value="map50" label="mAP50"/><el-option value="map50_95" label="mAP50-95"/></el-select></el-form-item><el-form-item label="Optimizer"><el-input v-model="draft.config.optimizer" :disabled="draft.trainingMode!=='custom'"/></el-form-item><el-checkbox v-for="[key,label] in booleanFields" :key="key" v-model="draft.config[key]" :disabled="draft.trainingMode!=='custom'">{{label}}</el-checkbox></div></details><details class="training-advanced"><summary>跨设备颜色鲁棒性</summary><p v-if="draft.splitMode==='fixed_zip_train_val_test'">固定 ZIP 划分使用已确认的原始成员。若全局启用了增强，请关闭本任务的跨设备颜色鲁棒性。</p><p v-else>仅训练集生成增强副本，Val 与 Test 保留原图；实际增强数量以 Worker 回执为准。</p><el-select v-model="draft.robustness_policy.mode" @change="robustnessMode"><el-option value="inherit" label="继承全局默认"/><el-option value="enabled" label="本任务启用"/><el-option value="disabled" label="本任务禁用"/></el-select><template v-if="draft.robustness_policy.mode==='enabled'"><el-select v-model="draft.robustness_policy.selection.mode"><el-option value="ratio" label="按训练集比例"/><el-option value="count" label="按数量"/><el-option value="manual" label="手动选图"/></el-select><el-input-number v-if="draft.robustness_policy.selection.mode==='ratio'" v-model="draft.robustness_policy.selection.ratio" :min="1" :max="100"/><el-input-number v-if="draft.robustness_policy.selection.mode==='count'" v-model="draft.robustness_policy.selection.count" :min="1"/><div v-if="draft.robustness_policy.selection.mode==='manual'"><el-button :disabled="!train.count" @click="picker='robustness'">选择训练范围内增强原图</el-button><span>已选 {{draft.robustness_policy.selection.image_ids?.length||0}} 张</span></div><el-form-item label="每图副本数"><el-input-number v-model="draft.robustness_policy.copies" :min="1" :max="3"/></el-form-item><el-form-item label="随机种子"><el-input-number v-model="draft.robustness_policy.seed" :min="0"/></el-form-item><el-checkbox-group v-model="draft.robustness_policy.presets"><el-checkbox v-for="value in ['bt601_limited','bt601_full','bt709_limited','bt709_full']" :key="value" :value="value">{{value}}</el-checkbox></el-checkbox-group></template></details><details class="training-advanced"><summary>训练结束自动转换</summary><el-checkbox-group v-model="draft.config.auto_convert_targets"><el-checkbox value="ascend">华为 Atlas</el-checkbox><el-checkbox value="rockchip">瑞芯微</el-checkbox><el-checkbox value="sophon">算能</el-checkbox></el-checkbox-group></details><section v-if="draft.splitMode!=='fixed_zip_train_val_test'"><h2>正式素材诊断</h2><el-button :disabled="busy||!train.count" @click="diagnose">执行正式素材诊断</el-button><template v-if="diagnosis"><p>问题 {{diagnosis.issue_count||0}} 项；每次最多展示 50 项。内容重叠须回到 Train / Test 选择调整，不提供直接排除。</p><el-checkbox-group v-model="diagnosisSelected"><div v-for="row in (diagnosis.items||[])" :key="row.image_id+':'+row.issue_type"><el-checkbox :value="row.image_id" :disabled="!!draft.trainSelectionRef||(diagnosis.items||[]).some((item:any)=>item.image_id===row.image_id&&item.issue_type==='content_hash_leakage')">{{row.filename||row.image_id}} · {{row.issue_type}}</el-checkbox></div></el-checkbox-group><el-button :disabled="busy||!!draft.trainSelectionRef||!diagnosisSelected.length" @click="resolveExclusion">核验人工选择的排除范围</el-button></template><el-dialog align-center append-to-body :model-value="!!resolvedExclusion" title="确认仅调整本次训练选择" :close-on-click-modal="false" @close="resolvedExclusion=null"><p>将从本次 Train / Test 选择排除 {{resolvedExclusion?.matching_image_ids?.length||0}} 张；保留素材库、正式 GT 与历史证据。</p><el-checkbox v-model="exclusionConfirmed">我已审核上述问题，确认仅从本次训练选择中排除</el-checkbox><template #footer><el-button @click="resolvedExclusion=null">取消</el-button><el-button :disabled="!exclusionConfirmed||busy" @click="applyExclusion">确认排除并重新核验</el-button></template></el-dialog></section><section v-if="draft.splitMode!=='fixed_zip_train_val_test'"><h2>评测与背景核验</h2><p v-if="recommendation">实时建议仅作参考，不覆盖当前草稿：{{ recommendation.recommendation||recommendation }}</p><el-checkbox v-model="draft.benchmarkReuseEnabled" :disabled="!benchmark?.available||!!source">复用当前版本基准 Test · {{benchmark?.test_image_count||0}} 张</el-checkbox><p>{{benchmark?.reason}}</p><el-checkbox :model-value="backgroundConfirmed" @update:model-value="setBackgroundConfirmation">我确认审核本次训练范围内全部背景素材，允许后台正式资格核验</el-checkbox><el-button @click="previewNegatives" :disabled="busy||!train.count||(!!draft.trainSelectionRef&&(!negative.count||!!negative.reference))">预览待确认负样本证据</el-button><template v-if="negativePreview"><p>待确认 {{negativePreview.pending_count}} 张</p><ul><li v-for="row in negativePreview.pending_preview" :key="row.image_id">{{row.filename||row.image_id}}</li></ul><el-checkbox v-model="negativeConfirmed">我已人工核对当前标签目标不存在，确认以上负样本证据</el-checkbox><el-button :disabled="busy||!negativeConfirmed" @click="confirmNegatives">确认负样本</el-button></template></section></div></div>
+<details class="parameter-source-details"><summary>参数来源（展开查看）</summary><ul class="parameter-sources"><li v-for="item in parameterSources" :key="item.label">{{item.label}}：{{item.value}} · {{item.source}}</li><li>权重 dtype：{{inheritedActual.weight_dtype||inheritedActual.model_dtype||'未取得（服务端尚未记录该基座的训练权重精度）'}}</li></ul></details>
+<el-form-item v-for="[key,label] in (draft.trainingMode==='custom'?numericFields.slice(3):numericFields)" :key="key" :label="label"><el-input-number v-model="draft.config[key]" :disabled="draft.trainingMode!=='custom'"/></el-form-item><el-form-item label="Batch"><el-input-number v-model="draft.resource.batch" :disabled="draft.trainingMode!=='custom'"/></el-form-item><el-form-item label="Workers"><el-input-number v-model="draft.resource.workers" :disabled="draft.trainingMode!=='custom'"/></el-form-item><el-form-item label="Cache"><el-select v-model="draft.resource.cache" :disabled="draft.trainingMode!=='custom'"><el-option v-for="value in ['False','True','ram','disk']" :key="value" :value="value" :label="value"/></el-select></el-form-item><el-form-item label="评测指标"><el-select v-model="draft.config.eval_metric" :disabled="draft.trainingMode!=='custom'"><el-option value="map50" label="mAP50"/><el-option value="map50_95" label="mAP50-95"/></el-select></el-form-item><el-form-item label="Optimizer"><el-input v-model="draft.config.optimizer" :disabled="draft.trainingMode!=='custom'"/></el-form-item><el-checkbox v-for="[key,label] in booleanFields" :key="key" v-model="draft.config[key]" :disabled="draft.trainingMode!=='custom'">{{label}}</el-checkbox></div></details><details class="training-advanced"><summary>跨设备颜色鲁棒性</summary><p v-if="draft.splitMode==='fixed_zip_train_val_test'">固定 ZIP 划分使用已确认的原始成员。若全局启用了增强，请关闭本任务的跨设备颜色鲁棒性。</p><p v-else>仅训练集生成增强副本，Val 与 Test 保留原图；实际增强数量以 Worker 回执为准。</p><el-select v-model="draft.robustness_policy.mode" @change="robustnessMode"><el-option value="inherit" label="继承全局默认"/><el-option value="enabled" label="本任务启用"/><el-option value="disabled" label="本任务禁用"/></el-select><template v-if="draft.robustness_policy.mode==='enabled'"><el-select v-model="draft.robustness_policy.selection.mode"><el-option value="ratio" label="按训练集比例"/><el-option value="count" label="按数量"/><el-option value="manual" label="手动选图"/></el-select><el-input-number v-if="draft.robustness_policy.selection.mode==='ratio'" v-model="draft.robustness_policy.selection.ratio" :min="1" :max="100"/><el-input-number v-if="draft.robustness_policy.selection.mode==='count'" v-model="draft.robustness_policy.selection.count" :min="1"/><div v-if="draft.robustness_policy.selection.mode==='manual'"><el-button :disabled="!train.count" @click="picker='robustness'">选择训练范围内增强原图</el-button><span>已选 {{draft.robustness_policy.selection.image_ids?.length||0}} 张</span></div><el-form-item label="每图副本数"><el-input-number v-model="draft.robustness_policy.copies" :min="1" :max="3"/></el-form-item><el-form-item label="随机种子"><el-input-number v-model="draft.robustness_policy.seed" :min="0"/></el-form-item><el-checkbox-group v-model="draft.robustness_policy.presets"><el-checkbox v-for="value in ['bt601_limited','bt601_full','bt709_limited','bt709_full']" :key="value" :value="value">{{value}}</el-checkbox></el-checkbox-group></template></details><details class="training-advanced"><summary>训练结束自动转换</summary><el-checkbox-group v-model="draft.config.auto_convert_targets"><el-checkbox value="ascend">华为 Atlas</el-checkbox><el-checkbox value="rockchip">瑞芯微</el-checkbox><el-checkbox value="sophon">算能</el-checkbox></el-checkbox-group></details><section v-if="draft.splitMode!=='fixed_zip_train_val_test'"><h2>正式素材诊断</h2><el-button :disabled="busy||!train.count" @click="diagnose">执行正式素材诊断</el-button><template v-if="diagnosis"><p>问题 {{diagnosis.issue_count||0}} 项；每次最多展示 50 项。内容重叠须回到 Train / Test 选择调整，不提供直接排除。</p><el-checkbox-group v-model="diagnosisSelected"><div v-for="row in (diagnosis.items||[])" :key="row.image_id+':'+row.issue_type"><el-checkbox :value="row.image_id" :disabled="!!draft.trainSelectionRef||(diagnosis.items||[]).some((item:any)=>item.image_id===row.image_id&&item.issue_type==='content_hash_leakage')">{{row.filename||row.image_id}} · {{row.issue_type}}</el-checkbox></div></el-checkbox-group><el-button :disabled="busy||!!draft.trainSelectionRef||!diagnosisSelected.length" @click="resolveExclusion">核验人工选择的排除范围</el-button></template><el-dialog align-center append-to-body :model-value="!!resolvedExclusion" title="确认仅调整本次训练选择" :close-on-click-modal="false" @close="resolvedExclusion=null"><p>将从本次 Train / Test 选择排除 {{resolvedExclusion?.matching_image_ids?.length||0}} 张；保留素材库、正式 GT 与历史证据。</p><el-checkbox v-model="exclusionConfirmed">我已审核上述问题，确认仅从本次训练选择中排除</el-checkbox><template #footer><el-button @click="resolvedExclusion=null">取消</el-button><el-button :disabled="!exclusionConfirmed||busy" @click="applyExclusion">确认排除并重新核验</el-button></template></el-dialog></section><section v-if="draft.splitMode!=='fixed_zip_train_val_test'"><h2>评测与背景核验</h2><p v-if="benchmarkState==='loading'" class="region-loading" role="status" data-region="benchmark">正在读取固定 Test 基准…</p><div v-else-if="benchmarkState==='failed'" class="region-error" role="alert" data-region="benchmark"><span>{{benchmark?.reason||'固定 Test 基准读取失败'}}</span><el-button link type="primary" :disabled="busy" @click="retryBenchmarkRegion">重试读取基准</el-button></div><p v-if="recommendation">实时建议仅作参考，不覆盖当前草稿：{{ recommendation.recommendation||recommendation }}</p><el-checkbox v-model="draft.benchmarkReuseEnabled" :disabled="!benchmark?.available||!!source">复用当前版本基准 Test · {{benchmark?.test_image_count||0}} 张</el-checkbox><p v-if="benchmarkState!=='failed'">{{benchmark?.reason}}</p><el-checkbox :model-value="backgroundConfirmed" @update:model-value="setBackgroundConfirmation">我确认审核本次训练范围内全部背景素材，允许后台正式资格核验</el-checkbox><el-button @click="previewNegatives" :disabled="busy||!train.count||(!!draft.trainSelectionRef&&(!negative.count||!!negative.reference))">预览待确认负样本证据</el-button><template v-if="negativePreview"><p>待确认 {{negativePreview.pending_count}} 张</p><ul><li v-for="row in negativePreview.pending_preview" :key="row.image_id">{{row.filename||row.image_id}}</li></ul><el-checkbox v-model="negativeConfirmed">我已人工核对当前标签目标不存在，确认以上负样本证据</el-checkbox><el-button :disabled="busy||!negativeConfirmed" @click="confirmNegatives">确认负样本</el-button></template></section></div></div>
 <aside class="training-summary" aria-label="训练摘要">
   <h2><el-icon><Setting /></el-icon>本次训练摘要</h2>
   <dl>
@@ -1064,7 +1365,7 @@ void load();
       <div><dt>训练算法</dt><dd>{{asset?.name||algorithmId}}</dd></div>
       <div><dt>队列优先级</dt><dd>{{draft.priority??'未设置'}}</dd></div>
       <div><dt>设备策略</dt><dd>{{devices.find(row=>row.id===draft.resource.device)?.label||draft.resource.device||'自动'}}</dd></div>
-      <div v-for="item in parameterSources" :key="item.label"><dt>{{item.label}}</dt><dd>{{item.value??'未指定'}}</dd></div>
+      <div v-for="item in parameterSources.filter(item=>['图像尺寸','Epochs','精度'].includes(item.label))" :key="item.label"><dt>{{item.label}}</dt><dd>{{item.value??'未指定'}}</dd></div>
       <div v-if="draft.splitMode!=='fixed_zip_train_val_test'"><dt>Val 比例</dt><dd>{{draft.validationPercent}}%</dd></div>
       <div v-if="draft.splitMode==='random_test_from_training_pool'"><dt>Test 比例</dt><dd>{{draft.experimentPercent}}%</dd></div>
       <div v-if="fixedPreview"><dt>固定划分预检</dt><dd>{{fixedPreview.issue_count||0}} 项问题 · {{fixedPreview.conflict_count||0}} 项冲突</dd></div>
@@ -1099,21 +1400,49 @@ void load();
 </div>
 <TrainingCreationConfirmation :open="finalConfirm" :busy="busy" :fields="confirmFacts" :preview="preview" :error="error"
  @dismiss="finalConfirm=false" @confirm="submit" @closed="focusReceiptRecovery"/>
-<footer v-if="!embedded"><el-button v-if="stage==='unknown'" ref="receiptRecoveryButton" :disabled="busy" @click="recover">核验原任务结果</el-button><el-button type="primary" native-type="submit" :disabled="busy||legacyReceiptWarning||stage==='unknown'||stage==='created'">核验并创建训练</el-button><a v-if="stage==='created'" :href="'/app/#/projects/'+encodeURIComponent(projectId)+'/training/tasks?task='+encodeURIComponent(taskId)">查看训练任务</a><span v-if="taskId">任务 {{taskId}} · {{stageLabel}}</span></footer></el-form><el-dialog append-to-body :model-value="!!picker" title="选择训练素材" width="min(1180px, calc(100vw - 24px))" align-center :close-on-click-modal="false" @close="closeMaterialPicker"><TrainingMaterials v-if="picker" :key="picker" :applying="!!pickerApply" :apply-error="pickerError" :project-id="projectId" :draft-scope="draftScope" :identity="identity" :role="picker==='test'?'test':'train'" :pool-only="picker==='negative'" :positive-only="picker==='train'" :explicit-only="picker==='robustness'" :hide-full-workbench="!!source" :train-scope="{reference:draft.trainSelectionRef,ids:draft.materialIds,count:draft.trainSelectionCount}" :allowed-reference="picker==='robustness'?draft.trainSelectionRef:undefined" :allowed-ids="picker==='robustness'&&!draft.trainSelectionRef?draft.materialIds:undefined" :initial="picker==='robustness'?{ids:draft.robustness_policy.selection.image_ids||[],count:draft.robustness_policy.selection.image_ids?.length||0}:picker==='train'?positive:picker==='negative'?negative:test" @confirm="selected" @cancel="closeMaterialPicker"/></el-dialog></template></div><footer v-if="embedded&&ready" class="creation-footer">
- <el-button class="creation-cancel" :disabled="busy" @click="emit('cancel')">{{stage==='created'?'关闭':'取消'}}</el-button>
- <el-button v-if="step>1&&stage==='idle'" :disabled="busy" @click="changeStep(step-1)">上一步</el-button>
- <el-button v-if="step<3" type="primary" :disabled="busy" @click="changeStep(step+1)">下一步</el-button>
- <el-button v-else-if="stage==='unknown'" ref="receiptRecoveryButton" :disabled="busy" @click="recover">核验原任务结果</el-button>
+<footer v-if="!embedded"><el-button v-if="stage==='unknown'" ref="receiptRecoveryButton" :disabled="busy" :loading="busy" @click="recover">核验原任务结果</el-button><el-button type="primary" native-type="submit" :disabled="busy||!ready||legacyReceiptWarning||stage==='unknown'||stage==='created'">核验并创建训练</el-button><a v-if="stage==='created'" :href="'/app/#/projects/'+encodeURIComponent(projectId)+'/training/tasks?task='+encodeURIComponent(taskId)">查看训练任务</a><span v-if="taskId">任务 {{taskId}} · {{stageLabel}}</span></footer></el-form><el-dialog append-to-body :model-value="!!picker" title="选择训练素材" width="min(1180px, calc(100vw - 24px))" align-center :close-on-click-modal="false" @close="closeMaterialPicker"><TrainingMaterials v-if="picker" :key="picker" :applying="!!pickerApply" :apply-error="pickerError" :project-id="projectId" :draft-scope="draftScope" :identity="identity" :role="picker==='test'?'test':'train'" :pool-only="picker==='negative'" :positive-only="picker==='train'" :explicit-only="picker==='robustness'" :hide-full-workbench="!!source" :train-scope="{reference:draft.trainSelectionRef,ids:draft.materialIds,count:draft.trainSelectionCount}" :allowed-reference="picker==='robustness'?draft.trainSelectionRef:undefined" :allowed-ids="picker==='robustness'&&!draft.trainSelectionRef?draft.materialIds:undefined" :initial="picker==='robustness'?{ids:draft.robustness_policy.selection.image_ids||[],count:draft.robustness_policy.selection.image_ids?.length||0}:picker==='train'?positive:picker==='negative'?negative:test" @confirm="selected" @cancel="closeMaterialPicker"/></el-dialog></div><footer v-if="embedded" class="creation-footer">
+ <el-button class="creation-cancel" :disabled="stage==='checking'" @click="emit('cancel')">{{stage==='created'?'关闭':'取消'}}</el-button>
+ <el-button v-if="step>1&&stage==='idle'" :disabled="busy||!ready" @click="changeStep(step-1)">上一步</el-button>
+ <el-button v-if="step<3" type="primary" :disabled="busy||!ready" @click="changeStep(step+1)">下一步</el-button>
+ <el-button v-else-if="stage==='unknown'" ref="receiptRecoveryButton" :disabled="busy" :loading="busy" @click="recover">核验原任务结果</el-button>
  <el-button v-else-if="stage==='created'" type="primary" :disabled="busy" @click="emit('viewTask',taskId)">查看训练任务</el-button>
- <el-button v-else type="primary" native-type="submit" :form="formId" :disabled="busy||legacyReceiptWarning">核验并创建训练</el-button>
+ <el-button v-else type="primary" native-type="submit" :form="formId" :disabled="busy||!ready||legacyReceiptWarning">核验并创建训练</el-button>
  <span v-if="taskId" role="status">任务 {{taskId}} · {{stageLabel}}</span>
 </footer></section></template>
 <style scoped>
-.training-mode-options{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;width:100%}
-.training-mode-options :deep(.el-radio-button){width:100%}
-.training-mode-options :deep(.el-radio-button__inner){display:block;width:100%;min-height:32px;padding:6px 8px;border:1px solid var(--ui-border);border-radius:var(--ui-radius-control);box-shadow:none;font-size:13px;line-height:1.4}
-.training-mode-options :deep(.el-radio-button.is-active .el-radio-button__inner){border-color:var(--ui-primary);background:var(--ui-primary-soft);color:var(--ui-primary-strong);box-shadow:none}
-@media(max-width:520px){.training-mode-options{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.training-mode-field{grid-column:1/-1}
+.training-mode-cards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;width:100%}
+.training-mode-card{display:grid;gap:4px;text-align:start;min-width:0;min-height:86px;padding:10px;border:1px solid var(--ui-border);border-radius:var(--ui-radius-control);background:var(--ui-surface);color:var(--ui-text-secondary);font:inherit;cursor:pointer;transition:border-color var(--ui-motion-fast) var(--ui-ease),background-color var(--ui-motion-fast) var(--ui-ease)}
+.training-mode-card:hover:enabled{border-color:var(--ui-control-hover-border);background:var(--ui-action-neutral-hover)}
+.training-mode-card.selected,.training-mode-card[aria-checked="true"]{border-color:var(--ui-primary);background:var(--ui-primary-soft);color:var(--ui-text);box-shadow:0 0 0 1px var(--ui-primary)}
+.training-mode-card:focus-visible{outline:2px solid var(--ui-focus);outline-offset:2px}
+.training-mode-card:disabled{cursor:default;opacity:.72}
+.mode-card-head{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.mode-card-head strong{font-size:14px;color:var(--ui-text)}
+.mode-card-selected{font-size:11px;font-weight:600;color:var(--ui-primary-strong)}
+.mode-card-desc{font-size:12px;line-height:1.45;overflow-wrap:anywhere}
+.mode-card-params{font-size:12px;font-weight:600;line-height:1.45;color:var(--ui-text-secondary);overflow-wrap:anywhere}
+.training-key-params{display:grid;gap:8px;padding:12px 14px;border:1px solid var(--el-border-color-lighter);border-radius:var(--el-border-radius-base);background:var(--workspace-surface)}
+.training-key-params header{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:4px 12px}
+.training-key-params h3{margin:0;font-size:14px}
+.training-key-params header span{font-size:12px;color:var(--workspace-muted)}
+.key-param-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,120px),1fr));gap:8px}
+.key-param-card{display:grid;gap:3px;min-width:0;padding:8px 10px;border:1px solid var(--ui-border-soft);border-radius:var(--ui-radius-control);background:var(--workspace-page)}
+.key-param-card>span{font-size:12px;color:var(--workspace-muted)}
+.key-param-card>strong{font-size:14px;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.key-param-card>small{font-size:11px;color:var(--workspace-muted)}
+.imgsz-field{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px}
+.imgsz-source{font-size:12px;color:var(--workspace-muted)}
+.parameter-source-details{margin:4px 0 0;font-size:12px;color:var(--workspace-muted)}
+.parameter-source-details summary{cursor:pointer}
+.training-material-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.training-material-actions :deep(.el-button){margin:0}
+.material-primary-action{font-weight:600}
+.action-count{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;margin-inline-start:5px;padding:0 5px;border-radius:9px;background:var(--el-fill-color-dark);color:var(--ui-text-secondary);font-size:11px;font-variant-numeric:tabular-nums}
+.training-material-summary{display:flex;flex-wrap:wrap;gap:6px 16px;margin:8px 0 0;font-size:13px;color:var(--ui-text-secondary);font-variant-numeric:tabular-nums}
+.training-material-summary strong{color:var(--ui-text)}
+.material-role-note{margin:6px 0 0;font-size:12px;color:var(--ui-text-secondary)}
+@media(max-width:720px){.training-mode-cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .creation-single .training-main:empty{display:none}
 @media(min-width:800px){.creation-single .training-summary dl{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:24px}}
 
@@ -1138,6 +1467,13 @@ void load();
 
 .native-training-create { max-width: 1440px; margin: auto; min-width: 0; }
 .training-journal-warning { margin-bottom:var(--ui-space-3); }
+.training-recovery-panel{display:grid;gap:6px;margin:0 0 12px;padding:10px 12px;border:1px solid var(--ui-border);border-radius:var(--ui-radius-control);background:var(--workspace-page);font-size:13px;line-height:1.55}
+.training-recovery-panel h3{margin:0;font-size:14px}
+.training-recovery-panel p{margin:0;overflow-wrap:anywhere}
+.recovery-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.recovery-actions small{font-size:12px;color:var(--workspace-muted)}
+.region-loading { margin:6px 0; padding:7px 10px; border:1px dashed var(--ui-border-soft); border-radius:var(--ui-radius-control); background:var(--workspace-page); color:var(--workspace-muted); font-size:12px; }
+.region-error { display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px; margin:6px 0; padding:7px 10px; border:1px solid var(--el-color-danger-light-5); border-radius:var(--ui-radius-control); background:var(--el-color-danger-light-9); color:var(--el-color-danger-dark-2); font-size:12px; overflow-wrap:anywhere; }
 .training-identity { display:flex;align-items:flex-start;justify-content:space-between;gap:16px;border-bottom:1px solid var(--workspace-line);padding-block:4px 16px;margin-bottom:16px; }
 .training-identity h2 { margin:3px 0 0;font-size:23px;letter-spacing:-.025em;overflow-wrap:anywhere; }
 .training-identity p { margin:5px 0 0;font-size:13px; }

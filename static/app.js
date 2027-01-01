@@ -4605,7 +4605,7 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
 
     const keys={Epoch:'epochs',Time:'time',Size:'imgsz',EarlyStop:'early_stopping_enabled',Pretrained:'pretrained',Freeze:'freeze',Seed:'seed',Save:'save_period',Opt:'optimizer',Lr0:'lr0',Lrf:'lrf',Warmup:'warmup_epochs',Momentum:'momentum',WD:'weight_decay',Cos:'cos_lr',HsvH:'hsv_h',HsvS:'hsv_s',HsvV:'hsv_v',MultiScale:'multi_scale',Degrees:'degrees',Translate:'translate',Scale:'scale',Shear:'shear',Perspective:'perspective',FlipUD:'flipud',FlipLR:'fliplr',Flipud:'flipud',Fliplr:'fliplr',Mosaic:'mosaic',Mixup:'mixup',CloseMosaic:'close_mosaic',Cache:'cache',Det:'deterministic',Rect:'rect',EvalInt:'eval_interval',ValN:'val_max_samples',Metric:'eval_metric',Goal:'stop_threshold',SingleCls:'single_cls'};
     window.syncTrainingParameterControls=function(){if(!settings.isConnected)return;const cfg=state.trainingDraft?.config||{};for(const input of settings.querySelectorAll('input[id],select[id]')){if(input===document.activeElement)continue;const key=keys[String(input.id).replace(/^ts428/,'')];if(!key)continue;const value=cfg[key];if(value===undefined)continue;if(input.type==='checkbox')input.checked=Boolean(value);else input.value=String(input.id==='ts428Goal'?Math.round(Number(value)*1000)/10:value??'')}for(const input of settings.querySelectorAll('.ts428AutoConvert'))input.checked=(cfg.auto_convert_targets||[]).includes(input.value);const lr0=settings.querySelector('#ts428Lr0');if(lr0)lr0.disabled=String(cfg.optimizer||'auto').toLowerCase()==='auto';for(const group of settings.querySelectorAll('.training-parameter-group')){const changed=[...group.querySelectorAll('input[id],select[id]')].filter(input=>initialParameters.get(input.id)!==(input.type==='checkbox'?input.checked:input.value)).length;group.querySelector('[data-group-edits]').textContent=changed?'已改 '+changed+' 项':''}};
-    settings.addEventListener('input',event=>{const input=event.target,key=keys[String(input.id||'').replace(/^ts428/,'')];if(!key&&!input.classList.contains('ts428AutoConvert')&&input.id!=='ts415Rect')return;if(state.trainingDraft?.trainingMode!=='custom')window.setTrainingModeV3?.('custom');const config={};if(input.classList.contains('ts428AutoConvert'))config.auto_convert_targets=[...settings.querySelectorAll('.ts428AutoConvert:checked')].map(row=>row.value);else config[key||(input.id==='ts415Rect'?'rect':'')]=input.type==='checkbox'?input.checked:input.type==='number'?(input.id==='ts428Time'&&input.value.trim()===''?null:Number(input.value)/(input.id==='ts428Goal'?100:1)):input.value;if(key==='stop_threshold')config.continue_threshold=0;window.TrainingDraftRuntime?.update?.({config,...(key==='cache'?{resource:{cache:input.value==='False'?false:input.value}}:{})});window.refreshTrainingCreateUi?.()});
+    settings.addEventListener('input',event=>{const input=event.target,key=keys[String(input.id||'').replace(/^ts428/,'')];if(!key&&!input.classList.contains('ts428AutoConvert')&&input.id!=='ts415Rect')return;if(state.trainingDraft?.trainingMode!=='custom')window.setTrainingModeV3?.('custom');const config={};if(input.classList.contains('ts428AutoConvert'))config.auto_convert_targets=[...settings.querySelectorAll('.ts428AutoConvert:checked')].map(row=>row.value);else config[key||(input.id==='ts415Rect'?'rect':'')]=input.type==='checkbox'?input.checked:input.type==='number'?(input.id==='ts428Time'&&input.value.trim()===''?null:Number(input.value)/(input.id==='ts428Goal'?100:1)):input.value;if(key==='stop_threshold')config.continue_threshold=0;window.TrainingDraftRuntime?.update?.({config,...(key==='cache'?{resource:{cache:input.value==='False'?false:input.value}}:{}),...(key==='imgsz'?{imgszSource:'user'}:{})});window.refreshTrainingCreateUi?.()});
   };
   window.openTrainSettings428=function(){window.setTrainingWorkbenchStep?.(2);window.mountTrainingSettings428?.();document.querySelector('#trainWorkbenchParameters details')?.setAttribute('open','');document.querySelector('#trainWorkbenchParameters')?.scrollIntoView({block:'nearest'})};
   window.saveTrainSettingsCore428=function(){window.TrainingDraftRuntime?.sync?.();window.refreshTrainingCreateUi?.();return true};
@@ -9278,8 +9278,15 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
     const hasPrevious=Boolean(state.trainingDraftBase?.hasPrevious);
     const preset=window.TrainingSubmitRuntime?.modePreset?.(mode,hasPrevious);
     const preceding=window.TrainingSubmitRuntime?.modePreset?.(draft.trainingMode||'full',hasPrevious);
+    const source=['default','preset','inherited','user','unknown'].includes(String(draft.imgszSource||''))?String(draft.imgszSource):'default';
+    const preserveManual=source==='user'||source==='unknown';
+    const rawSize=Number(config.imgsz),rawValid=Number.isInteger(rawSize)&&rawSize>=32&&rawSize<=4096;
+    const modeConfig=mode==='custom'
+      ? {...config,epochs:wasCustom?(config.epochs??150):(preceding?.epochs??config.epochs??150),imgsz:(preserveManual&&rawValid)?rawSize:(rawValid?rawSize:(preceding?.imgsz??640))}
+      : {...config,epochs:preset.epochs,imgsz:(preserveManual&&rawValid)?rawSize:preset.imgsz};
     const patch={
       trainingMode:mode,
+      imgszSource:mode==='custom'?(preserveManual?source:(source==='inherited'?'inherited':'preset')):(preserveManual?source:'preset'),
       resource:{
         strategy:mode==='custom'?'manual':'auto',
         profile:'performance',
@@ -9289,9 +9296,7 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
         workers:mode==='custom'?(wasCustom?(resource.workers??0):0):null,
         cache:mode==='custom'?(wasCustom?(resource.cache??false):false):null
       },
-      config:mode==='custom'
-        ? {...config,epochs:wasCustom?(config.epochs??150):(preceding?.epochs??config.epochs??150),imgsz:config.imgsz??preceding?.imgsz??640}
-        : {...config,epochs:preset.epochs,imgsz:config.imgsz??preset.imgsz}
+      config:modeConfig
     };
     const strategy=document.getElementById('trV3ResourceStrategy');
     if(strategy)strategy.value=patch.resource.strategy;

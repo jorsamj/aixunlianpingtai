@@ -1,0 +1,254 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {pathToFileURL} from 'node:url';
+import {resolve} from 'node:path';
+import ts from '../../frontend/node_modules/typescript/lib/typescript.js';
+import {
+  createTrainingDraft, trainingDraftToRequest,
+  normalizeTrainingImgszSource, trainingImgszSourceLabel,
+} from '../../static/modules/training-draft.js';
+import {
+  buildTrainingEngineParameters, buildTrainingStartPayload, trainingEffectiveImgsz,
+  trainingModePresetFrom,
+} from '../../static/modules/training-submit.js';
+
+const target = {
+  id: 'gpu-local', type: 'local', framework: 'ultralytics', status: 'ready',
+  algorithms: [{key: 'yolo_detect', base_model: 'yolo11n.pt', default_imgsz: 640}],
+};
+const algorithm = target.algorithms[0];
+const baseDraft = (extra = {}) => createTrainingDraft({
+  algorithmId: 'a', materialIds: ['img-1'], newLabelCodes: ['smoke'],
+  ...extra,
+});
+
+test('CL-R4-TRAIN T26/T27/T28 server and built-in presets own defaults while source metadata stays explicit', () => {
+  const specs = [['quick', 30, 20, 640], ['full', 250, 250, 800], ['complex', 250, 150, 800]];
+  for (const [mode, firstEpochs, iterEpochs, imgsz] of specs) {
+    for (const [baseVersionId, epochs] of [['', firstEpochs], ['prev', iterEpochs]]) {
+      const d = baseDraft({trainingMode: mode, baseVersionId});
+      const payload = buildTrainingStartPayload({draft: d, target, algorithm, trainingDraftToRequest});
+      assert.equal(payload.training_mode, mode);
+      assert.equal(payload.epochs, epochs);
+      assert.equal(payload.imgsz, imgsz);
+      assert.equal(d.imgszSource, 'default');
+    }
+  }
+  const serverPresets = {modes: {quick: {first: {epochs: 11, imgsz: 544}, iteration: {epochs: 7, imgsz: 576}}}};
+  const serverFirst = buildTrainingStartPayload({
+    draft: baseDraft({trainingMode: 'quick'}), target, algorithm, trainingDraftToRequest, serverPresets,
+  });
+  assert.equal(serverFirst.epochs, 11);
+  assert.equal(serverFirst.imgsz, 544);
+  const serverIter = buildTrainingStartPayload({
+    draft: baseDraft({trainingMode: 'quick', baseVersionId: 'prev'}), target, algorithm, trainingDraftToRequest, serverPresets,
+  });
+  assert.equal(serverIter.epochs, 7);
+  assert.equal(serverIter.imgsz, 576);
+});
+
+test('CL-R4-TRAIN T29/T30/T31/T32/T33/T34/T35 explicit 640 and image size provenance', () => {
+  // T30 manual 640 survives switching to full mode (never equals-default guessing).
+  const manual640 = baseDraft({trainingMode: 'full', imgszSource: 'user', config: {model: 'custom.pt', imgsz: 640}});
+  const manualPayload = buildTrainingStartPayload({draft: manual640, target, algorithm, trainingDraftToRequest});
+  assert.equal(manualPayload.imgsz, 640);
+  assert.equal(Object.hasOwn(manualPayload, 'imgszSource'), false);
+  assert.equal(Object.hasOwn(manualPayload, 'imgsz_source'), false);
+  // T31 960 changed back to 640 remains user intent.
+  const changedBack = createTrainingDraft({...manual640, config: {model: 'custom.pt', imgsz: 640}});
+  assert.equal(changedBack.imgszSource, 'user');
+  assert.equal(buildTrainingEngineParameters({draft: changedBack, target, algorithm}).imgsz, 640);
+  // T32 960 -> 800 equals a preset but remains user intent.
+  const explicit800 = baseDraft({trainingMode: 'full', imgszSource: 'user', config: {model: 'custom.pt', imgsz: 800}});
+  const payload800 = buildTrainingStartPayload({draft: explicit800, target, algorithm, trainingDraftToRequest});
+  assert.equal(payload800.imgsz, 800);
+  // T33 reset to default follows the active preset again.
+  const resetDefault = baseDraft({trainingMode: 'full', imgszSource: 'preset', config: {model: 'custom.pt', imgsz: 640}});
+  assert.equal(buildTrainingStartPayload({draft: resetDefault, target, algorithm, trainingDraftToRequest}).imgsz, 800);
+  // T34 inherited base value is distinct from user override and follows custom when no preset applies.
+  const inherited = baseDraft({trainingMode: 'custom', imgszSource: 'inherited', resource: {strategy: 'manual', batch: 8, workers: 0, cache: false}, config: {model: 'custom.pt', imgsz: 640}});
+  assert.equal(buildTrainingStartPayload({draft: inherited, target, algorithm, trainingDraftToRequest}).imgsz, 640);
+  assert.equal(trainingImgszSourceLabel('inherited'), '继承基座');
+  assert.equal(trainingEffectiveImgsz({draft: inherited, preset: null, algorithm}), 640);
+  // T35 old draft without provenance is unknown, preserves usable value and is not guessed from 640/800.
+  const oldDraft = createTrainingDraft({algorithmId: 'a', materialIds: ['img-1'], newLabelCodes: ['smoke'], trainingMode: 'full', config: {model: 'custom.pt', imgsz: 640}});
+  assert.equal(oldDraft.imgszSource, 'unknown');
+  assert.equal(buildTrainingStartPayload({draft: oldDraft, target, algorithm, trainingDraftToRequest}).imgsz, 640);
+  assert.equal(normalizeTrainingImgszSource('invalid', 'default'), 'default');
+  assert.match(trainingImgszSourceLabel('unknown'), /来源未知/);
+});
+
+test('CL-R4-TRAIN T36/T37/T38/T40 zero/false/automatic values and invalid sizes keep canonical constraints', () => {
+  const zeroFalse = baseDraft({
+    trainingMode: 'custom',
+    resource: {strategy: 'manual', profile: 'balanced', device: 'auto', gpuPolicy: 'exclusive', batch: 1, workers: 0, cache: false},
+    config: {model: 'custom.pt', precision: 'fp32', amp: true, early_stopping_enabled: false, time: 0, patience: 0, imgsz: 640},
+  });
+  const payload = buildTrainingStartPayload({draft: zeroFalse, target, algorithm, trainingDraftToRequest});
+  assert.equal(payload.workers, 0);
+  assert.equal(payload.cache, 'False');
+  assert.equal(payload.amp, false);
+  assert.equal(payload.precision, 'fp32');
+  assert.equal(payload.early_stopping_enabled, false);
+  assert.equal(payload.time, null);
+  const fp16 = baseDraft({trainingMode: 'custom', resource: {strategy: 'manual', batch: 8, workers: 0, cache: false}, config: {model: 'custom.pt', precision: 'fp16', amp: true}});
+  assert.equal(buildTrainingStartPayload({draft: fp16, target, algorithm, trainingDraftToRequest}).amp, true);
+  const automatic = baseDraft({trainingMode: 'full', config: {model: 'custom.pt'}});
+  const automaticPayload = buildTrainingStartPayload({draft: automatic, target, algorithm, trainingDraftToRequest});
+  assert.equal(automaticPayload.resource_strategy, 'auto');
+  assert.equal(automaticPayload.batch, 8);
+  assert.equal(automaticPayload.workers, 12);
+  assert.throws(() => buildTrainingStartPayload({
+    draft: baseDraft({trainingMode: 'custom', resource: {strategy: 'manual', batch: 8, workers: 0, cache: false}, config: {model: 'custom.pt', imgsz: 16, imgszSource: 'user'}}),
+    target, algorithm, trainingDraftToRequest,
+  }), /图像尺寸/);
+  assert.equal(trainingModePresetFrom('quick', false, null).imgsz, 640);
+});
+
+function asDataModule(source, name) {
+  const code = ts.transpileModule(source, {compilerOptions: {module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022}}).outputText;
+  return 'data:text/javascript;base64,' + Buffer.from(code + '\n//# sourceURL=' + name + '\n//' + Math.random()).toString('base64');
+}
+async function api(request) {
+  globalThis.__clr4TrainingRequest = request;
+  const transport = 'const request=(...args)=>globalThis.__clr4TrainingRequest(...args);';
+  const iteration = readFileSync('frontend/src/api/training-iteration.ts', 'utf8')
+    .replace("import {request} from '../app/http';", transport);
+  let source = readFileSync('frontend/src/app/training-api.ts', 'utf8')
+    .replace("import {request} from './http';", transport)
+    .replace("'../api/training-iteration'", JSON.stringify(asDataModule(iteration, 'training-iteration-clr4.mjs')));
+  source = source.replaceAll('../../../static/modules/', pathToFileURL(resolve('static/modules')).href + '/');
+  return import(asDataModule(source, 'training-api-clr4.mjs'));
+}
+function recoveryFixture() {
+  const values = new Map();
+  globalThis.sessionStorage = {getItem: k => values.get(k) || null, setItem: (k, v) => values.set(k, v), removeItem: k => values.delete(k)};
+  const revision = {repository_revision: 1, annotation_revision: 1, usage_revision: 1, negative_pool_revision: 1, negative_confirmation_revision: 1};
+  const taskId = 'train_' + 'a'.repeat(32);
+  let queryResult = {ok: true, project_id: 'p', algorithm_id: 'a', task_id: taskId, state: 'in_progress', can_clear_pending: false, reuse_task_id: false, message: '仍在处理'};
+  let releaseResult = null;
+  let queryCalls = 0, releaseCalls = 0, postCalls = 0, releaseError = null;
+  const request = async (url, options = {}) => {
+    if (String(url).includes('/training-create-recovery/') && String(url).includes('/release')) { releaseCalls++; if (releaseError) throw releaseError; return releaseResult; }
+    if (String(url).includes('/training-create-recovery/')) { queryCalls++; if (queryResult instanceof Error) throw queryResult; return queryResult; }
+    if (String(url).endsWith('/train/start')) { postCalls++; return {ok: true, task: {task_id: JSON.parse(options.body).task_id, kind: 'TRAINING', status: 'QUEUED', project_id: 'p', algorithm_id: 'a'}}; }
+    if (String(url).endsWith('/algorithms/a')) return {ok: true, algorithm: {id: 'a', source_type: 'local', versions: []}};
+    if (String(url).endsWith('/base-resolution')) return {ok: true, project_id: 'p', algorithm_id: 'a', creation_base: {allowed: true, version_id: '', code: '', message: '', solution: ''}};
+    if (String(url).includes('/revision')) return revision;
+    if (String(url).endsWith('/selection-summary')) return {...revision, requested_count: 1, matched_count: 1, positive_label_codes: ['smoke'], selection_validation: {...revision, requested_count: 1, eligible_count: 1, excluded_count: 0, unknown_count: 0}};
+    if (String(url).endsWith('/compatibility')) return {compatible: true, issue_count: 0, issue_counts: {}, material_revision: 1, annotation_revision: 1};
+    throw Object.assign(new Error('unexpected ' + url), {httpStatus: 404});
+  };
+  const engine = {key: 'yolo_detect'};
+  const target = {id: 'cpu', status: 'ready', framework: 'ultralytics', type: 'local', algorithms: [engine], base_models: [{value: 'yolo11n.pt', model_status: 'FOUND'}]};
+  const options = {
+    projectId: 'p', asset: {id: 'a', source_type: 'local', versions: []}, target, engine,
+    devices: [{id: 'cpu', available: true}], draft: createTrainingDraft({algorithmId: 'a', materialIds: ['img'], newLabelCodes: ['smoke'], config: {model: 'yolo11n.pt'}, resource: {device: 'cpu'}}),
+    trainSummary: {...revision}, trainRevision: revision,
+    expectedBaseIdentity: {projectId: 'p', algorithmId: 'a', versionId: '', digest: '', weightId: '', allowed: true}, stillCurrent: () => true,
+  };
+  return {taskId, options, request, get queryCalls() {return queryCalls}, get releaseCalls() {return releaseCalls}, get postCalls() {return postCalls},
+    setQuery: (value) => {queryResult = value}, setRelease: (value) => {releaseResult = value}, setReleaseError: (value) => {releaseError = value}};
+}
+
+test('CL-R4-TRAIN T51/T52 recovery contract keeps receipt for in_progress/unknown and only clears on created', async () => {
+  const f = recoveryFixture();
+  const service = await api(f.request);
+  f.options.draft = createTrainingDraft({...f.options.draft});
+  globalThis.fetch = async () => new Response(JSON.stringify({detail: 'lost'}), {status: 503});
+  const receipt = {projectId: 'p', algorithmId: 'a', taskId: f.taskId};
+  globalThis.sessionStorage.setItem('training-create-pending:p', JSON.stringify(receipt));
+  const progress = await service.queryTrainingCreationRecovery('p');
+  assert.equal(progress.state, 'in_progress');
+  assert.equal(service.pendingTrainingCreation('p').taskId, f.taskId);
+  f.setQuery({ok: true, project_id: 'p', algorithm_id: 'a', task_id: f.taskId, state: 'unknown', can_clear_pending: false, reuse_task_id: false, message: '仍未知'});
+  const unknown = await service.reconcileTrainingCreation('p');
+  assert.equal(unknown.state, 'unknown');
+  assert.equal(service.pendingTrainingCreation('p').taskId, f.taskId);
+  f.setQuery({ok: true, project_id: 'p', algorithm_id: 'a', task_id: f.taskId, state: 'created', can_clear_pending: true, reuse_task_id: true, message: '已创建', task: {task_id: f.taskId, kind: 'TRAINING', status: 'QUEUED', project_id: 'p', algorithm_id: 'a'}});
+  const created = await service.reconcileTrainingCreation('p');
+  assert.equal(created.state, 'created');
+  assert.equal(created.task.task_id, f.taskId);
+  assert.equal(service.pendingTrainingCreation('p'), null);
+  assert.equal(f.postCalls, 0);
+});
+
+test('CL-R4-TRAIN T53/T54/T55/T56/T57 not_created requires release; release clears only on released and never posts training', async () => {
+  const f = recoveryFixture();
+  const service = await api(f.request);
+  const receipt = {projectId: 'p', algorithmId: 'a', taskId: f.taskId};
+  globalThis.sessionStorage.setItem('training-create-pending:p', JSON.stringify(receipt));
+  f.setQuery({ok: true, project_id: 'p', algorithm_id: 'a', task_id: f.taskId, state: 'not_created', can_clear_pending: false, release_required: true, reuse_task_id: false, message: '必须解除'});
+  const notCreated = await service.reconcileTrainingCreation('p');
+  assert.equal(notCreated.state, 'not_created');
+  assert.equal(notCreated.releaseRequired, true);
+  assert.equal(service.pendingTrainingCreation('p').taskId, f.taskId);
+  const lost = Object.assign(new Error('response lost'), {outcome: 'UNKNOWN'});
+  f.setReleaseError(lost);
+  await assert.rejects(service.releaseTrainingCreationIdentity('p'), /response lost/);
+  assert.equal(service.pendingTrainingCreation('p').taskId, f.taskId);
+  assert.equal(f.releaseCalls, 1);
+  assert.equal(f.postCalls, 0);
+  f.setReleaseError(null);
+  f.setRelease({ok: true, project_id: 'p', algorithm_id: 'a', task_id: f.taskId, state: 'released', can_clear_pending: true, reuse_task_id: false, message: '已解除'});
+  const released = await service.releaseTrainingCreationIdentity('p');
+  assert.equal(released.state, 'released');
+  assert.equal(service.pendingTrainingCreation('p'), null);
+  assert.equal(f.postCalls, 0);
+  // release returning in_progress/deleted protection never clears
+  globalThis.sessionStorage.setItem('training-create-pending:p', JSON.stringify({...receipt, taskId: 'train_' + 'b'.repeat(32)}));
+  f.setRelease({ok: true, project_id: 'p', algorithm_id: 'a', task_id: 'train_' + 'b'.repeat(32), state: 'in_progress', can_clear_pending: false, reuse_task_id: false, message: '准备仍活动'});
+  const blocked = await service.releaseTrainingCreationIdentity('p');
+  assert.equal(blocked.state, 'in_progress');
+  assert.ok(service.pendingTrainingCreation('p'));
+  // T55: if the original task appears during release, recover it without creating another task.
+  const createdTaskId = 'train_' + 'c'.repeat(32);
+  globalThis.sessionStorage.setItem('training-create-pending:p', JSON.stringify({...receipt, taskId: createdTaskId}));
+  f.setRelease({ok: true, project_id: 'p', algorithm_id: 'a', task_id: createdTaskId, state: 'created', can_clear_pending: true, reuse_task_id: true, message: '训练任务已创建', task: {task_id: createdTaskId, kind: 'TRAINING', status: 'QUEUED', project_id: 'p', algorithm_id: 'a'}});
+  const createdDuringRelease = await service.releaseTrainingCreationIdentity('p');
+  assert.equal(createdDuringRelease.state, 'created');
+  assert.equal(createdDuringRelease.task.task_id, createdTaskId);
+  assert.equal(service.pendingTrainingCreation('p'), null);
+  assert.equal(f.postCalls, 0);
+});
+
+test('CL-R4-TRAIN T58/T59 identity mismatch and malformed recovery response keep receipt', async () => {
+  const f = recoveryFixture();
+  const baseRequest = f.request;
+  const legacyWouldClear = async (url, options) => {
+    if (String(url).includes('/tasks/')) return {task: {task_id: f.taskId, kind: 'TRAINING', status: 'QUEUED', project_id: 'p', algorithm_id: 'a'}};
+    return baseRequest(url, options);
+  };
+  const service = await api(legacyWouldClear);
+  globalThis.sessionStorage.setItem('training-create-pending:p', JSON.stringify({projectId: 'p', algorithmId: 'a', taskId: f.taskId}));
+  f.setQuery({ok: true, project_id: 'p', algorithm_id: 'other', task_id: f.taskId, state: 'created', can_clear_pending: true, task: {}});
+  await assert.rejects(service.queryTrainingCreationRecovery('p'), /身份不一致/);
+  assert.equal(service.pendingTrainingCreation('p').taskId, f.taskId);
+  f.setQuery({ok: true, project_id: 'p', algorithm_id: 'a', task_id: f.taskId, state: 'created', can_clear_pending: true, task: null});
+  await assert.rejects(service.queryTrainingCreationRecovery('p'), /缺少任务身份/);
+  assert.equal(service.pendingTrainingCreation('p').taskId, f.taskId);
+  f.setQuery({ok: true, project_id: 'p', algorithm_id: 'a', task_id: f.taskId, state: 'surprise'});
+  await assert.rejects(service.queryTrainingCreationRecovery('p'), /状态无效/);
+  assert.ok(service.pendingTrainingCreation('p'));
+});
+
+test('CL-R4-TRAIN T60 an in-flight old recovery result cannot clear a newly replaced receipt', async () => {
+  const f = recoveryFixture();
+  let resolveLegacy;
+  const transport = async (url, options = {}) => {
+    if (String(url).includes('/training-create-recovery/')) {
+      return new Promise(resolve => { resolveLegacy = resolve; });
+    }
+    return f.request(url, options);
+  };
+  const service = await api(transport);
+  globalThis.sessionStorage.setItem('training-create-pending:p', JSON.stringify({projectId: 'p', algorithmId: 'a', taskId: f.taskId}));
+  const pending = service.reconcileTrainingCreation('p');
+  const replacement = 'train_' + 'b'.repeat(32);
+  globalThis.sessionStorage.setItem('training-create-pending:p', JSON.stringify({projectId: 'p', algorithmId: 'a', taskId: replacement}));
+  resolveLegacy({ok: true, project_id: 'p', algorithm_id: 'a', task_id: f.taskId, state: 'created', can_clear_pending: true, reuse_task_id: true, task: {task_id: f.taskId, kind: 'TRAINING', status: 'QUEUED', project_id: 'p', algorithm_id: 'a'}});
+  const old = await pending;
+  assert.equal(old.state, 'created');
+  assert.equal(JSON.parse(globalThis.sessionStorage.getItem('training-create-pending:p')).taskId, replacement);
+});
