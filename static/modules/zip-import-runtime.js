@@ -1643,6 +1643,7 @@ export function installZipImportRuntime({getState=()=>({}),projectId=()=>getStat
     if(priorState==='cancelled'||priorState==='paused')return null;
     if(controlOrNull)controlOrNull.state='post-upload';
     if(!isCurrentProject(project))return null;
+    if(controlOrNull)publishTransfer('success',controlOrNull,{jobId:String(existing.id),response:existing});
     knownJobs.set(String(existing.id),existing);
     notify?.(String(existing.status||'').toLowerCase()==='selecting'?'该 ZIP 已上传，等待用途确认；已定位原任务':'该 ZIP 已上传并在后台处理，未重复上传；已定位原任务');
     await reconcile('upload-existing').catch(()=>{});

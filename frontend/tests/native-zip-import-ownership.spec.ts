@@ -143,6 +143,95 @@ test('ZIP task deep link opens native progress and cancellation verifies the sam
  expect(posts).toBe(1);
 });
 
+test('reselecting a delegated ZIP on the native page stays read-only and never uploads or cancels the original task',async({page},info)=>{
+ const archive=Buffer.from('UEsDBBQAAAAAANBsnl2DFtyMAQAAAAEAAAAIAAAAbm90ZS50eHh4UEsBAhQAFAAAAAAA0GyeXYMW3IwBAAAAAQAAAAgAAAAAAAAAAAAAAIABAAAAAG5vdGUudHh0UEsFBgAAAAABAAEANgAAACcAAAAAAA==','base64');
+ const writes:string[]=[];
+ const existing={...job({id:'old-worker',file_name:'old-worker.zip',status:'merging',stage:'正在合并 ZIP 分片',progress:35,upload_id:'old-worker',message:'所有分片已上传，已进入独立导入 Worker 队列等待合并；页面可以关闭'}),finalize_execution_owner:undefined};
+ await assets(page);
+ await page.route('**/api/**',route=>{
+  const request=route.request(),path=new URL(request.url()).pathname,method=request.method();
+  if(method!=='GET')writes.push(`${method} ${path}`);
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+  if(path==='/api/projects/p')return route.fulfill({json:{id:'p',labels:[]}});
+  if(path==='/api/v61/storage-sources')return route.fulfill({json:{items:[{id:'default_local',name:'平台本地存储',type:'local',enabled:true,is_default:true,config:{},health_status:'HEALTHY',secret_configured:false}]}});
+  if(path==='/api/v19/projects/p/import/jobs')return route.fulfill({json:{ok:true,items:[existing]}});
+  if(path==='/api/v19/projects/p/import/jobs/old-worker')return route.fulfill({json:existing});
+  if(path==='/api/v19/projects/p/datasets/default/import/uploads'&&method==='POST'){
+   const body=request.postDataJSON();
+   expect(body).toMatchObject({file_name:'old-worker.zip',resume_upload_id:''});
+   expect(body.folder_confirmation).toBe(true);
+   return route.fulfill({json:{ok:true,upload_id:'old-worker',part_size:4*1024*1024,completed_parts:[],total_parts:1,status:'uploading',upload_progress:0,file_size:Number(body.file_size),job:existing}});
+  }
+  return route.fulfill({json:{ok:true,items:[],labels:[]}});
+ });
+ await page.goto('/app/#/projects/p/materials/zip');
+ const dialog=page.getByRole('dialog',{name:'上传素材',exact:true});
+ await expect(dialog).toBeVisible();
+ await dialog.getByRole('tab',{name:'ZIP 导入',exact:true}).click();
+ const panel=dialog.getByRole('tabpanel',{name:'ZIP 导入',exact:true});
+ const fileInput=panel.locator('input[aria-label="选择 ZIP 文件"]');
+ await expect(panel.getByRole('button',{name:'选择文件',exact:true})).toBeEnabled({timeout:30000});
+ await fileInput.setInputFiles({name:'old-worker.zip',mimeType:'application/zip',buffer:archive});
+ await expect(panel.locator('.zip-file').filter({hasText:'old-worker.zip'})).toHaveAttribute('data-phase','ready');
+ await panel.getByRole('button',{name:'上传待传文件',exact:true}).click();
+ await expect(panel.getByRole('alert').filter({hasText:/原任务/})).toBeVisible();
+ await expect(panel.getByRole('row').filter({hasText:'old-worker.zip'})).toContainText('服务端合并');
+ expect(writes.filter(line=>line.includes('/parts/'))).toEqual([]);
+ expect(writes.filter(line=>line.endsWith('/complete'))).toEqual([]);
+ expect(writes.filter(line=>line.includes('/cancel'))).toEqual([]);
+ expect(writes.filter(line=>line.endsWith('/datasets/default/import/uploads'))).toHaveLength(1);
+ await page.screenshot({path:info.outputPath('zip-delegated-reselect.png'),animations:'disabled'});
+});
+
+test('fresh ordinary ZIP selection after a paused negative-pool task sends its own purpose and leaves the original task untouched',async({page},info)=>{
+ const archive=Buffer.from('UEsDBBQAAAAAANBsnl2DFtyMAQAAAAEAAAAIAAAAbm90ZS50eHh4UEsBAhQAFAAAAAAA0GyeXYMW3IwBAAAAAQAAAAgAAAAAAAAAAAAAAIABAAAAAG5vdGUudHh0UEsFBgAAAAABAAEANgAAACcAAAAAAA==','base64');
+ const writes:string[]=[];
+ const paused={...job({id:'neg-task',file_name:'shared.zip',status:'paused',stage:'已暂停，等待继续上传',progress:20,upload_id:'neg-task',upload_algorithm_id:'algA',upload_sample_type:'negative',upload_classification_requested:false,folder_confirmation_requested:false})};
+ let uploadBody:any=null;
+ const completed:any[]=[];
+ await assets(page);
+ await page.route('**/api/**',route=>{
+  const request=route.request(),path=new URL(request.url()).pathname,method=request.method();
+  if(method!=='GET')writes.push(`${method} ${path}`);
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+  if(path==='/api/projects/p')return route.fulfill({json:{id:'p',labels:[]}});
+  if(path==='/api/v61/storage-sources')return route.fulfill({json:{items:[{id:'default_local',name:'平台本地存储',type:'local',enabled:true,is_default:true,config:{},health_status:'HEALTHY',secret_configured:false}]}});
+  if(path==='/api/v19/projects/p/import/jobs')return route.fulfill({json:{ok:true,items:[paused]}});
+  if(path==='/api/v19/projects/p/import/jobs/neg-task')return route.fulfill({json:paused});
+  if(path==='/api/v19/projects/p/datasets/default/import/uploads'&&method==='POST'){
+   uploadBody=request.postDataJSON();
+   return route.fulfill({json:{ok:true,upload_id:'ordinary-new',part_size:4*1024*1024,completed_parts:[],total_parts:1,status:'uploading',upload_progress:0,file_size:Number(uploadBody.file_size),job:{...job({id:'ordinary-new',file_name:'shared.zip',status:'uploading',stage:'正在上传 ZIP',progress:0,upload_id:'ordinary-new',folder_confirmation_requested:true,signed_impact_requested:true}),upload_algorithm_id:undefined}}});
+  }
+  if(path==='/api/v19/projects/p/import/uploads/ordinary-new/parts/0'&&method==='PUT')return route.fulfill({json:{ok:true,status:'uploading',completed_parts:[0],total_parts:1,upload_progress:100,received_bytes:26,file_size:26}});
+  if(path==='/api/v19/projects/p/import/uploads/ordinary-new/complete'&&method==='POST'){
+   const selected={...job({id:'ordinary-new',file_name:'shared.zip',status:'selecting',stage:'上传与校验完成',progress:48,upload_id:'ordinary-new',folder_confirmation_requested:true,signed_impact_requested:true})};
+   completed.push(selected);
+   return route.fulfill({status:202,json:selected});
+  }
+  return route.fulfill({json:{ok:true,items:[],labels:[]}});
+ });
+ await page.goto('/app/#/projects/p/materials/zip');
+ const dialog=page.getByRole('dialog',{name:'上传素材',exact:true});
+ await expect(dialog).toBeVisible();
+ await dialog.getByRole('tab',{name:'ZIP 导入',exact:true}).click();
+ const panel=dialog.getByRole('tabpanel',{name:'ZIP 导入',exact:true});
+ const fileInput=panel.locator('input[aria-label="选择 ZIP 文件"]');
+ await expect(panel.getByRole('button',{name:'选择文件',exact:true})).toBeEnabled({timeout:30000});
+ await fileInput.setInputFiles({name:'shared.zip',mimeType:'application/zip',buffer:archive});
+ await expect(panel.locator('.zip-file').filter({hasText:'shared.zip'})).toHaveAttribute('data-phase','ready');
+ await panel.getByRole('button',{name:'上传待传文件',exact:true}).click();
+ await expect.poll(()=>completed.length,{timeout:10000}).toBe(1);
+ expect(uploadBody).toMatchObject({file_name:'shared.zip',resume_upload_id:'',folder_confirmation:true,signed_impact:true});
+ expect(uploadBody.algorithm_id).toBeUndefined();
+ expect(uploadBody.sample_classification).toBeUndefined();
+ expect(writes.some(line=>line.includes('/neg-task/cancel'))).toBe(false);
+ expect(writes.some(line=>line.includes('/neg-task/parts'))).toBe(false);
+ await expect(panel.getByRole('row').filter({hasText:'已暂停'})).toContainText('shared.zip');
+ await page.screenshot({path:info.outputPath('zip-cross-purpose-new-task.png'),animations:'disabled'});
+});
+
 test('upload and receipt surfaces keep the project-scoped entry points',async({page})=>{
  await assets(page);
  await page.route('**/api/**',route=>{
