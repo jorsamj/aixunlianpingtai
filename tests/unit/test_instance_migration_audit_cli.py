@@ -1,13 +1,15 @@
 from __future__ import annotations
 
+import hashlib
 import json
+import sqlite3
 import sys
 from pathlib import Path
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
-from instance_migration_fixture import default_instance  # noqa: E402
+from instance_migration_fixture import default_instance, finalize_sqlite  # noqa: E402
 from platform_core.instance_migration_audit.manifest import (  # noqa: E402
     ManifestValidationError, validate_manifest,
 )
@@ -99,3 +101,89 @@ def test_cli_interrupt_returns_incomplete_with_manifest(tmp_path, monkeypatch, c
     assert manifest["status"] == "INCOMPLETE"
     with pytest.raises(ManifestValidationError):
         validate_manifest(out)
+
+
+def test_cli_missing_expected_usage_reports_and_input_isolation_MIG_T118(tmp_path, capsys):
+    root = tmp_path / "t118-data"
+    root.mkdir()
+    default_instance(root)
+    task_db = root / "task_runtime" / "tasks.sqlite3"
+    db = sqlite3.connect(task_db)
+    try:
+        cursor = db.execute(
+            "DELETE FROM training_material_usage WHERE task_id='task-done' AND image_id='img1' AND role='train'"
+        )
+        assert cursor.rowcount == 1
+        db.commit()
+    finally:
+        db.close()
+    finalize_sqlite(task_db)
+
+    def snapshot_tree() -> dict[str, str]:
+        return {
+            str(path.relative_to(root)): hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in sorted(root.rglob("*")) if path.is_file()
+        }
+
+    before = snapshot_tree()
+    pre_out = tmp_path / "t118-pre"
+    inv_out = tmp_path / "t118-inv"
+    inv_out2 = tmp_path / "t118-inv2"
+    model_out = tmp_path / "t118-model"
+    material_out = tmp_path / "t118-material"
+    task_out = tmp_path / "t118-task"
+    cmp_out = tmp_path / "t118-compare"
+    assert cli.main(["preflight", "--data-dir", str(root), "--output", str(pre_out)]) == 1
+    assert cli.main(["inventory", "--data-dir", str(root), "--output", str(inv_out)]) == 1
+    assert cli.main(["inventory", "--data-dir", str(root), "--output", str(inv_out2)]) == 1
+    assert cli.main([
+        "trace", "--data-dir", str(root), "--output", str(model_out),
+        "--model-version", "p1:a:v1",
+    ]) == 1
+    assert cli.main([
+        "trace", "--data-dir", str(root), "--output", str(task_out),
+        "--task", "task-done",
+    ]) == 1
+    assert cli.main([
+        "trace", "--data-dir", str(root), "--output", str(material_out),
+        "--material", "p1:img1",
+    ]) == 1
+    assert cli.main([
+        "compare", "--source", str(inv_out), "--target", str(inv_out2),
+        "--output", str(cmp_out),
+    ]) == 1
+    capsys.readouterr()
+    for out in (pre_out, inv_out, inv_out2, model_out, task_out, material_out):
+        findings = [
+            json.loads(line) for line in (out / "findings.jsonl").read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        assert any(row["code"] == "TRAINING_USAGE_EXPECTED_ROW_MISSING" for row in findings), out
+        manifest = validate_manifest(out)
+        assert manifest["audit_result"]["status"] == "BLOCKED"
+        assert manifest["audit_result"]["exit_code"] == 1
+        summary = (out / "summary.md").read_text(encoding="utf-8")
+        assert "**BLOCKED**（exit=1）" in summary
+        assert "TRAINING_USAGE_EXPECTED_ROW_MISSING" in summary
+        relationships = [
+            json.loads(line) for line in (out / "relationships.jsonl").read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        assert not any(
+            row["relation"] == "task_uses_material" and row["from_id"] == "task-done"
+            and row["to_id"] == "p1:img1"
+            for row in relationships
+        ), out
+    compare_manifest = validate_manifest(cmp_out, require_inventory=False)
+    assert compare_manifest["diff_count"] == 0
+    assert compare_manifest["migration_assessment"] == "BLOCKED"
+    assert compare_manifest["audit_result"]["status"] == "BLOCKED"
+    assert compare_manifest["audit_result"]["exit_code"] == 1
+    assert compare_manifest["source_audit"]["health"] == "BLOCKED"
+    assert compare_manifest["target_audit"]["health"] == "BLOCKED"
+    compare_summary = (cmp_out / "summary.md").read_text(encoding="utf-8")
+    assert "**BLOCKED**（exit=1）" in compare_summary
+    assert "迁移验收结论：**BLOCKED**" in compare_summary
+    after = snapshot_tree()
+    assert after == before
+    assert not any(name.endswith(("-wal", "-shm", "-journal")) for name in after)

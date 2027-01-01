@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Mapping
 
 from .contracts import AuditResult, finding
 from .inventory import run_inventory_or_preflight
@@ -26,6 +26,197 @@ from .model_trace import parse_material_selector, parse_model_version_selector
 
 _PROJECT_RE = re.compile(r"^[A-Za-z0-9_-]{1,96}$")
 _SENTINEL = "__trace_no_match__"
+_FROZEN_ROLES = ("train", "validation", "test")
+_MATERIAL_EVIDENCE_TASK_SCAN_BUDGET = 2000
+_MODEL_FROZEN_TASK_SCAN_BUDGET = 2000
+_FROZEN_SNAPSHOT_CACHE_LIMIT = 16
+
+
+def _remember_bounded(cache: dict[Any, Any], key: Any, value: Any, *, limit: int) -> None:
+    if key not in cache and len(cache) >= limit:
+        cache.pop(next(iter(cache)))
+    cache[key] = value
+
+
+def _read_task_payload_freeze(root: Path, task_id: str, payload_ref: str) -> dict[str, Any]:
+    result: dict[str, Any] = {
+        "payload": {}, "payload_error": "", "freeze": None, "freeze_error": "",
+        "freeze_ref": "input-freeze.json", "freeze_ref_declared": False, "declared_snapshot": "",
+    }
+    try:
+        artifacts_root = safe_join(root / "task_runtime" / "artifacts", task_id)
+    except AuditError as error:
+        result["payload_error"] = error.code
+        result["freeze_error"] = error.code
+        return result
+    if payload_ref:
+        try:
+            payload_path = safe_join(artifacts_root, payload_ref)
+        except AuditError as error:
+            result["payload_error"] = error.code
+            payload_path = None
+        if payload_path is not None:
+            value, error = read_json_if_exists(payload_path, root)
+            if error:
+                result["payload_error"] = error
+            elif isinstance(value, Mapping):
+                result["payload"] = dict(value)
+                result["declared_snapshot"] = str(value.get("snapshot_id") or "")
+                freeze_ref = str(value.get("input_freeze_ref") or "").strip()
+                result["freeze_ref_declared"] = bool(freeze_ref)
+                result["freeze_ref"] = freeze_ref or "input-freeze.json"
+            else:
+                result["payload_error"] = "NOT_OBJECT"
+    else:
+        result["payload_error"] = "PAYLOAD_REF_MISSING"
+    try:
+        freeze_path = safe_join(artifacts_root, result["freeze_ref"])
+    except AuditError as error:
+        result["freeze_error"] = error.code
+        freeze_path = None
+    if freeze_path is not None:
+        value, error = read_json_if_exists(freeze_path, root)
+        if error:
+            result["freeze_error"] = error
+        elif isinstance(value, Mapping):
+            result["freeze"] = dict(value)
+        else:
+            result["freeze_error"] = "NOT_OBJECT"
+    return result
+
+
+def _trusted_snapshot_members(root: Path, project_dir: Path, snapshot_id: str) -> dict[str, Any]:
+    result: dict[str, Any] = {"status": "MISSING_ID", "members": {}, "error": ""}
+    if not str(snapshot_id or "").strip():
+        return result
+    try:
+        snapshot_path = safe_join(project_dir / "snapshots", f"{snapshot_id}.json")
+    except AuditError as error:
+        result["status"] = "PATH_UNSAFE"
+        result["error"] = error.code
+        return result
+    if not snapshot_path.is_file():
+        result["status"] = "MISSING"
+        return result
+    value, error = read_json_if_exists(snapshot_path, root)
+    if error or not isinstance(value, Mapping):
+        result["status"] = "UNREADABLE"
+        result["error"] = error or "NOT_OBJECT"
+        return result
+    try:
+        from ..snapshots import snapshot_content_matches_identity
+        identity_ok = bool(snapshot_content_matches_identity(value, snapshot_id))
+    except Exception:
+        identity_ok = False
+    if not identity_ok:
+        result["status"] = "IDENTITY_MISMATCH"
+        return result
+    members: dict[str, list[dict[str, str]]] = {}
+    images = value.get("images") if isinstance(value.get("images"), list) else []
+    for item in images:
+        if not isinstance(item, Mapping):
+            continue
+        image_id = str(item.get("image_id") or item.get("id") or "")
+        role = str(item.get("role") or "")
+        if not image_id or role not in _FROZEN_ROLES:
+            continue
+        members.setdefault(image_id, []).append({
+            "role": role,
+            "annotation_hash": str(item.get("annotation_hash") or "").strip(),
+        })
+    result["status"] = "OK"
+    result["members"] = members
+    return result
+
+
+def _task_usage_stage_reached(root: Path, task_id: str, task_info: Mapping[str, Any],
+                              payload: Mapping[str, Any]) -> bool:
+    status = str(task_info.get("status") or "").upper()
+    if status in {"SUCCEEDED", "PARTIAL_SUCCESS"}:
+        return True
+    if isinstance(payload, Mapping) and str(payload.get("training_input_state") or "").upper() == "READY":
+        return True
+    try:
+        artifacts_root = safe_join(root / "task_runtime" / "artifacts", task_id)
+    except AuditError:
+        return False
+    for ref in ("snapshot.json", str(task_info.get("result_ref") or "")):
+        if not ref:
+            continue
+        try:
+            path = safe_join(artifacts_root, ref)
+        except AuditError:
+            continue
+        if path.is_file():
+            return True
+    try:
+        checkpoint = safe_join(artifacts_root, "checkpoints/worker.json")
+    except AuditError:
+        checkpoint = None
+    if checkpoint is not None and checkpoint.is_file():
+        value, error = read_json_if_exists(checkpoint, root)
+        if not error and isinstance(value, Mapping) and str(value.get("stage") or "") in {"snapshot_ready", "committed"}:
+            return True
+    return False
+
+
+def _task_frozen_evidence(
+    root: Path,
+    project_dir: Path,
+    task_id: str,
+    task_info: Mapping[str, Any],
+    snapshot_cache: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
+    data = _read_task_payload_freeze(root, task_id, str(task_info.get("payload_ref") or ""))
+    payload = data["payload"] if isinstance(data["payload"], Mapping) else {}
+    reached = _task_usage_stage_reached(root, task_id, task_info, payload)
+    algorithm_id = str(payload.get("algorithm_asset_id") or payload.get("asset_algorithm_id") or "") if payload else ""
+    result: dict[str, Any] = {
+        "reached": reached, "state": "NOT_APPLICABLE", "reason": "not_write_stage",
+        "algorithm_id": algorithm_id, "snapshot_id": "", "members": {}, "declared_snapshot": data["declared_snapshot"],
+    }
+    if not reached:
+        return result
+    if data["payload_error"]:
+        result.update({"state": "UNVERIFIABLE", "reason": f"payload:{data['payload_error']}"})
+        return result
+    freeze = data["freeze"]
+    freeze_error = str(data["freeze_error"] or "")
+    if not isinstance(freeze, Mapping):
+        if (not data["declared_snapshot"] and not data.get("freeze_ref_declared")
+                and not algorithm_id and freeze_error == "NOT_FOUND"):
+            result.update({"state": "NOT_APPLICABLE", "reason": "no_frozen_evidence"})
+            return result
+        corrupt = freeze_error in {"INVALID_JSON", "PATH_LINK_REJECTED", "PATH_ESCAPE"} or freeze_error.startswith("INVALID_JSON:")
+        result.update({"state": "CONFLICT" if corrupt else "UNVERIFIABLE",
+                       "reason": f"freeze:{freeze_error or 'missing'}"})
+        return result
+    freeze_snapshot = str(freeze.get("snapshot_id") or "")
+    if not freeze_snapshot:
+        result.update({"state": "UNVERIFIABLE", "reason": "freeze_snapshot_missing"})
+        return result
+    declared = str(data["declared_snapshot"] or "")
+    if declared and declared != freeze_snapshot:
+        result.update({"state": "CONFLICT", "reason": "freeze_snapshot_mismatch",
+                       "snapshot_id": freeze_snapshot})
+        return result
+    snapshot = snapshot_cache.get(freeze_snapshot)
+    if snapshot is None:
+        snapshot = _trusted_snapshot_members(root, project_dir, freeze_snapshot)
+        _remember_bounded(snapshot_cache, freeze_snapshot, snapshot, limit=_FROZEN_SNAPSHOT_CACHE_LIMIT)
+    status = str(snapshot.get("status") or "MISSING")
+    if status == "IDENTITY_MISMATCH":
+        result.update({"state": "IDENTITY_MISMATCH", "reason": "snapshot_identity_mismatch",
+                       "snapshot_id": freeze_snapshot})
+        return result
+    if status != "OK":
+        result.update({"state": "UNVERIFIABLE", "reason": f"snapshot:{status}", "snapshot_id": freeze_snapshot})
+        return result
+    result.update({
+        "state": "TRUSTED", "reason": "", "snapshot_id": freeze_snapshot,
+        "members": snapshot.get("members") or {},
+    })
+    return result
 
 
 def _empty_scope(project_id: str = "") -> dict[str, list[str]]:
@@ -414,6 +605,8 @@ def _resolve_model_trace(root: Path, project_id: str, algorithm_id: str, version
                         impact="冻结快照不可验证，历史素材/GT 关系不能完整确认",
                     ))
             # Usage scope: restrict materials/tasks to tasks linked to this version/ancestors.
+            # Also derive expected frozen members so a deleted usage row cannot
+            # hide the target material from model trace scope.
             usage_materials: set[str] = set()
             task_db_path = root / "task_runtime" / "tasks.sqlite3"
             if allowed_tasks and task_db_path.is_file():
@@ -430,6 +623,61 @@ def _resolve_model_trace(root: Path, project_id: str, algorithm_id: str, version
                                 usage_materials.update(str(row["image_id"]) for row in rows if row["image_id"])
                 except AuditError:
                     pass
+            frozen_snapshot_cache: dict[str, dict[str, Any]] = {}
+            frozen_scanned = 0
+            for task_id in sorted(allowed_tasks):
+                task_info = tasks_info.get(task_id)
+                if not task_info or task_info.get("tombstone"):
+                    continue
+                task_project = str(task_info.get("project_id") or "")
+                if task_project and task_project != project_id:
+                    continue
+                task_kind = str(task_info.get("kind") or "").upper()
+                if task_kind and task_kind != "TRAINING":
+                    continue
+                if frozen_scanned >= _MODEL_FROZEN_TASK_SCAN_BUDGET:
+                    findings.append(_trace_finding(
+                        "TRACE_MODEL_FROZEN_SCAN_INCOMPLETE", severity="UNKNOWN",
+                        project_id=project_id, asset_kind="model_version",
+                        asset_id=f"{algorithm_id}:{version_id}",
+                        expected="bounded complete frozen evidence scan for traced tasks",
+                        observed=f"task_scan_budget={_MODEL_FROZEN_TASK_SCAN_BUDGET} reached",
+                        evidence_source="task_runtime/artifacts",
+                        impact="未能在安全预算内核对全部关联任务的冻结成员，不能断言无关联素材",
+                    ))
+                    break
+                frozen_scanned += 1
+                evidence = _task_frozen_evidence(root, project_dir, task_id, task_info, frozen_snapshot_cache)
+                if evidence["state"] == "TRUSTED":
+                    usage_materials.update(str(image_id) for image_id in (evidence.get("members") or {}))
+                elif evidence["state"] == "CONFLICT":
+                    findings.append(_trace_finding(
+                        "TRACE_TASK_FREEZE_SNAPSHOT_MISMATCH", severity="ERROR",
+                        project_id=project_id, asset_kind="task", asset_id=task_id,
+                        expected="task payload and input freeze snapshot identity agree",
+                        observed=str(evidence.get("reason") or "conflict"),
+                        evidence_source=f"task_runtime/artifacts/{task_id}",
+                        impact="任务冻结快照身份冲突，历史训练关联不可信",
+                    ))
+                elif evidence["state"] == "IDENTITY_MISMATCH":
+                    findings.append(_trace_finding(
+                        "TRACE_SNAPSHOT_IDENTITY_MISMATCH", severity="ERROR",
+                        project_id=project_id, asset_kind="training_snapshot",
+                        asset_id=str(evidence.get("snapshot_id") or ""),
+                        expected="snapshot content matches snapshot_id",
+                        observed="identity mismatch",
+                        evidence_source=f"projects/{project_id}/snapshots",
+                        impact="冻结快照内容身份与记录摘要不一致",
+                    ))
+                elif evidence["state"] == "UNVERIFIABLE":
+                    findings.append(_trace_finding(
+                        "TRACE_TASK_FROZEN_EVIDENCE_UNVERIFIABLE", severity="UNKNOWN",
+                        project_id=project_id, asset_kind="task", asset_id=task_id,
+                        expected="readable trusted frozen training evidence",
+                        observed=str(evidence.get("reason") or "unavailable"),
+                        evidence_source=f"task_runtime/artifacts/{task_id}",
+                        impact="冻结引用无法安全解析，历史素材关联无法确认",
+                    ))
             task_filter = sorted(allowed_tasks) if allowed_tasks else [_SENTINEL]
             material_filter = sorted(usage_materials) if usage_materials else [_SENTINEL]
             return {
@@ -515,7 +763,7 @@ def _check_algorithms_exist(
                 ))
 
 
-def _resolve_material_trace(root: Path, project_id: str, image_id: str) -> tuple[dict[str, list[str]], list[dict[str, Any]], dict[str, Any]]:
+def _resolve_material_trace(root: Path, project_id: str, image_id: str, *, page_size: int = 500) -> tuple[dict[str, list[str]], list[dict[str, Any]], dict[str, Any]]:
     findings: list[dict[str, Any]] = []
     candidate_projects: list[str] = []
     if project_id:
@@ -619,6 +867,8 @@ def _resolve_material_trace(root: Path, project_id: str, image_id: str) -> tuple
     tasks: set[str] = set()
     algorithms: set[str] = set()
     usage_pairs: set[tuple[str, str]] = set()
+    evidence_pairs: set[tuple[str, str]] = set()
+    frozen_related: set[str] = set()
     usage_row_count = 0
     coverage_unknown = False
     task_db = root / "task_runtime" / "tasks.sqlite3"
@@ -669,6 +919,107 @@ def _resolve_material_trace(root: Path, project_id: str, image_id: str) -> tuple
                             if not bool(cov_row[0]):
                                 coverage_unknown = True
                         if not cov_any:
+                            coverage_unknown = True
+                        for algorithm_id in sorted(algorithms):
+                            cov_row = db.execute(
+                                "SELECT complete FROM training_usage_coverage WHERE project_id=? AND algorithm_id=? LIMIT 1",
+                                (pid, algorithm_id),
+                            ).fetchone()
+                            if not cov_row or not bool(cov_row[0]):
+                                coverage_unknown = True
+                                break
+                        # Reverse discovery: tasks whose trusted frozen snapshot
+                        # members include the target material. Bounded keyset scan,
+                        # no per-material snapshot re-read and explicit budget stop.
+                        snapshot_cache: dict[str, dict[str, Any]] = {}
+                        seen_tasks = set(tasks)
+                        last_task = ""
+                        scanned = 0
+                        limit_hit = False
+                        frozen_issue = False
+                        scan_limit = max(1, int(page_size))
+                        while True:
+                            task_rows = db.execute(
+                                "SELECT task_id,project_id,kind,status,payload_ref,result_ref FROM tasks "
+                                "WHERE project_id=? AND kind='TRAINING' AND task_id>? ORDER BY task_id LIMIT ?",
+                                (pid, last_task, scan_limit),
+                            ).fetchall()
+                            if not task_rows:
+                                break
+                            for task_row in task_rows:
+                                last_task = str(task_row["task_id"] or "")
+                                if last_task in seen_tasks:
+                                    continue
+                                if scanned >= _MATERIAL_EVIDENCE_TASK_SCAN_BUDGET:
+                                    limit_hit = True
+                                    break
+                                scanned += 1
+                                task_info = {
+                                    "status": str(task_row["status"] or ""),
+                                    "payload_ref": str(task_row["payload_ref"] or ""),
+                                    "result_ref": str(task_row["result_ref"] or ""),
+                                }
+                                evidence = _task_frozen_evidence(
+                                    root, project_dir, last_task, task_info, snapshot_cache,
+                                )
+                                state = evidence["state"]
+                                if state == "NOT_APPLICABLE":
+                                    continue
+                                if state == "CONFLICT":
+                                    findings.append(_trace_finding(
+                                        "TRACE_TASK_FREEZE_SNAPSHOT_MISMATCH", severity="ERROR",
+                                        project_id=pid, asset_kind="task", asset_id=last_task,
+                                        expected="task payload and input freeze snapshot identity agree",
+                                        observed=str(evidence.get("reason") or "conflict"),
+                                        evidence_source=f"task_runtime/artifacts/{last_task}",
+                                        impact="任务冻结快照身份冲突，历史素材关联不可信",
+                                    ))
+                                    frozen_issue = True
+                                    continue
+                                if state == "IDENTITY_MISMATCH":
+                                    findings.append(_trace_finding(
+                                        "TRACE_SNAPSHOT_IDENTITY_MISMATCH", severity="ERROR",
+                                        project_id=pid, asset_kind="training_snapshot",
+                                        asset_id=str(evidence.get("snapshot_id") or ""),
+                                        expected="snapshot content matches snapshot_id",
+                                        observed="identity mismatch",
+                                        evidence_source=f"projects/{pid}/snapshots",
+                                        impact="冻结快照内容身份与记录摘要不一致",
+                                    ))
+                                    frozen_issue = True
+                                    continue
+                                if state == "UNVERIFIABLE":
+                                    findings.append(_trace_finding(
+                                        "TRACE_MATERIAL_EVIDENCE_UNVERIFIABLE", severity="UNKNOWN",
+                                        project_id=pid, asset_kind="material", asset_id=image_id,
+                                        expected="readable trusted frozen evidence for candidate tasks",
+                                        observed=f"task={last_task};reason={evidence.get('reason') or 'unavailable'}",
+                                        evidence_source=f"task_runtime/artifacts/{last_task}",
+                                        impact="冻结引用无法安全解析，不能断言目标素材没有历史关联",
+                                    ))
+                                    frozen_issue = True
+                                    continue
+                                if state == "TRUSTED" and image_id in (evidence.get("members") or {}):
+                                    tasks.add(last_task)
+                                    seen_tasks.add(last_task)
+                                    frozen_related.add(last_task)
+                                    algorithm_value = str(evidence.get("algorithm_id") or "")
+                                    if algorithm_value:
+                                        algorithms.add(algorithm_value)
+                                        evidence_pairs.add((last_task, algorithm_value))
+                            if limit_hit or len(task_rows) < scan_limit:
+                                break
+                        if limit_hit:
+                            findings.append(_trace_finding(
+                                "TRACE_MATERIAL_EVIDENCE_SCAN_INCOMPLETE", severity="UNKNOWN",
+                                project_id=pid, asset_kind="material", asset_id=image_id,
+                                expected="bounded complete frozen evidence scan for material trace",
+                                observed=f"task_scan_budget={_MATERIAL_EVIDENCE_TASK_SCAN_BUDGET} reached",
+                                evidence_source="task_runtime/artifacts",
+                                impact="未能在安全预算内核对全部训练任务的冻结成员，不能断言目标素材无关联",
+                            ))
+                            frozen_issue = True
+                        if frozen_issue:
                             coverage_unknown = True
                         for algorithm_id in sorted(algorithms):
                             cov_row = db.execute(
@@ -734,6 +1085,7 @@ def _resolve_material_trace(root: Path, project_id: str, image_id: str) -> tuple
                 with open_readonly_sqlite(algorithms_db, root) as adb:
                     if sqlite_table_exists(adb, "algorithm_versions") and {"id", "algorithm_id", "training_job_id"} <= set(sqlite_table_columns(adb, "algorithm_versions")):
                         task_list = sorted(tasks)
+                        allowed_pairs = usage_pairs | evidence_pairs
                         for start in range(0, len(task_list), 200):
                             batch = task_list[start:start + 200]
                             placeholders = ",".join("?" for _ in batch)
@@ -742,7 +1094,7 @@ def _resolve_material_trace(root: Path, project_id: str, image_id: str) -> tuple
                                 batch,
                             ):
                                 pair = (str(row["training_job_id"]), str(row["algorithm_id"]))
-                                if usage_pairs and pair not in usage_pairs:
+                                if allowed_pairs and pair not in allowed_pairs:
                                     continue
                                 versions.add(str(row["id"]))
                                 algorithms.add(str(row["algorithm_id"]))
@@ -769,7 +1121,7 @@ def _resolve_material_trace(root: Path, project_id: str, image_id: str) -> tuple
                 evidence_source="task_runtime/tasks.sqlite3:training_usage_coverage",
                 impact="无使用记录不能推导为从未使用",
             ))
-        else:
+        elif not frozen_related:
             findings.append(_trace_finding(
                 "TRACE_NO_USAGE_HISTORY", severity="INFO", project_id=pid,
                 asset_kind="material", asset_id=image_id,
@@ -799,6 +1151,7 @@ def _resolve_material_trace(root: Path, project_id: str, image_id: str) -> tuple
         "tasks_in_scope": sorted(tasks), "algorithms_in_scope": sorted(algorithms),
         "versions_in_scope": sorted(versions), "usage_rows": usage_row_count,
         "coverage_unknown": coverage_unknown,
+        "frozen_evidence_tasks_in_scope": sorted(frozen_related),
     }
 
 
@@ -829,9 +1182,60 @@ def _resolve_task_trace(root: Path, task_id: str) -> tuple[dict[str, list[str]],
         ))
         return {**_empty_scope(project_id), "tasks": [task_id]}, findings, {"target": "task", "task_id": task_id, "project_id": project_id}
     # Collect usage rows and algorithms/versions/materials for this task.
+    project_dir, _ = _project_dir(root, project_id)
+    assert project_dir is not None
     images: set[str] = set()
     algorithms: set[str] = set()
     coverage_unknown = False
+    frozen_issue = False
+    frozen_task_evidence: dict[str, Any] = {}
+    task_kind = str(info.get("kind") or "").upper()
+    if task_kind == "TRAINING" and not info.get("tombstone"):
+        frozen_task_evidence = _task_frozen_evidence(root, project_dir, task_id, info, {})
+        state = frozen_task_evidence["state"]
+        if state == "TRUSTED":
+            images.update(str(image_id) for image_id in (frozen_task_evidence.get("members") or {}))
+            if frozen_task_evidence.get("algorithm_id"):
+                algorithms.add(str(frozen_task_evidence["algorithm_id"]))
+        elif state == "CONFLICT":
+            frozen_issue = True
+            findings.append(_trace_finding(
+                "TRACE_TASK_FREEZE_SNAPSHOT_MISMATCH", severity="ERROR",
+                project_id=project_id, asset_kind="task", asset_id=task_id,
+                expected="task payload and input freeze snapshot identity agree",
+                observed=str(frozen_task_evidence.get("reason") or "conflict"),
+                evidence_source=f"task_runtime/artifacts/{task_id}",
+                impact="任务冻结快照身份冲突，历史训练关联不可信",
+            ))
+            if frozen_task_evidence.get("algorithm_id"):
+                algorithms.add(str(frozen_task_evidence["algorithm_id"]))
+        elif state == "IDENTITY_MISMATCH":
+            frozen_issue = True
+            findings.append(_trace_finding(
+                "TRACE_SNAPSHOT_IDENTITY_MISMATCH", severity="ERROR",
+                project_id=project_id, asset_kind="training_snapshot",
+                asset_id=str(frozen_task_evidence.get("snapshot_id") or ""),
+                expected="snapshot content matches snapshot_id",
+                observed="identity mismatch",
+                evidence_source=f"projects/{project_id}/snapshots",
+                impact="冻结快照内容身份与记录摘要不一致",
+            ))
+            if frozen_task_evidence.get("algorithm_id"):
+                algorithms.add(str(frozen_task_evidence["algorithm_id"]))
+        elif state == "UNVERIFIABLE":
+            frozen_issue = True
+            findings.append(_trace_finding(
+                "TRACE_TASK_FROZEN_EVIDENCE_UNVERIFIABLE", severity="UNKNOWN",
+                project_id=project_id, asset_kind="task", asset_id=task_id,
+                expected="readable trusted frozen training evidence",
+                observed=str(frozen_task_evidence.get("reason") or "unavailable"),
+                evidence_source=f"task_runtime/artifacts/{task_id}",
+                impact="冻结引用无法安全解析，历史素材关联无法确认",
+            ))
+            if frozen_task_evidence.get("algorithm_id"):
+                algorithms.add(str(frozen_task_evidence["algorithm_id"]))
+        elif frozen_task_evidence.get("algorithm_id"):
+            algorithms.add(str(frozen_task_evidence["algorithm_id"]))
     task_db = root / "task_runtime" / "tasks.sqlite3"
     try:
         with open_readonly_sqlite(task_db, root) as db:
@@ -882,7 +1286,7 @@ def _resolve_task_trace(root: Path, task_id: str) -> tuple[dict[str, list[str]],
                 observed="no usage rows and coverage unknown", evidence_source="task_runtime/tasks.sqlite3",
                 impact="不能推导为未使用任何素材",
             ))
-        else:
+        elif not frozen_issue:
             findings.append(_trace_finding(
                 "TRACE_NO_USAGE_HISTORY", severity="INFO", project_id=project_id,
                 asset_kind="task", asset_id=task_id, expected="existing task",
@@ -895,8 +1299,6 @@ def _resolve_task_trace(root: Path, task_id: str) -> tuple[dict[str, list[str]],
             observed="coverage unknown/incomplete", evidence_source="task_runtime/tasks.sqlite3",
         ))
     versions: set[str] = set()
-    project_dir, _ = _project_dir(root, project_id)
-    assert project_dir is not None
     algorithms_db = project_dir / "algorithms.sqlite3"
     if algorithms_db.is_file():
         try:
@@ -964,7 +1366,9 @@ def run_trace(
         filters, findings, trace_scope = _resolve_model_trace(root, parsed["project"], parsed["algorithm"], parsed["version"])
     elif material:
         parsed = parse_material_selector(material)
-        filters, findings, trace_scope = _resolve_material_trace(root, parsed["project"], parsed["material"])
+        filters, findings, trace_scope = _resolve_material_trace(
+            root, parsed["project"], parsed["material"], page_size=page_size,
+        )
     else:
         filters, findings, trace_scope = _resolve_task_trace(root, str(task))
     result = run_inventory_or_preflight(

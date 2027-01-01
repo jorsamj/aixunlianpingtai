@@ -84,6 +84,12 @@ ACTIVE_ZIP_STATUSES = {"uploading", "paused", "merging", "validating", "selectin
 _ORIGINAL_INVENTORY_HASH = hash_file_with_budget
 _ORIGINAL_IO_HASH = audit_io.hash_file_with_budget
 
+# Bounded reverse-verification limits. They only bound one audit pass; hitting
+# them yields an explicit UNKNOWN/INCOMPLETE finding, never a silent pass.
+USAGE_EXPECTED_TASK_SCAN_BUDGET = 5000
+USAGE_EXPECTED_SAMPLE_LIMIT = 10
+_USAGE_FROZEN_ROLES = ("train", "validation", "test")
+
 
 @dataclass
 class Filters:
@@ -180,6 +186,7 @@ class Collector:
         self._usage_algorithm_cache: dict[tuple[str, str], dict[str, Any]] = {}
         self._usage_version_snapshot_cache: dict[tuple[str, str, str], list[tuple[str, str]]] = {}
         self._usage_finding_recent: dict[str, None] = {}
+        self._version_filter_tasks_cache: dict[str, set[str] | None] = {}
 
     # -- bounded directory listing ----------------------------------------
     def _bounded_list(
@@ -2740,6 +2747,7 @@ class Collector:
                     break
             if sqlite_table_exists(db, "training_material_usage"):
                 self._collect_training_usage(db)
+                self._verify_expected_training_usage(db)
             if sqlite_table_exists(db, "task_tombstones"):
                 self._collect_tombstones(db)
             if sqlite_table_exists(db, "worker_instances"):
@@ -3846,6 +3854,427 @@ class Collector:
                         )
             if len(rows) < self.page_size:
                 break
+
+    def _task_usage_stage_reached(self, project_id: str, task_id: str, row: Mapping[str, Any],
+                                  ctx: Mapping[str, Any], has_usage: bool) -> bool:
+        """Conservative proof that a formal training task reached usage write.
+
+        A task only reserves/records training_material_usage when the worker
+        persists the frozen snapshot (or TRAINING_PREPARE performs it). A task
+        still queued, or one that failed/cancelled before that point, legitimately
+        has no rows and must not be reported as missing.
+        """
+        if has_usage:
+            return True
+        status = str(row.get("status") or "").upper()
+        if status in {"SUCCEEDED", "PARTIAL_SUCCESS"}:
+            return True
+        payload = ctx.get("payload") if ctx.get("payload_loaded") else {}
+        if isinstance(payload, Mapping) and str(payload.get("training_input_state") or "").upper() == "READY":
+            return True
+        try:
+            artifacts_root = safe_join(self.root / "task_runtime" / "artifacts", task_id)
+        except PathSafetyError:
+            return False
+        for ref in ("snapshot.json", str(row.get("result_ref") or "")):
+            if not ref:
+                continue
+            try:
+                path = safe_join(artifacts_root, ref)
+            except PathSafetyError:
+                continue
+            if path.is_file():
+                return True
+        try:
+            checkpoint = safe_join(artifacts_root, "checkpoints/worker.json")
+        except PathSafetyError:
+            checkpoint = None
+        if checkpoint is not None and checkpoint.is_file():
+            value, error = read_json_if_exists(checkpoint, self.root)
+            if not error and isinstance(value, Mapping) and str(value.get("stage") or "") in {"snapshot_ready", "committed"}:
+                return True
+        return False
+
+    def _version_filter_tasks(self, project_id: str) -> set[str] | None:
+        """Task ids referenced by an explicit --version filter, if any."""
+        cached = self._version_filter_tasks_cache.get(project_id)
+        if project_id in self._version_filter_tasks_cache:
+            return cached
+        versions = sorted({str(item) for item in self.filters.versions
+                           if str(item) and str(item) != "__trace_no_match__"})
+        if not versions:
+            self._version_filter_tasks_cache[project_id] = None
+            return None
+        algorithm_filter = {str(item) for item in self.filters.algorithms
+                            if str(item) and str(item) != "__trace_no_match__"}
+        tasks: set[str] = set()
+        try:
+            project_dir = safe_join(self.root / "projects", project_id)
+            db_path = project_dir / "algorithms.sqlite3"
+            if db_path.is_file():
+                with open_readonly_sqlite(db_path, self.root, frozen_copy=self.frozen_copy) as adb:
+                    if sqlite_table_exists(adb, "algorithm_versions"):
+                        cols = set(sqlite_table_columns(adb, "algorithm_versions"))
+                        if {"id", "algorithm_id", "training_job_id", "payload_json"} <= cols:
+                            for start in range(0, len(versions), 200):
+                                batch = versions[start:start + 200]
+                                placeholders = ",".join("?" for _ in batch)
+                                rows = adb.execute(
+                                    f"SELECT id,algorithm_id,training_job_id,payload_json FROM algorithm_versions WHERE id IN ({placeholders})",
+                                    batch,
+                                ).fetchall()
+                                for row in rows:
+                                    if algorithm_filter and str(row["algorithm_id"] or "") not in algorithm_filter:
+                                        continue
+                                    task_id = str(row["training_job_id"] or "")
+                                    if not task_id:
+                                        try:
+                                            payload = json.loads(str(row["payload_json"] or "{}"))
+                                        except ValueError:
+                                            payload = {}
+                                        if isinstance(payload, Mapping):
+                                            lineage = payload.get("training_lineage") if isinstance(payload.get("training_lineage"), Mapping) else {}
+                                            task_id = str(lineage.get("task_id") or "")
+                                    if task_id:
+                                        tasks.add(task_id)
+        except (AuditError, PathSafetyError):
+            self._version_filter_tasks_cache[project_id] = None
+            return None
+        self._version_filter_tasks_cache[project_id] = tasks
+        return tasks
+
+    def _verify_expected_training_usage(self, db) -> None:
+        """Reverse check: trusted frozen evidence must have matching usage rows.
+
+        Only complete-coverage scopes with authoritative frozen evidence can
+        assert a row is missing. Old coverage gaps, unverifiable frozen evidence,
+        legal tombstones and tasks that never reached the usage-write stage are
+        not reported as missing.
+        """
+        if not sqlite_table_exists(db, "tasks") or not sqlite_table_exists(db, "training_material_usage"):
+            return
+        task_columns = set(sqlite_table_columns(db, "tasks"))
+        if not {"task_id", "project_id", "kind", "status", "payload_ref", "result_ref"} <= task_columns:
+            return
+        task_filter_values = [str(item) for item in self.filters.tasks if str(item) and str(item) != "__trace_no_match__"]
+        if self.filters.tasks and not task_filter_values:
+            return
+        algorithm_filter = sorted({str(item) for item in self.filters.algorithms
+                                   if str(item) and str(item) != "__trace_no_match__"})
+        if self.filters.algorithms and not algorithm_filter:
+            return
+        material_filter = {str(item) for item in self.filters.materials
+                           if str(item) and str(item) != "__trace_no_match__"}
+        project_scope = set(str(item) for item in self.filters.projects if str(item) and str(item) != "__trace_no_match__") if self.filters.projects else None
+        if self.filters.projects and not project_scope:
+            return
+        task_filter = set(task_filter_values) if task_filter_values else None
+
+        def iter_training_rows():
+            select_sql = (
+                "SELECT task_id,project_id,kind,status,payload_ref,result_ref FROM tasks "
+            )
+            if task_filter is not None:
+                ids = sorted(task_filter)
+                batch_size = max(1, min(self.page_size, 200))
+                for start in range(0, len(ids), batch_size):
+                    batch = ids[start:start + batch_size]
+                    placeholders = ",".join("?" for _ in batch)
+                    rows = db.execute(
+                        select_sql + f"WHERE task_id IN ({placeholders}) ORDER BY task_id", batch,
+                    ).fetchall()
+                    for row in rows:
+                        yield row
+                return
+            projects = sorted(project_scope) if project_scope is not None else list(self.project_ids)
+            # Include task rows for project ids that have no registry entry when
+            # the caller requested a full inventory: they are still in scope.
+            if project_scope is None:
+                extra = [str(row[0]) for row in db.execute(
+                    "SELECT DISTINCT project_id FROM tasks WHERE project_id<>'' ORDER BY project_id LIMIT 5000"
+                ) if str(row[0]) not in projects]
+                projects.extend(extra)
+            for pid in projects:
+                after = ""
+                while True:
+                    rows = db.execute(
+                        select_sql + "WHERE project_id=? AND kind='TRAINING' AND task_id>? ORDER BY task_id LIMIT ?",
+                        (pid, after, self.page_size),
+                    ).fetchall()
+                    if not rows:
+                        break
+                    for row in rows:
+                        after = str(row["task_id"])
+                        yield row
+                    if len(rows) < self.page_size:
+                        break
+
+        scanned = 0
+        for raw_row in iter_training_rows():
+            row = dict(raw_row)
+            task_id = str(row["task_id"] or "")
+            project_id = str(row["project_id"] or "")
+            if str(row["kind"] or "").upper() != "TRAINING":
+                continue
+            if project_scope is not None and project_id not in project_scope:
+                continue
+            if task_filter is not None and task_id not in task_filter:
+                continue
+            if scanned >= USAGE_EXPECTED_TASK_SCAN_BUDGET:
+                self._emit_usage_finding_once(
+                    "TRAINING_USAGE_EXPECTED_SCAN_LIMIT", severity="UNKNOWN",
+                    project_id=project_id, asset_kind="task", asset_id=task_id,
+                    expected="bounded complete reverse verification of training usage",
+                    observed=f"task_scan_budget={USAGE_EXPECTED_TASK_SCAN_BUDGET} reached",
+                    evidence_source="task_runtime/tasks.sqlite3",
+                    impact="未能在安全预算内完成冻结证据到训练使用记录的反向核验",
+                )
+                break
+            scanned += 1
+            self._verify_expected_training_usage_task(db, project_id, task_id, row, algorithm_filter, material_filter)
+
+    def _verify_expected_training_usage_task(
+        self,
+        db,
+        project_id: str,
+        task_id: str,
+        row: Mapping[str, Any],
+        algorithm_filter: list[str],
+        material_filter: set[str],
+    ) -> None:
+        has_usage = db.execute(
+            "SELECT 1 FROM training_material_usage WHERE task_id=? LIMIT 1", (task_id,),
+        ).fetchone() is not None
+        ctx = self._usage_task_context(db, task_id, project_id)
+        if ctx.get("tombstone"):
+            return
+        if not self._task_usage_stage_reached(project_id, task_id, row, ctx, has_usage):
+            return
+        version_tasks = self._version_filter_tasks(project_id)
+        if version_tasks is not None and task_id not in version_tasks:
+            return
+        payload = ctx.get("payload") if ctx.get("payload_loaded") else {}
+        algorithm_id = ""
+        if isinstance(payload, Mapping):
+            algorithm_id = str(payload.get("algorithm_asset_id") or payload.get("asset_algorithm_id") or "")
+        if not algorithm_id:
+            meta = db.execute(
+                "SELECT DISTINCT algorithm_id FROM training_material_usage WHERE task_id=? AND project_id=? LIMIT 2",
+                (task_id, project_id),
+            ).fetchall()
+            if len(meta) == 1:
+                algorithm_id = str(meta[0]["algorithm_id"] or "")
+        if (not algorithm_id and not has_usage and ctx.get("payload_loaded")
+                and not ctx.get("declared_snapshot_id") and not ctx.get("freeze_ref_declared")
+                and not isinstance(ctx.get("freeze"), Mapping) and not ctx.get("freeze_error")):
+            # Legacy task without any frozen input declaration/snapshot: there is
+            # no authoritative expected member set to reverse-check.
+            return
+        if algorithm_id and algorithm_filter and algorithm_id not in algorithm_filter:
+            return
+        if not algorithm_id:
+            if algorithm_filter:
+                return
+            self._emit_usage_finding_once(
+                "TRAINING_USAGE_EXPECTED_ROW_UNVERIFIABLE", severity="UNKNOWN",
+                project_id=project_id, asset_kind="task", asset_id=task_id,
+                expected="authoritative algorithm identity for expected training usage",
+                observed="task payload has no algorithm identity",
+                evidence_source=f"task_runtime/artifacts/{task_id}/payload",
+                impact="无法确认冻结训练输入应生成的训练使用记录",
+            )
+            return
+        if not self._usage_coverage_complete(db, project_id, algorithm_id):
+            # Legacy/incomplete coverage never proves absence or corruption.
+            return
+        if ctx.get("payload_error") or not ctx.get("payload_loaded"):
+            self._emit_usage_finding_once(
+                "TRAINING_USAGE_EXPECTED_ROW_UNVERIFIABLE", severity="UNKNOWN",
+                project_id=project_id, asset_kind="task", asset_id=task_id,
+                expected="readable frozen task payload for expected usage rows",
+                observed=f"payload_error={ctx.get('payload_error') or 'NOT_LOADED'}",
+                evidence_source=f"task_runtime/artifacts/{task_id}/{ctx.get('payload_ref') or ''}",
+                impact="任务冻结声明不可读，无法确认应有训练使用记录",
+            )
+            return
+        freeze = ctx.get("freeze")
+        freeze_error = str(ctx.get("freeze_error") or "")
+        freeze_ref = str(ctx.get("freeze_ref") or "input-freeze.json")
+        if not isinstance(freeze, Mapping):
+            if freeze_error in {"INVALID_JSON", "PATH_LINK_REJECTED", "PATH_ESCAPE"} or freeze_error.startswith("INVALID_JSON:"):
+                self._emit_usage_finding_once(
+                    "TRAINING_INPUT_FREEZE_MISSING", severity="ERROR",
+                    project_id=project_id, asset_kind="task", asset_id=task_id,
+                    expected=f"readable input freeze {freeze_ref}",
+                    observed=freeze_error or "missing",
+                    evidence_source=f"task_runtime/artifacts/{task_id}/{freeze_ref}",
+                    impact="任务输入冻结证据损坏或路径不安全，历史训练关联不能通过",
+                )
+            else:
+                self._emit_usage_finding_once(
+                    "TRAINING_USAGE_EXPECTED_ROW_UNVERIFIABLE", severity="UNKNOWN",
+                    project_id=project_id, asset_kind="task", asset_id=task_id,
+                    expected=f"readable trusted input freeze {freeze_ref}",
+                    observed=freeze_error or "missing",
+                    evidence_source=f"task_runtime/artifacts/{task_id}/{freeze_ref}",
+                    impact="缺少可靠冻结引用，不能断言应有记录缺失或完整",
+                )
+            return
+        declared_snapshot = str(ctx.get("declared_snapshot_id") or "")
+        freeze_snapshot = str(ctx.get("freeze_snapshot_id") or "")
+        if not freeze_snapshot:
+            self._emit_usage_finding_once(
+                "TRAINING_INPUT_FREEZE_SNAPSHOT_MISSING", severity="UNKNOWN",
+                project_id=project_id, asset_kind="task", asset_id=task_id,
+                expected="input freeze snapshot_id", observed="missing",
+                evidence_source=f"task_runtime/artifacts/{task_id}/{freeze_ref}",
+                impact="任务冻结引用缺少快照身份，历史输入证据不完整",
+            )
+            return
+        if declared_snapshot and declared_snapshot != freeze_snapshot:
+            self._emit_usage_finding_once(
+                "TRAINING_TASK_FREEZE_SNAPSHOT_MISMATCH", severity="ERROR",
+                project_id=project_id, asset_kind="task", asset_id=task_id,
+                expected=f"task snapshot_id={declared_snapshot}", observed=freeze_snapshot,
+                evidence_source=f"task_runtime/artifacts/{task_id}/{freeze_ref}",
+                impact="任务载荷与输入冻结引用的快照身份冲突",
+            )
+            return
+        if not declared_snapshot:
+            self._emit_usage_finding_once(
+                "TRAINING_USAGE_EXPECTED_ROW_UNVERIFIABLE", severity="UNKNOWN",
+                project_id=project_id, asset_kind="task", asset_id=task_id,
+                expected="task payload snapshot_id", observed="missing",
+                evidence_source=f"task_runtime/artifacts/{task_id}/{ctx.get('payload_ref') or ''}",
+                impact="任务未声明快照身份，无法确认应有训练使用记录",
+            )
+            return
+        snapshot = self._usage_snapshot_evidence(project_id, freeze_snapshot)
+        snapshot_status = str(snapshot.get("status") or "MISSING")
+        if snapshot_status == "IDENTITY_MISMATCH":
+            self._emit_usage_finding_once(
+                "TRAINING_USAGE_SNAPSHOT_IDENTITY_MISMATCH", severity="ERROR",
+                project_id=project_id, asset_kind="training_snapshot", asset_id=freeze_snapshot,
+                expected="snapshot content matches snapshot_id", observed="mismatch",
+                evidence_source=f"projects/{project_id}/snapshots/{freeze_snapshot}.json",
+                impact="冻结快照内容身份与记录摘要不一致",
+            )
+            return
+        if snapshot_status != "OK":
+            self._emit_usage_finding_once(
+                "TRAINING_USAGE_EXPECTED_ROW_UNVERIFIABLE", severity="UNKNOWN",
+                project_id=project_id, asset_kind="task", asset_id=task_id,
+                expected=f"verified frozen snapshot {freeze_snapshot}",
+                observed=f"snapshot_status={snapshot_status}",
+                evidence_source=f"projects/{project_id}/snapshots/{freeze_snapshot}.json",
+                impact="冻结引用无法安全解析/校验，不能断言应有记录缺失或完整",
+            )
+            return
+
+        expected: dict[tuple[str, str], str] = {}
+        duplicate_conflict = False
+        for image_id, items in sorted((snapshot.get("by_image") or {}).items()):
+            for item in items:
+                role = str(item.get("role") or "")
+                if role not in _USAGE_FROZEN_ROLES:
+                    continue
+                key = (str(image_id), role)
+                annotation_hash = str(item.get("annotation_hash") or "").strip()
+                if key in expected and expected[key] != annotation_hash:
+                    duplicate_conflict = True
+                else:
+                    expected.setdefault(key, annotation_hash)
+        if duplicate_conflict:
+            self._emit_usage_finding_once(
+                "TRAINING_USAGE_EXPECTED_ROW_UNVERIFIABLE", severity="UNKNOWN",
+                project_id=project_id, asset_kind="task", asset_id=task_id,
+                expected="unique frozen snapshot member role identity",
+                observed="duplicate image/role with conflicting annotation_hash",
+                evidence_source=f"projects/{project_id}/snapshots/{freeze_snapshot}.json",
+                impact="冻结成员集自身冲突，无法逐项核对训练使用记录",
+            )
+            return
+        scoped_keys = {key for key in expected if not material_filter or key[0] in material_filter}
+        if not scoped_keys:
+            return
+        matched: set[tuple[str, str]] = set()
+        misplaced_samples: list[dict[str, Any]] = []
+        misplaced_count = 0
+        observed_rows = 0
+        last_image, last_role = "", ""
+        while True:
+            rows = db.execute(
+                "SELECT project_id,algorithm_id,task_id,snapshot_id,image_id,role,annotation_hash "
+                "FROM training_material_usage "
+                "WHERE task_id=? AND (image_id>? OR (image_id=? AND role>?)) "
+                "ORDER BY image_id,role LIMIT ?",
+                (task_id, last_image, last_image, last_role, self.page_size),
+            ).fetchall()
+            if not rows:
+                break
+            for actual in rows:
+                last_image, last_role = str(actual["image_id"]), str(actual["role"])
+                observed_rows += 1
+                key = (last_image, last_role)
+                identity_ok = (
+                    str(actual["project_id"] or "") == project_id
+                    and str(actual["algorithm_id"] or "") == algorithm_id
+                    and str(actual["task_id"] or "") == task_id
+                    and str(actual["snapshot_id"] or "") == freeze_snapshot
+                )
+                if identity_ok and key in expected:
+                    if key in scoped_keys:
+                        matched.add(key)
+                else:
+                    misplaced_count += 1
+                    if len(misplaced_samples) < USAGE_EXPECTED_SAMPLE_LIMIT:
+                        misplaced_samples.append({
+                            "image_id": last_image, "role": last_role,
+                            "observed_project_id": str(actual["project_id"] or ""),
+                            "observed_algorithm_id": str(actual["algorithm_id"] or ""),
+                            "observed_snapshot_id": str(actual["snapshot_id"] or ""),
+                            "expected_snapshot_id": freeze_snapshot,
+                        })
+            if len(rows) < self.page_size:
+                break
+        missing = sorted(scoped_keys - matched)
+        if not missing:
+            return
+        missing_by_role: dict[str, int] = {}
+        for _image_id, role in missing:
+            missing_by_role[role] = missing_by_role.get(role, 0) + 1
+        missing_samples = [
+            {"image_id": image_id, "role": role, "annotation_hash": expected[(image_id, role)]}
+            for image_id, role in missing[:USAGE_EXPECTED_SAMPLE_LIMIT]
+        ]
+        details = {
+            "project_id": project_id,
+            "algorithm_id": algorithm_id,
+            "task_id": task_id,
+            "snapshot_id": freeze_snapshot,
+            "expected_count": len(scoped_keys),
+            "observed_row_count": observed_rows,
+            "matched_count": len(matched),
+            "missing_count": len(missing),
+            "misplaced_count": misplaced_count,
+            "missing_by_role": dict(sorted(missing_by_role.items())),
+            "missing_samples": missing_samples,
+            "misplaced_samples": misplaced_samples,
+            "source": f"projects/{project_id}/snapshots/{freeze_snapshot}.json",
+        }
+        sample_text = ",".join(f"{image_id}:{role}" for image_id, role in missing[:5])
+        self._emit_usage_finding_once(
+            "TRAINING_USAGE_EXPECTED_ROW_MISSING", severity="ERROR",
+            project_id=project_id, asset_kind="task", asset_id=task_id,
+            expected="each frozen snapshot member role has a matching training_material_usage row",
+            observed=(
+                f"task={task_id};snapshot={freeze_snapshot};missing={len(missing)};"
+                f"expected={len(scoped_keys)};matched={len(matched)};samples={sample_text}"
+            ),
+            evidence_source="task_runtime/tasks.sqlite3:training_material_usage",
+            impact="完整覆盖声明与可信冻结证据表明应存在训练使用记录，反向核查发现缺失，历史训练关联不完整",
+            details=details,
+        )
 
     def _collect_tombstones(self, db) -> None:
         columns = set(sqlite_table_columns(db, "task_tombstones"))

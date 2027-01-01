@@ -803,6 +803,497 @@ def test_preflight_and_traces_share_usage_association_conclusion_MIG_T110(tmp_pa
         assert "TRAINING_USAGE_SNAPSHOT_MISSING" in codes(out_dir), _name
 
 
+def _delete_usage_row(root: Path, task_id: str, image_id: str, role: str) -> None:
+    task_db = root / "task_runtime" / "tasks.sqlite3"
+    db = sqlite3.connect(task_db)
+    try:
+        cursor = db.execute(
+            "DELETE FROM training_material_usage WHERE task_id=? AND image_id=? AND role=?",
+            (task_id, image_id, role),
+        )
+        assert cursor.rowcount == 1
+        db.commit()
+    finally:
+        db.close()
+    finalize_sqlite(task_db)
+
+
+def _training_instance(
+    root: Path,
+    roles: list[tuple[str, str, str]],
+    *,
+    present: set[tuple[str, str]] | None = None,
+    task_status: str = "SUCCEEDED",
+    evidence: int = 2,
+    coverage_complete: bool = True,
+    task_id: str = "task-done",
+    extra_tasks: list[dict] | None = None,
+    extra_usage_factory=None,
+):
+    """Default project with a real multi-member snapshot and selected usage rows."""
+    default_instance(root)
+    p = root / "projects" / "p1"
+    expected_members = [(image_id, role, annotation_hash or "gt-1") for image_id, role, annotation_hash in roles]
+    new_materials = []
+    new_annotations = []
+    snapshot_images = []
+    for image_id, role, annotation_hash in expected_members:
+        if image_id == "img1":
+            content = b"image-one"
+        else:
+            content = f"content-{image_id}".encode("ascii")
+            path = p / "materials" / f"{image_id}.jpg"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+            new_materials.append({
+                "id": image_id, "filename": f"{image_id}.jpg", "object_key": f"materials/{image_id}.jpg",
+                "sha256": hashlib.sha256(content).hexdigest(), "size_bytes": len(content),
+                "annotated": True,
+            })
+            new_annotations.append({"image_id": image_id, "digest": annotation_hash, "version": 1})
+        snapshot_images.append({
+            "id": image_id, "role": role,
+            "content_sha256": hashlib.sha256(content).hexdigest(),
+            "annotation_hash": annotation_hash, "annotation_state": "annotated",
+            "annotation_scope": ["smoke"],
+        })
+    if new_materials:
+        seed_materials(p, materials=new_materials)
+    if new_annotations:
+        seed_annotations(p, annotations=new_annotations)
+    snapshot = seed_training_snapshot(p, images=snapshot_images)
+    snapshot_id = str(snapshot["snapshot_id"])
+    seed_algorithms(p, algorithms=[{
+        "id": "a", "name": "算法甲", "source_type": "LOCAL",
+        "versions": [{
+            "id": "v1", "training_job_id": task_id, "training_status": "SUCCEEDED",
+            "artifact_verified": True, "trainable": True,
+            "payload": {"snapshot_id": snapshot_id,
+                        "dataset_revision_id": str(snapshot.get("dataset_revision_id") or "")},
+        }],
+    }])
+    task_db = root / "task_runtime" / "tasks.sqlite3"
+    db = sqlite3.connect(task_db)
+    try:
+        db.execute("DELETE FROM training_material_usage")
+        db.execute("DELETE FROM training_usage_tokens")
+        db.commit()
+    finally:
+        db.close()
+    present_keys = {(image_id, role) for image_id, role, _hash in expected_members} if present is None else set(present)
+    usage = []
+    for image_id, role, annotation_hash in expected_members:
+        if (image_id, role) not in present_keys:
+            continue
+        usage.append({
+            "project_id": "p1", "algorithm_id": "a", "task_id": task_id,
+            "snapshot_id": snapshot_id, "image_id": image_id, "role": role,
+            "annotation_hash": annotation_hash, "evidence": evidence, "generation": 1,
+        })
+    if extra_usage_factory is not None:
+        usage.extend(extra_usage_factory(snapshot_id))
+    tasks = [{
+        "task_id": task_id, "project_id": "p1", "kind": "TRAINING",
+        "status": task_status, "payload_ref": "payloads/task.json", "result_ref": "result.json",
+        "payload": {
+            "algorithm_asset_id": "a", "snapshot_id": snapshot_id,
+            "dataset_revision_id": str(snapshot.get("dataset_revision_id") or ""),
+            "input_freeze_ref": "input-freeze.json",
+        },
+        "extra_artifacts": {"input-freeze.json": training_freeze_document(snapshot)},
+    }]
+    tasks.extend(extra_tasks or [])
+    seed_tasks(root, tasks=tasks, usage=usage, coverage=[("p1", "a", coverage_complete)])
+    return snapshot, snapshot_id
+
+
+def test_expected_usage_row_missing_blocks_preflight_inventory_and_traces_MIG_T111(tmp_path):
+    root = tmp_path / "t111"
+    root.mkdir()
+    default_instance(root)
+    _delete_usage_row(root, "task-done", "img1", "train")
+    runs = [
+        ("preflight", run_inventory_or_preflight(root, tmp_path / "t111-pre", preflight=True)),
+        ("inventory", run_inventory_or_preflight(root, tmp_path / "t111-inv")),
+        ("model", run_trace(root, tmp_path / "t111-model", model_version="p1:a:v1")),
+        ("task", run_trace(root, tmp_path / "t111-task", task="task-done")),
+        ("material", run_trace(root, tmp_path / "t111-mat", material="p1:img1")),
+    ]
+    for name, result in runs:
+        assert result.exit_code == EXIT_BLOCKED, (name, result)
+        out = Path(result.output_dir)
+        rows = read_jsonl(out / "findings.jsonl")
+        missing = [row for row in rows if row["code"] == "TRAINING_USAGE_EXPECTED_ROW_MISSING"]
+        assert missing, (name, [row["code"] for row in rows])
+        finding_row = missing[0]
+        details = finding_row["details_redacted"]
+        assert details["project_id"] == "p1"
+        assert details["algorithm_id"] == "a"
+        assert details["task_id"] == "task-done"
+        assert details["missing_count"] == 1
+        assert details["expected_count"] == 1
+        assert details["missing_samples"][0]["image_id"] == "img1"
+        assert details["missing_samples"][0]["role"] == "train"
+        assert details["source"].endswith(f"snapshots/{details['snapshot_id']}.json")
+        if name in {"task", "material"}:
+            assert "TRACE_NO_USAGE_HISTORY" not in {row["code"] for row in rows}, name
+        rels = read_jsonl(out / "relationships.jsonl")
+        assert not any(
+            row["relation"] == "task_uses_material" and row["from_id"] == "task-done"
+            and row["to_id"] == "p1:img1"
+            for row in rels
+        ), name
+    material_manifest = json.loads((tmp_path / "t111-mat" / "manifest.json").read_text(encoding="utf-8"))
+    assert material_manifest["trace_scope"]["tasks_in_scope"] == ["task-done"]
+    assert material_manifest["trace_scope"]["frozen_evidence_tasks_in_scope"] == ["task-done"]
+    model_manifest = json.loads((tmp_path / "t111-model" / "manifest.json").read_text(encoding="utf-8"))
+    assert model_manifest["trace_scope"]["materials_in_scope"] == ["img1"]
+
+
+@pytest.mark.parametrize("missing_member", [("img4", "test"), ("img3", "validation")])
+def test_partial_missing_role_cross_page_keeps_other_relations_MIG_T112(tmp_path, missing_member):
+    root = tmp_path / f"t112-{missing_member[1]}"
+    root.mkdir()
+    roles = [
+        ("img1", "train", "gt-1"),
+        ("img2", "train", "gt-2"),
+        ("img3", "validation", "gt-3"),
+        ("img4", "test", "gt-4"),
+    ]
+    present = {(image_id, role) for image_id, role, _hash in roles} - {missing_member}
+    _snapshot, snapshot_id = _training_instance(root, roles, present=present)
+    out = tmp_path / f"t112-{missing_member[1]}-out"
+    result = run_inventory_or_preflight(root, out, page_size=2)
+    assert result.exit_code == EXIT_BLOCKED
+    findings = read_jsonl(out / "findings.jsonl")
+    missing = [row for row in findings if row["code"] == "TRAINING_USAGE_EXPECTED_ROW_MISSING"]
+    assert len(missing) == 1
+    details = missing[0]["details_redacted"]
+    assert details["snapshot_id"] == snapshot_id
+    assert details["expected_count"] == 4
+    assert details["missing_count"] == 1
+    assert details["matched_count"] == 3
+    assert details["missing_by_role"] == {missing_member[1]: 1}
+    assert details["missing_samples"][0]["image_id"] == missing_member[0]
+    assert details["missing_samples"][0]["role"] == missing_member[1]
+    rels = [
+        row for row in read_jsonl(out / "relationships.jsonl")
+        if row["relation"] == "task_uses_material" and row["from_id"] == "task-done"
+    ]
+    assert len(rels) == 3
+    assert len({row["relationship_key"] for row in rels}) == 3
+    assert {row["to_id"] for row in rels} == {
+        f"p1:{image_id}" for image_id, role in present
+    }
+    assert not any(row["qualifier"]["role"] == missing_member[1] for row in rels)
+
+
+def test_equal_count_wrong_member_role_project_or_task_blocks_MIG_T113(tmp_path):
+    # wrong role: equal row count but img2 validation row replaced by img2 train
+    root_role = tmp_path / "t113-role"
+    root_role.mkdir()
+    roles = [("img1", "train", "gt-1"), ("img2", "validation", "gt-2")]
+
+    def wrong_role_usage(snapshot_id):
+        return [{
+            "project_id": "p1", "algorithm_id": "a", "task_id": "task-done",
+            "snapshot_id": snapshot_id, "image_id": "img2", "role": "train",
+            "annotation_hash": "gt-2", "evidence": 2, "generation": 1,
+        }]
+
+    _training_instance(
+        root_role, roles, present={("img1", "train")},
+        extra_usage_factory=wrong_role_usage,
+    )
+    out_role = tmp_path / "t113-role-out"
+    result_role = run_inventory_or_preflight(root_role, out_role)
+    assert result_role.exit_code == EXIT_BLOCKED
+    missing_role = [
+        row for row in read_jsonl(out_role / "findings.jsonl")
+        if row["code"] == "TRAINING_USAGE_EXPECTED_ROW_MISSING"
+    ]
+    assert missing_role
+    details_role = missing_role[0]["details_redacted"]
+    assert details_role["observed_row_count"] == 2
+    assert details_role["expected_count"] == 2
+    assert details_role["missing_count"] == 1
+    assert details_role["missing_samples"][0]["image_id"] == "img2"
+    assert details_role["missing_samples"][0]["role"] == "validation"
+    # wrong project with equal count
+    root_project = tmp_path / "t113-project"
+    root_project.mkdir()
+    _training_instance(root_project, [("img1", "train", "gt-1")])
+    update_sql(
+        root_project / "task_runtime" / "tasks.sqlite3",
+        "UPDATE training_material_usage SET project_id='p2' WHERE task_id='task-done'",
+    )
+    out_project = tmp_path / "t113-project-out"
+    result_project = run_inventory_or_preflight(root_project, out_project)
+    assert result_project.exit_code == EXIT_BLOCKED
+    missing_project = [
+        row for row in read_jsonl(out_project / "findings.jsonl")
+        if row["code"] == "TRAINING_USAGE_EXPECTED_ROW_MISSING"
+    ]
+    assert missing_project
+    details_project = missing_project[0]["details_redacted"]
+    assert details_project["observed_row_count"] == 1
+    assert details_project["missing_count"] == 1
+    assert details_project["misplaced_count"] == 1
+    # another task with the same material/role must not offset task-a missing row
+    root_task = tmp_path / "t113-task"
+    root_task.mkdir()
+    snapshot, snapshot_id = _training_instance(root_task, [("img1", "train", "gt-1")], task_id="task-a")
+    seed_tasks(root_task, tasks=[{
+        "task_id": "task-b", "project_id": "p1", "kind": "TRAINING", "status": "SUCCEEDED",
+        "payload_ref": "payloads/task-b.json", "result_ref": "result.json",
+        "payload": {
+            "algorithm_asset_id": "a", "snapshot_id": snapshot_id,
+            "dataset_revision_id": str(snapshot.get("dataset_revision_id") or ""),
+            "input_freeze_ref": "input-freeze.json",
+        },
+        "extra_artifacts": {"input-freeze.json": training_freeze_document(snapshot)},
+    }], usage=[{
+        "project_id": "p1", "algorithm_id": "a", "task_id": "task-b",
+        "snapshot_id": snapshot_id, "image_id": "img1", "role": "train",
+        "annotation_hash": "gt-1", "evidence": 2, "generation": 1,
+    }], coverage=[("p1", "a", True)])
+    _delete_usage_row(root_task, "task-a", "img1", "train")
+    update_sql(
+        root_task / "task_runtime" / "tasks.sqlite3",
+        "DELETE FROM tasks WHERE task_id='task-done'",
+    )
+    out_task = tmp_path / "t113-task-out"
+    result_task = run_inventory_or_preflight(root_task, out_task)
+    assert result_task.exit_code == EXIT_BLOCKED
+    missing_task = [
+        row for row in read_jsonl(out_task / "findings.jsonl")
+        if row["code"] == "TRAINING_USAGE_EXPECTED_ROW_MISSING"
+    ]
+    assert [row["asset_id"] for row in missing_task] == ["task-a"]
+    assert missing_task[0]["details_redacted"]["missing_count"] == 1
+    task_rels = [
+        row for row in read_jsonl(out_task / "relationships.jsonl")
+        if row["relation"] == "task_uses_material"
+    ]
+    assert [row["from_id"] for row in task_rels] == ["task-b"]
+
+
+def test_evidence_zero_reservations_unused_retired_and_annotation_change_MIG_T114(tmp_path):
+    root = tmp_path / "t114"
+    root.mkdir()
+    roles = [
+        ("img1", "train", "gt-1"),
+        ("img2", "validation", "gt-2"),
+        ("img3", "test", "gt-3"),
+    ]
+    _training_instance(root, roles, evidence=0)
+    p = root / "projects" / "p1"
+    unused_content = b"unused-material"
+    unused_file = p / "materials" / "img-unused.jpg"
+    unused_file.write_bytes(unused_content)
+    seed_materials(p, materials=[{
+        "id": "img-unused", "filename": "img-unused.jpg", "object_key": "materials/img-unused.jpg",
+        "sha256": hashlib.sha256(unused_content).hexdigest(), "size_bytes": len(unused_content),
+        "annotated": False,
+    }])
+    # current annotation changed after the frozen snapshot is legal historical drift
+    update_sql(
+        p / "annotations.sqlite3",
+        "UPDATE annotations SET content_digest='current-gt-changed', version=2 WHERE image_id='img1'",
+    )
+    out = tmp_path / "t114-out"
+    result = run_inventory_or_preflight(root, out)
+    assert result.exit_code == 0, result
+    found = codes(out)
+    assert "TRAINING_USAGE_EXPECTED_ROW_MISSING" not in found
+    assert "TRAINING_USAGE_MATERIAL_MISSING" not in found
+    rels = [
+        row for row in read_jsonl(out / "relationships.jsonl")
+        if row["relation"] == "task_uses_material" and row["from_id"] == "task-done"
+    ]
+    assert {row["qualifier"]["role"] for row in rels} == {"train", "validation", "test"}
+    assert all(row["qualifier"]["evidence"] == 0 for row in rels)
+    unused_trace = tmp_path / "t114-unused-trace"
+    unused_result = run_trace(root, unused_trace, material="p1:img-unused")
+    assert unused_result.exit_code == 0, unused_result
+    assert "TRACE_NO_USAGE_HISTORY" in codes(unused_trace)
+    assert "TRAINING_USAGE_EXPECTED_ROW_MISSING" not in codes(unused_trace)
+
+    # legal retired material with evidence=0 reservation and drifted current annotation
+    retired_root = tmp_path / "t114-retired"
+    retired_root.mkdir()
+    default_instance(retired_root)
+    rp = retired_root / "projects" / "p1"
+    retired_content = b"retired-evidence-zero"
+    retired_hash = hashlib.sha256(retired_content).hexdigest()
+    seed_materials(rp, materials=[{
+        "id": "retired-1", "filename": "retired-1.jpg", "object_key": "materials/retired-1.jpg",
+        "sha256": retired_hash, "size_bytes": len(retired_content), "annotated": True,
+        "retired": True, "retired_only": True, "retired_task": "retire-task",
+    }])
+    seed_annotations(rp, annotations=[{
+        "image_id": "retired-1", "digest": "current-annotation-changed", "version": 2,
+    }])
+    snapshot = seed_training_snapshot(rp, images=[{
+        "id": "retired-1", "role": "train", "content_sha256": retired_hash,
+        "annotation_hash": "frozen-old-gt", "annotation_state": "annotated",
+        "annotation_scope": ["smoke"],
+    }])
+    snapshot_id = str(snapshot["snapshot_id"])
+    seed_algorithms(rp, algorithms=[{
+        "id": "a", "name": "算法甲", "source_type": "LOCAL",
+        "versions": [{"id": "v1", "training_job_id": "task-retired", "training_status": "SUCCEEDED",
+                      "artifact_verified": True, "trainable": True,
+                      "payload": {"snapshot_id": snapshot_id,
+                                  "dataset_revision_id": str(snapshot.get("dataset_revision_id") or "")}}],
+    }])
+    seed_tasks(retired_root, tasks=[{
+        "task_id": "task-retired", "project_id": "p1", "kind": "TRAINING", "status": "SUCCEEDED",
+        "payload_ref": "payloads/retired.json", "result_ref": "result.json",
+        "payload": {"algorithm_asset_id": "a", "snapshot_id": snapshot_id, "input_freeze_ref": "input-freeze.json"},
+        "extra_artifacts": {"input-freeze.json": training_freeze_document(snapshot)},
+    }], usage=[{
+        "project_id": "p1", "algorithm_id": "a", "task_id": "task-retired",
+        "snapshot_id": snapshot_id, "image_id": "retired-1", "role": "train",
+        "annotation_hash": "frozen-old-gt", "evidence": 0, "generation": 0,
+    }], coverage=[("p1", "a", True)])
+    retired_out = tmp_path / "t114-retired-out"
+    retired_result = run_inventory_or_preflight(retired_root, retired_out)
+    assert retired_result.exit_code == 0, retired_result
+    retired_codes = codes(retired_out)
+    assert "TRAINING_USAGE_EXPECTED_ROW_MISSING" not in retired_codes
+    assert "TRAINING_USAGE_MATERIAL_MISSING" not in retired_codes
+
+
+def test_incomplete_coverage_and_unverified_freeze_are_not_missing_claims_MIG_T115(tmp_path):
+    # old coverage (complete=0) cannot assert missing rows or corrupt history
+    root_cov = tmp_path / "t115-coverage"
+    root_cov.mkdir()
+    default_instance(root_cov)
+    _delete_usage_row(root_cov, "task-done", "img1", "train")
+    update_sql(
+        root_cov / "task_runtime" / "tasks.sqlite3",
+        "UPDATE training_usage_coverage SET complete=0 WHERE project_id='p1' AND algorithm_id='a'",
+    )
+    coverage_runs = [
+        ("inventory", run_inventory_or_preflight(root_cov, tmp_path / "t115-cov-inv")),
+        ("model", run_trace(root_cov, tmp_path / "t115-cov-model", model_version="p1:a:v1")),
+        ("task", run_trace(root_cov, tmp_path / "t115-cov-task", task="task-done")),
+        ("material", run_trace(root_cov, tmp_path / "t115-cov-mat", material="p1:img1")),
+    ]
+    for name, result in coverage_runs:
+        assert result.exit_code == EXIT_INCOMPLETE, (name, result)
+        found = codes(Path(result.output_dir))
+        assert "TRAINING_USAGE_EXPECTED_ROW_MISSING" not in found, (name, found)
+    # complete coverage but missing reliable frozen evidence -> UNKNOWN/INCOMPLETE
+    root_freeze = tmp_path / "t115-freeze"
+    root_freeze.mkdir()
+    default_instance(root_freeze)
+    _delete_usage_row(root_freeze, "task-done", "img1", "train")
+    (root_freeze / "task_runtime" / "artifacts" / "task-done" / "input-freeze.json").unlink()
+    freeze_runs = [
+        ("inventory", run_inventory_or_preflight(root_freeze, tmp_path / "t115-frz-inv")),
+        ("model", run_trace(root_freeze, tmp_path / "t115-frz-model", model_version="p1:a:v1")),
+        ("task", run_trace(root_freeze, tmp_path / "t115-frz-task", task="task-done")),
+        ("material", run_trace(root_freeze, tmp_path / "t115-frz-mat", material="p1:img1")),
+    ]
+    for name, result in freeze_runs:
+        assert result.exit_code == EXIT_INCOMPLETE, (name, result)
+        found = codes(Path(result.output_dir))
+        assert "TRAINING_USAGE_EXPECTED_ROW_MISSING" not in found, (name, found)
+        assert any(code in found for code in (
+            "TRAINING_USAGE_EXPECTED_ROW_UNVERIFIABLE",
+            "TRACE_TASK_FROZEN_EVIDENCE_UNVERIFIABLE",
+            "TRACE_MATERIAL_EVIDENCE_UNVERIFIABLE",
+        )), (name, found)
+    # legal not-applicable task: failed before usage write stage, and tombstone
+    root_legal = tmp_path / "t115-legal"
+    root_legal.mkdir()
+    default_instance(root_legal)
+    snapshot_file = next((root_legal / "projects" / "p1" / "snapshots").glob("*.json"))
+    snapshot_doc = json.loads(snapshot_file.read_text(encoding="utf-8"))
+    snapshot_id = str(snapshot_doc["snapshot_id"])
+    seed_tasks(root_legal, tasks=[{
+        "task_id": "task-failed-pre", "project_id": "p1", "kind": "TRAINING", "status": "FAILED",
+        "payload_ref": "payloads/pre.json",
+        "payload": {"algorithm_asset_id": "a", "snapshot_id": snapshot_id,
+                    "input_freeze_ref": "input-freeze.json"},
+        "extra_artifacts": {"input-freeze.json": training_freeze_document(snapshot_doc)},
+    }], usage=None, coverage=None)
+    task_db = root_legal / "task_runtime" / "tasks.sqlite3"
+    db = sqlite3.connect(task_db)
+    db.execute(
+        "INSERT OR REPLACE INTO task_tombstones(task_id,project_id,kind,payload_ref,attempt,deleted_at,task_json) "
+        "VALUES('task-old','p1','TRAINING','payloads/old.json',0,'2026-01-01T00:00:00Z',NULL)"
+    )
+    db.commit()
+    db.close()
+    finalize_sqlite(task_db)
+    legal_out = tmp_path / "t115-legal-out"
+    legal_result = run_inventory_or_preflight(root_legal, legal_out)
+    assert legal_result.exit_code == 0, legal_result
+    assert "TRAINING_USAGE_EXPECTED_ROW_MISSING" not in codes(legal_out)
+    legal_trace = tmp_path / "t115-legal-task-trace"
+    legal_trace_result = run_trace(root_legal, legal_trace, task="task-failed-pre")
+    assert legal_trace_result.exit_code == 0, legal_trace_result
+    assert "TRAINING_USAGE_EXPECTED_ROW_MISSING" not in codes(legal_trace)
+    # queued/not-started active task is active-execution blocked but never missing-row
+    queued_root = tmp_path / "t115-queued"
+    queued_root.mkdir()
+    default_instance(queued_root)
+    seed_tasks(queued_root, tasks=[{
+        "task_id": "task-queued", "project_id": "p1", "kind": "TRAINING", "status": "QUEUED",
+        "payload_ref": "payloads/queued.json",
+        "payload": {"algorithm_asset_id": "a", "snapshot_id": snapshot_id,
+                    "input_freeze_ref": "input-freeze.json"},
+        "extra_artifacts": {"input-freeze.json": training_freeze_document(snapshot_doc)},
+    }], usage=None, coverage=None)
+    queued_out = tmp_path / "t115-queued-out"
+    run_inventory_or_preflight(queued_root, queued_out)
+    assert "TRAINING_USAGE_EXPECTED_ROW_MISSING" not in codes(queued_out)
+
+
+def test_page_size_and_bounded_scan_consistency_MIG_T117(tmp_path, monkeypatch):
+    root = tmp_path / "t117"
+    root.mkdir()
+    roles = [
+        ("img1", "train", "gt-1"),
+        ("img2", "validation", "gt-2"),
+        ("img3", "test", "gt-3"),
+    ]
+    _training_instance(root, roles, present={("img1", "train"), ("img2", "validation")})
+    out1 = tmp_path / "t117-p1"
+    out2 = tmp_path / "t117-p3"
+    r1 = run_inventory_or_preflight(root, out1, page_size=1)
+    r2 = run_inventory_or_preflight(root, out2, page_size=3)
+    assert r1.exit_code == r2.exit_code == EXIT_BLOCKED
+    findings1 = read_jsonl(out1 / "findings.jsonl")
+    findings2 = read_jsonl(out2 / "findings.jsonl")
+    assert canonical_json(findings1) == canonical_json(findings2)
+    assert canonical_json(read_jsonl(out1 / "relationships.jsonl")) == canonical_json(
+        read_jsonl(out2 / "relationships.jsonl")
+    )
+    missing = [row for row in findings1 if row["code"] == "TRAINING_USAGE_EXPECTED_ROW_MISSING"]
+    assert missing[0]["details_redacted"]["missing_count"] == 1
+    assert missing[0]["details_redacted"]["missing_samples"][0]["image_id"] == "img3"
+    # bounded task scan that cannot complete returns explicit INCOMPLETE
+    from platform_core.instance_migration_audit import inventory as inventory_module
+    healthy = tmp_path / "t117-bounded"
+    healthy.mkdir()
+    default_instance(healthy)
+    seed_tasks(healthy, tasks=[{
+        "task_id": "task-z-failed", "project_id": "p1", "kind": "TRAINING", "status": "FAILED",
+        "payload_ref": "payloads/z.json",
+    }], usage=None, coverage=None)
+    monkeypatch.setattr(inventory_module, "USAGE_EXPECTED_TASK_SCAN_BUDGET", 1)
+    bounded_out = tmp_path / "t117-bounded-out"
+    bounded = run_inventory_or_preflight(healthy, bounded_out, page_size=1)
+    assert bounded.exit_code == EXIT_INCOMPLETE, bounded
+    bounded_codes = codes(bounded_out)
+    assert "TRAINING_USAGE_EXPECTED_SCAN_LIMIT" in bounded_codes
+    assert "TRAINING_USAGE_EXPECTED_ROW_MISSING" not in bounded_codes
+
+
 def test_trace_nonexistent_model_material_task_never_pass(tmp_path):
     root = tmp_path / "trace-missing"
     root.mkdir()

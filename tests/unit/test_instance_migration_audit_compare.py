@@ -60,6 +60,74 @@ def make_inventory(tmp_path: Path, name: str = "data") -> tuple[Path, Path]:
     return root, out
 
 
+def _inventory_missing_usage(tmp_path: Path, name: str) -> Path:
+    root = tmp_path / name
+    root.mkdir()
+    default_instance(root)
+    task_db = root / "task_runtime" / "tasks.sqlite3"
+    db = sqlite3.connect(task_db)
+    try:
+        cursor = db.execute(
+            "DELETE FROM training_material_usage WHERE task_id='task-done' AND image_id='img1' AND role='train'"
+        )
+        assert cursor.rowcount == 1
+        db.commit()
+    finally:
+        db.close()
+    finalize_sqlite(task_db)
+    out = tmp_path / f"{name}-out"
+    result = run_inventory_or_preflight(root, out)
+    assert result.exit_code == EXIT_BLOCKED, result
+    findings = read_jsonl(out / "findings.jsonl")
+    assert any(row["code"] == "TRAINING_USAGE_EXPECTED_ROW_MISSING" for row in findings)
+    return out
+
+
+def _inventory_healthy(tmp_path: Path, name: str) -> Path:
+    root = tmp_path / name
+    root.mkdir()
+    default_instance(root)
+    out = tmp_path / f"{name}-out"
+    result = run_inventory_or_preflight(root, out)
+    assert result.exit_code == 0, result
+    return out
+
+
+def test_compare_blocks_identical_missing_inventory_and_healthy_missing_MIG_T116(tmp_path):
+    healthy_a = _inventory_healthy(tmp_path, "t116-healthy-a")
+    healthy_b = _inventory_healthy(tmp_path, "t116-healthy-b")
+    healthy_compare = tmp_path / "t116-healthy-compare"
+    result = run_compare(healthy_a, healthy_b, healthy_compare)
+    assert result.exit_code == 0, result
+    manifest = json.loads((healthy_compare / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["diff_count"] == 0
+    assert manifest["migration_assessment"] == "PASS_WITHIN_DECLARED_SCOPE"
+    # two identical missing-row manifests: diff_count=0 but input audits block
+    missing_a = _inventory_missing_usage(tmp_path, "t116-missing-a")
+    missing_b = _inventory_missing_usage(tmp_path, "t116-missing-b")
+    same_compare = tmp_path / "t116-same-missing"
+    result_same = run_compare(missing_a, missing_b, same_compare)
+    assert result_same.exit_code == EXIT_BLOCKED, result_same
+    manifest_same = json.loads((same_compare / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest_same["diff_count"] == 0
+    assert manifest_same["migration_assessment"] == "BLOCKED"
+    assert manifest_same["audit_result"]["status"] == "BLOCKED"
+    assert manifest_same["source_audit"]["health"] == "BLOCKED"
+    assert manifest_same["target_audit"]["health"] == "BLOCKED"
+    same_codes = {row["code"] for row in read_jsonl(same_compare / "findings.jsonl")}
+    assert {"SOURCE_AUDIT_BLOCKED", "TARGET_AUDIT_BLOCKED"} <= same_codes
+    # healthy source vs missing target remains blocked
+    mixed_compare = tmp_path / "t116-healthy-missing"
+    result_mixed = run_compare(healthy_a, missing_a, mixed_compare)
+    assert result_mixed.exit_code == EXIT_BLOCKED, result_mixed
+    manifest_mixed = json.loads((mixed_compare / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest_mixed["migration_assessment"] == "BLOCKED"
+    assert manifest_mixed["source_audit"]["health"] == "PASS"
+    assert manifest_mixed["target_audit"]["health"] == "BLOCKED"
+    mixed_codes = {row["code"] for row in read_jsonl(mixed_compare / "findings.jsonl")}
+    assert "TARGET_AUDIT_BLOCKED" in mixed_codes
+
+
 def test_identical_manifests_pass_within_scope(tmp_path):
     root, out = make_inventory(tmp_path)
     second = tmp_path / "second-out"
