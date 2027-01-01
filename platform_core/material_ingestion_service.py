@@ -197,22 +197,19 @@ class MaterialIngestionService:
         )
 
     def _v19_read_multipart_job(self, project_id: str, upload_id: str):
-        job_file = Path(self.dependencies.v19_job_file(project_id, upload_id))
-        if not job_file.is_file():
-            return None
-        try:
-            job = self.dependencies.read_json(job_file, {})
-        except Exception:
-            return None
-        if not isinstance(job, dict) or not job or str(job.get('id') or '') != str(upload_id):
-            return None
-        return job
+        # Use the single v19 reader so missing (404), temporarily unreadable and
+        # invalid/corrupt (503) records keep distinct error semantics.
+        return self.dependencies.v19_read_job(project_id, upload_id)
 
     def _v19_multipart_job_state(self, job: Mapping[str, Any], session: Mapping[str, Any]) -> str:
         status = str(job.get('status') or '').strip().lower()
         session_status = str(session.get('status') or '').strip().lower()
-        if job.get('cancel_requested'):
+        # Terminal records may retain finalize_execution_owner=worker; they are
+        # history, never an actively delegated task blocking a fresh upload.
+        if status in {'done', 'failed', 'cancelled', 'canceled'}:
             return 'inactive'
+        if job.get('cancel_requested'):
+            return 'delegated'
         if str(job.get('finalize_execution_owner') or '') or status in {
             'merging', 'validating', 'selecting', 'queued', 'waiting', 'running',
         }:
@@ -293,9 +290,12 @@ class MaterialIngestionService:
                 or str(previous.get("status") or "") not in {"uploading", "paused"}
             ):
                 raise HTTPException(status_code=409, detail="ZIP 文件身份与原上传会话不一致，已拒绝创建新任务")
-            current = self._v19_read_multipart_job(project_id, upload_id)
-            if not current:
-                raise HTTPException(status_code=409, detail="原 ZIP 上传任务不存在，已拒绝恢复")
+            try:
+                current = self._v19_read_multipart_job(project_id, upload_id)
+            except HTTPException as error:
+                if error.status_code == 404:
+                    raise HTTPException(status_code=409, detail="原 ZIP 上传任务不存在，已拒绝恢复") from error
+                raise
             blocker = self._v19_multipart_resume_blocker(current, previous, payload, request_purpose, upload_id)
             if blocker:
                 raise HTTPException(status_code=409, detail=blocker)
@@ -353,9 +353,15 @@ class MaterialIngestionService:
                 delegated = []
                 for session in candidates:
                     candidate_id = str(session.get("upload_id") or "")
-                    job = self._v19_read_multipart_job(project_id, candidate_id)
-                    if not job:
-                        continue
+                    try:
+                        job = self._v19_read_multipart_job(project_id, candidate_id)
+                    except HTTPException as error:
+                        if error.status_code == 404:
+                            raise HTTPException(
+                                status_code=409,
+                                detail='发现同文件 ZIP 上传会话但业务任务记录缺失，已拒绝创建新任务；请从任务中心核对原任务',
+                            ) from error
+                        raise
                     if self._v19_multipart_job_purpose(job) != request_purpose:
                         continue
                     state = self._v19_multipart_job_state(job, session)
@@ -417,32 +423,30 @@ class MaterialIngestionService:
         body = await request.body()
         with self.dependencies._v19_stop_fence(project_id, upload_id):
             job = self._v19_read_multipart_job(project_id, upload_id)
-            if job:
-                job_status = str(job.get("status") or "").strip().lower()
-                if job_status == "paused":
-                    raise HTTPException(status_code=422, detail="multipart upload is paused or cancelled")
-                if (
-                    job.get("cancel_requested")
-                    or str(job.get("finalize_execution_owner") or "")
-                    or job_status != "uploading"
-                ):
-                    raise HTTPException(status_code=409, detail="ZIP 任务已进入处理阶段或已结束，不能继续上传分片")
-                try:
-                    session_state = repository.get(upload_id)
-                except (FileNotFoundError, ValueError) as error:
-                    raise HTTPException(status_code=409, detail="ZIP 上传会话已进入合并或已结束，不能继续上传分片") from error
-                if str(session_state.get("status") or "") == "paused":
-                    raise HTTPException(status_code=422, detail="multipart upload is paused or cancelled")
-                if str(session_state.get("status") or "") != "uploading":
-                    raise HTTPException(status_code=409, detail="ZIP 上传会话已进入合并或已结束，不能继续上传分片")
+            job_status = str(job.get("status") or "").strip().lower()
+            if job_status == "paused":
+                raise HTTPException(status_code=422, detail="multipart upload is paused or cancelled")
+            if (
+                job.get("cancel_requested")
+                or str(job.get("finalize_execution_owner") or "")
+                or job_status != "uploading"
+            ):
+                raise HTTPException(status_code=409, detail="ZIP 任务已进入处理阶段或已结束，不能继续上传分片")
+            try:
+                session_state = repository.get(upload_id)
+            except (FileNotFoundError, ValueError) as error:
+                raise HTTPException(status_code=409, detail="ZIP 上传会话已进入合并或已结束，不能继续上传分片") from error
+            if str(session_state.get("status") or "") == "paused":
+                raise HTTPException(status_code=422, detail="multipart upload is paused or cancelled")
+            if str(session_state.get("status") or "") != "uploading":
+                raise HTTPException(status_code=409, detail="ZIP 上传会话已进入合并或已结束，不能继续上传分片")
             try:
                 result = repository.write_part(upload_id, part_number, BytesIO(body))
             except FileNotFoundError as error:
                 raise HTTPException(status_code=404, detail="ZIP 上传会话不存在") from error
             except ValueError as error:
                 raise HTTPException(status_code=422, detail=str(error)) from error
-            job = self._v19_read_multipart_job(project_id, upload_id)
-            if isinstance(job, dict) and job and job.get("status") == "uploading" and result.get("status") == "uploading":
+            if job.get("status") == "uploading" and result.get("status") == "uploading":
                 completed = len(result.get("completed_parts") or [])
                 total_parts = int(result.get("total_parts") or 0)
                 job.update({

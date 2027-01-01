@@ -206,6 +206,161 @@ def test_finalize_admission_failure_windows_recover_same_task(client, monkeypatc
     assert app_module.v19_read_job(project_b, upload_b)['finalize_task_id'] == task_id
 
 
+def _mutate_upload_job(project_id, upload_id, **changes):
+    import app as app_module
+    job = app_module.v19_read_job(project_id, upload_id)
+    job.update(changes)
+    app_module.v19_write_job(project_id, job)
+    return job
+
+
+def _mark_upload_session_completed(project_id, upload_id):
+    import app as app_module
+    path = app_module.project_dir(project_id) / 'import_uploads' / upload_id / 'upload.json'
+    meta = json.loads(path.read_text(encoding='utf-8'))
+    meta.update(status='completed', sha256='a' * 64, completed_at='2026-12-31T00:00:00Z', expires_at=None)
+    path.write_text(json.dumps(meta, ensure_ascii=False), encoding='utf-8')
+
+
+def _same_file_body(fingerprint='terminal-reselect'):
+    return {'file_name': 'reimport.zip', 'file_size': 10, 'part_size': 4 * 1024 * 1024,
+            'fingerprint': fingerprint}
+
+
+def test_terminal_or_cancelling_history_does_not_block_fresh_upload(client, isolated_material_tasks):
+    import app as app_module
+    project_id = _project(client)
+    body, session, _ = _upload_part_and_complete(
+        client, project_id, fingerprint='terminal-reselect', name='reimport.zip', complete=True,
+    )
+    upload_id = session['upload_id']
+    for status in ('merging', 'validating', 'selecting', 'running'):
+        _mutate_upload_job(project_id, upload_id, status=status)
+        before = _stored_bytes(project_id, upload_id)
+        reselected = _create(client, project_id, **body)
+        assert reselected.status_code == 200, (status, reselected.text)
+        assert reselected.json()['upload_id'] == upload_id
+        assert reselected.json()['job']['status'] == status
+        assert _stored_bytes(project_id, upload_id) == before
+
+    # Nonterminal cancelling task stays read-only; it must not be bypassed by a new duplicate.
+    _mutate_upload_job(project_id, upload_id, status='merging', cancel_requested=True)
+    before = _stored_bytes(project_id, upload_id)
+    cancelling = _create(client, project_id, **body)
+    assert cancelling.status_code == 200, cancelling.text
+    assert cancelling.json()['upload_id'] == upload_id
+    assert cancelling.json()['job']['cancel_requested'] is True
+    assert _stored_bytes(project_id, upload_id) == before
+
+    # A real completed terminal record (worker owner retained) must not block a fresh upload.
+    done_project = _project(client)
+    done_body, done_session, _ = _upload_part_and_complete(
+        client, done_project, fingerprint='terminal-done', name='reimport.zip', complete=True,
+    )
+    done_id = done_session['upload_id']
+    _mutate_upload_job(done_project, done_id, status='done', phase='DONE', progress=100)
+    _mark_upload_session_completed(done_project, done_id)
+    old_before = _stored_bytes(done_project, done_id)
+    fresh = _create(client, done_project, **done_body)
+    assert fresh.status_code == 200, fresh.text
+    fresh_id = fresh.json()['upload_id']
+    assert fresh_id != done_id
+    assert fresh.json()['job']['status'] == 'uploading'
+    assert fresh.json()['job']['id'] == fresh_id
+    assert _stored_bytes(done_project, done_id) == old_before
+
+    # Old completed + current active candidate: select the active one, never 409.
+    again = _create(client, done_project, **done_body)
+    assert again.status_code == 200, again.text
+    assert again.json()['upload_id'] == fresh_id
+    assert again.json()['job']['status'] == 'uploading'
+
+    # Failed terminal record with retained worker owner also allows fresh upload.
+    failed_project = _project(client)
+    failed_body, failed_session, _ = _upload_part_and_complete(
+        client, failed_project, fingerprint='terminal-failed', name='reimport.zip', complete=True,
+    )
+    failed_id = failed_session['upload_id']
+    _mutate_upload_job(failed_project, failed_id, status='failed', error='worker failed')
+    failed_before = _stored_bytes(failed_project, failed_id)
+    failed_fresh = _create(client, failed_project, **failed_body)
+    assert failed_fresh.status_code == 200, failed_fresh.text
+    assert failed_fresh.json()['upload_id'] != failed_id
+    assert failed_fresh.json()['job']['status'] == 'uploading'
+    assert _stored_bytes(failed_project, failed_id) == failed_before
+
+    # Cancelled terminal record allows fresh upload as before.
+    cancelled_project = _project(client)
+    cancelled_body, cancelled_session, _ = _upload_part_and_complete(
+        client, cancelled_project, fingerprint='terminal-cancelled', name='reimport.zip', complete=False,
+    )
+    cancelled_id = cancelled_session['upload_id']
+    cancelled = client.post(f'/api/v19/projects/{cancelled_project}/import/uploads/{cancelled_id}/cancel')
+    assert cancelled.status_code == 200
+    cancelled_fresh = _create(client, cancelled_project, **cancelled_body)
+    assert cancelled_fresh.status_code == 200, cancelled_fresh.text
+    assert cancelled_fresh.json()['upload_id'] != cancelled_id
+    assert cancelled_fresh.json()['job']['status'] == 'uploading'
+
+
+def test_put_and_reselect_reject_missing_corrupt_or_mismatched_job_without_writing(client):
+    import app as app_module
+    project_id = _project(client)
+    root = app_module.project_dir(project_id) / 'import_uploads'
+
+    def create_pending(fingerprint):
+        response = _create(client, project_id, fingerprint=fingerprint, file_name=fingerprint + '.zip', file_size=10)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    # Corrupt JSON: unreadable is not permission to upload or create a duplicate.
+    corrupt = create_pending('corrupt-job')
+    corrupt_id = corrupt['upload_id']
+    corrupt_job_file = app_module.v19_job_file(project_id, corrupt_id)
+    corrupt_job_file.write_text('{not-json', encoding='utf-8')
+    before = _stored_bytes(project_id, corrupt_id)
+    assert client.put(f'/api/v19/projects/{project_id}/import/uploads/{corrupt_id}/parts/0', content=b'0123456789').status_code == 503
+    assert not (root / corrupt_id / 'parts' / '000000.part').exists()
+    assert _stored_bytes(project_id, corrupt_id) == before
+    assert _create(client, project_id, fingerprint='corrupt-job', file_name='corrupt-job.zip', file_size=10).status_code == 503
+    assert _create(client, project_id, fingerprint='corrupt-job', file_name='corrupt-job.zip', file_size=10,
+                   resume_upload_id=corrupt_id).status_code == 503
+    assert _stored_bytes(project_id, corrupt_id) == before
+    assert len(list(root.glob('*/upload.json'))) == 1
+
+    # Mismatched job id is invalid state, never "no job means allowed".
+    mismatch = create_pending('mismatch-job')
+    mismatch_id = mismatch['upload_id']
+    mismatch_job_file = app_module.v19_job_file(project_id, mismatch_id)
+    bad_job = json.loads(mismatch_job_file.read_text(encoding='utf-8'))
+    bad_job['id'] = 'other-id'
+    mismatch_job_file.write_text(json.dumps(bad_job, ensure_ascii=False), encoding='utf-8')
+    before = _stored_bytes(project_id, mismatch_id)
+    assert client.put(f'/api/v19/projects/{project_id}/import/uploads/{mismatch_id}/parts/0', content=b'0123456789').status_code == 503
+    assert not (root / mismatch_id / 'parts' / '000000.part').exists()
+    assert _stored_bytes(project_id, mismatch_id) == before
+    assert _create(client, project_id, fingerprint='mismatch-job', file_name='mismatch-job.zip', file_size=10).status_code == 503
+    assert _stored_bytes(project_id, mismatch_id) == before
+
+    # Missing business job: no compatible historical write without confirmed task identity.
+    orphan_project = _project(client)
+    orphan = _create(client, orphan_project, fingerprint='orphan-write', file_name='orphan-write.zip', file_size=10)
+    assert orphan.status_code == 200
+    orphan_id = orphan.json()['upload_id']
+    app_module.v19_job_file(orphan_project, orphan_id).unlink()
+    orphan_root = app_module.project_dir(orphan_project) / 'import_uploads'
+    orphan_meta = orphan_root / orphan_id / 'upload.json'
+    before = orphan_meta.read_bytes()
+    assert client.put(f'/api/v19/projects/{orphan_project}/import/uploads/{orphan_id}/parts/0', content=b'0123456789').status_code == 404
+    assert not (orphan_root / orphan_id / 'parts' / '000000.part').exists()
+    assert orphan_meta.read_bytes() == before
+    assert _create(client, orphan_project, fingerprint='orphan-write', file_name='orphan-write.zip', file_size=10).status_code == 409
+    assert _create(client, orphan_project, fingerprint='orphan-write', file_name='orphan-write.zip', file_size=10,
+                   resume_upload_id=orphan_id).status_code == 409
+    assert len(list(orphan_root.glob('*/upload.json'))) == 1
+    assert orphan_meta.read_bytes() == before
+
+
 def test_cross_purpose_explicit_resume_is_rejected_without_side_effects_and_reuses_new_ids(client):
     import app as app_module
     project_id = _project(client)
