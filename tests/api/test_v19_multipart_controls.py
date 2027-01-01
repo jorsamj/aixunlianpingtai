@@ -1,7 +1,9 @@
-"""Multipart ZIP upload controls must align UI actions and durable server truth."""
+﻿"""Multipart ZIP upload controls must align UI actions and durable server truth."""
 from platform_core.material_ingestion_service import MaterialIngestionService
 
 import io
+import json
+import sqlite3
 import threading
 import time
 import zipfile
@@ -20,6 +22,332 @@ def _create(client, project_id, **overrides):
                'part_size': 8 * 1024 * 1024, 'fingerprint': 'fingerprint-v2'}
     payload.update(overrides)
     return client.post(f'/api/v19/projects/{project_id}/datasets/default/import/uploads', json=payload)
+
+
+def _upload_part_and_complete(client, project_id, *, fingerprint, name='delegated.zip', payload=b'0123456789', complete=True, **overrides):
+    body = {'file_name': name, 'file_size': len(payload), 'part_size': 4 * 1024 * 1024, 'fingerprint': fingerprint}
+    body.update(overrides)
+    created = client.post(f'/api/v19/projects/{project_id}/datasets/default/import/uploads', json=body)
+    assert created.status_code == 200, created.text
+    session = created.json()
+    uploaded = client.put(
+        f"/api/v19/projects/{project_id}/import/uploads/{session['upload_id']}/parts/0",
+        content=payload,
+        headers={"Content-Type": "application/octet-stream"},
+    )
+    assert uploaded.status_code == 200, uploaded.text
+    response = None
+    if complete:
+        response = client.post(
+            f"/api/v19/projects/{project_id}/import/uploads/{session['upload_id']}/complete"
+        )
+        assert response.status_code == 202, response.text
+    return body, session, response
+
+
+def _task_count(project_id):
+    import app as app_module
+    repository = app_module.shared_task_repository()
+    with sqlite3.connect(str(repository.path)) as database:
+        return database.execute(
+            "SELECT COUNT(*) FROM tasks WHERE project_id=? AND kind='MATERIAL_IMPORT'",
+            (project_id,),
+        ).fetchone()[0]
+
+
+def _stored_bytes(project_id, upload_id):
+    import app as app_module
+    job_file = app_module.v19_job_file(project_id, upload_id)
+    upload_file = app_module.project_dir(project_id) / 'import_uploads' / upload_id / 'upload.json'
+    return job_file.read_bytes(), upload_file.read_bytes()
+
+
+def test_reselect_after_worker_delegation_is_read_only_and_complete_stays_idempotent(client, monkeypatch):
+    import app as app_module
+    project_id = _project(client)
+    body, session, completed = _upload_part_and_complete(client, project_id, fingerprint='delegated-readonly')
+    upload_id = session['upload_id']
+    raw = app_module.v19_read_job(project_id, upload_id)
+    assert raw['status'] == 'merging'
+    assert raw['finalize_execution_owner'] == 'worker'
+    task_id = raw['finalize_task_id']
+    assert _task_count(project_id) == 1
+    before = _stored_bytes(project_id, upload_id)
+
+    reselected = _create(client, project_id, **body)
+    assert reselected.status_code == 200, reselected.text
+    assert reselected.json()['upload_id'] == upload_id
+    assert reselected.json()['job']['id'] == upload_id
+    assert reselected.json()['job']['status'] == 'merging'
+    after = _stored_bytes(project_id, upload_id)
+    assert after == before, 'read-only reselect must not rewrite session/job metadata or TTL'
+    assert _task_count(project_id) == 1
+
+    paused = client.post(f'/api/v19/projects/{project_id}/import/uploads/{upload_id}/pause')
+    assert paused.status_code == 409
+    late_put = client.put(
+        f'/api/v19/projects/{project_id}/import/uploads/{upload_id}/parts/0',
+        content=b'0123456789',
+    )
+    assert late_put.status_code == 409
+    assert _stored_bytes(project_id, upload_id) == after
+
+    # Repeated complete keeps the original durable task and does not dispatch again.
+    monkeypatch.setattr(app_module, '_v19_schedule_multipart_finalize', lambda *_a, **_k: (_ for _ in ()).throw(AssertionError('worker task must not fall back to Web finalize')))
+    replay = client.post(f'/api/v19/projects/{project_id}/import/uploads/{upload_id}/complete')
+    assert replay.status_code == 202, replay.text
+    assert replay.json()['status'] == 'merging'
+    replay_raw = app_module.v19_read_job(project_id, upload_id)
+    assert replay_raw['finalize_task_id'] == task_id
+    assert _task_count(project_id) == 1
+
+
+def test_complete_and_pause_are_serialized_in_both_orders(client):
+    import app as app_module
+    project_id = _project(client)
+
+    body, session, _ = _upload_part_and_complete(client, project_id, fingerprint='pause-after-delegation')
+    assert client.post(f"/api/v19/projects/{project_id}/import/uploads/{session['upload_id']}/pause").status_code == 409
+    assert app_module.v19_read_job(project_id, session['upload_id'])['status'] == 'merging'
+
+    body2, session2, _ = _upload_part_and_complete(client, project_id, fingerprint='complete-after-pause', complete=False)
+    paused = client.post(f"/api/v19/projects/{project_id}/import/uploads/{session2['upload_id']}/pause")
+    assert paused.status_code == 200
+    rejected = client.post(f"/api/v19/projects/{project_id}/import/uploads/{session2['upload_id']}/complete")
+    assert rejected.status_code == 409
+    assert app_module.v19_read_job(project_id, session2['upload_id'])['status'] == 'paused'
+
+
+def test_finalize_admission_failure_windows_recover_same_task(client, monkeypatch):
+    import app as app_module
+    project_id = _project(client)
+    repository = app_module.shared_task_repository()
+    original_create = repository.create
+
+    # A: failure before the task transaction commits leaves the upload resumable.
+    body, session, _ = _upload_part_and_complete(client, project_id, fingerprint='fail-before-admit', complete=False)
+    upload_id = session['upload_id']
+    before_failure = _stored_bytes(project_id, upload_id)
+
+    def fail_before(*args, **kwargs):
+        raise RuntimeError('simulated task create failure')
+
+    with monkeypatch.context() as ctx:
+        ctx.setattr(repository, 'create', fail_before)
+        try:
+            client.post(f'/api/v19/projects/{project_id}/import/uploads/{upload_id}/complete')
+            raise AssertionError('expected failure')
+        except RuntimeError as error:
+            assert 'simulated task create failure' in str(error)
+    assert _stored_bytes(project_id, upload_id) == before_failure
+    assert app_module.v19_read_job(project_id, upload_id)['status'] == 'uploading'
+    retried = client.post(f'/api/v19/projects/{project_id}/import/uploads/{upload_id}/complete')
+    assert retried.status_code == 202, retried.text
+    assert retried.json()['status'] == 'merging'
+    assert _task_count(project_id) >= 1
+
+    # B/C: pre-admit writes the worker marker, then the transaction rolls back.
+    project_b = _project(client)
+    body_b, session_b, _ = _upload_part_and_complete(client, project_b, fingerprint='fail-after-marker', complete=False)
+    upload_b = session_b['upload_id']
+
+    def fail_after_marker(record, *, artifacts=None, pre_admit=None):
+        def wrapped(database):
+            if pre_admit is not None:
+                pre_admit(database)
+            raise RuntimeError('simulated transaction rollback after marker')
+
+        return original_create(record, artifacts=artifacts, pre_admit=wrapped)
+
+    with monkeypatch.context() as ctx:
+        ctx.setattr(repository, 'create', fail_after_marker)
+        try:
+            client.post(f'/api/v19/projects/{project_b}/import/uploads/{upload_b}/complete')
+            raise AssertionError('expected rollback')
+        except RuntimeError as error:
+            assert 'simulated transaction rollback after marker' in str(error)
+    marked = app_module.v19_read_job(project_b, upload_b)
+    assert marked['status'] == 'merging'
+    assert marked['finalize_execution_owner'] == 'worker'
+    task_id = marked['finalize_task_id']
+    assert repository.get(task_id) is None
+    # Late PUT is already blocked by the durable worker marker even though the task row is absent.
+    assert client.put(f'/api/v19/projects/{project_b}/import/uploads/{upload_b}/parts/0', content=b'0123456789').status_code == 409
+    # The durable recovery path recreates the same deterministic task.
+    recovered = client.post(f'/api/v19/projects/{project_b}/import/uploads/{upload_b}/complete')
+    assert recovered.status_code == 202, recovered.text
+    assert recovered.json()['status'] == 'merging'
+    recovered_job = app_module.v19_read_job(project_b, upload_b)
+    assert recovered_job['finalize_task_id'] == task_id
+    assert repository.get(task_id) is not None
+    # C/D: a lost complete response is recovered by reselect + duplicate complete without a second task.
+    reselected = _create(client, project_b, **body_b)
+    assert reselected.status_code == 200
+    assert reselected.json()['upload_id'] == upload_b
+    assert reselected.json()['job']['status'] == 'merging'
+    replay = client.post(f'/api/v19/projects/{project_b}/import/uploads/{upload_b}/complete')
+    assert replay.status_code == 202
+    assert app_module.v19_read_job(project_b, upload_b)['finalize_task_id'] == task_id
+
+
+def test_cross_purpose_explicit_resume_is_rejected_without_side_effects_and_reuses_new_ids(client):
+    import app as app_module
+    project_id = _project(client)
+    a = client.post(f'/api/v12/projects/{project_id}/algorithms', json={'name': 'Pool A'}).json()['algorithm']
+    b = client.post(f'/api/v12/projects/{project_id}/algorithms', json={'name': 'Pool B'}).json()['algorithm']
+    body, session, _ = _upload_part_and_complete(
+        client, project_id, fingerprint='cross-purpose', file_name='cross.zip', file_size=10,
+        complete=False, algorithm_id=a['id'],
+    )
+    upload_id = session['upload_id']
+    assert client.post(f'/api/v19/projects/{project_id}/import/uploads/{upload_id}/pause').status_code == 200
+    before = _stored_bytes(project_id, upload_id)
+
+    for overrides in (
+        {'algorithm_id': b['id']},
+        {'folder_confirmation': True},
+        {'sample_classification': True},
+    ):
+        rejected = _create(client, project_id, fingerprint='cross-purpose', file_name='cross.zip', file_size=10,
+                           resume_upload_id=upload_id, **overrides)
+        assert rejected.status_code == 409, (overrides, rejected.text)
+        assert _stored_bytes(project_id, upload_id) == before, overrides
+
+    # Same-purpose resume still restores only the explicit session and its completed parts.
+    resumed = _create(client, project_id, fingerprint='cross-purpose', file_name='cross.zip', file_size=10,
+                      resume_upload_id=upload_id, algorithm_id=a['id'])
+    assert resumed.status_code == 200, resumed.text
+    assert resumed.json()['upload_id'] == upload_id
+    assert resumed.json()['completed_parts'] == [0]
+    assert resumed.json()['status'] == 'uploading'
+    assert resumed.json()['job']['upload_algorithm_id'] == a['id']
+    assert client.post(f'/api/v19/projects/{project_id}/import/uploads/{upload_id}/pause').status_code == 200
+    protected = _stored_bytes(project_id, upload_id)
+
+    # A fresh ordinary/sample-classification selection creates independent sessions and leaves the negative task untouched.
+    ordinary = _create(client, project_id, fingerprint='cross-purpose', file_name='cross.zip', file_size=10, folder_confirmation=True)
+    assert ordinary.status_code == 200, ordinary.text
+    ordinary_session = ordinary.json()
+    assert ordinary_session['upload_id'] != upload_id
+    assert ordinary_session['job']['folder_confirmation_requested'] is True
+    assert not ordinary_session['job'].get('upload_algorithm_id')
+
+    classified = _create(client, project_id, fingerprint='cross-purpose', file_name='cross.zip', file_size=10, sample_classification=True)
+    assert classified.status_code == 200, classified.text
+    classified_session = classified.json()
+    assert classified_session['upload_id'] not in {upload_id, ordinary_session['upload_id']}
+    assert classified_session['job']['upload_classification_requested'] is True
+    assert not classified_session['job'].get('upload_algorithm_id')
+    assert not classified_session['job'].get('folder_confirmation_requested')
+    assert _stored_bytes(project_id, upload_id) == protected
+
+
+def test_explicit_resume_rejects_bad_identity_expiry_orphan_and_legacy_mismatch_without_new_tasks(client):
+    import app as app_module
+    project_id = _project(client)
+    body, session, _ = _upload_part_and_complete(
+        client, project_id, fingerprint='resume-guard', file_name='guard.zip', file_size=10, complete=False,
+    )
+    upload_id = session['upload_id']
+    project_root = app_module.project_dir(project_id) / 'import_uploads'
+    count_before = len(list(project_root.glob('*/upload.json')))
+
+    wrong_file = _create(client, project_id, fingerprint='other-fingerprint', file_name='guard.zip', file_size=10,
+                         resume_upload_id=upload_id)
+    assert wrong_file.status_code == 409
+    wrong_name = _create(client, project_id, fingerprint='resume-guard', file_name='other.zip', file_size=10,
+                         resume_upload_id=upload_id)
+    assert wrong_name.status_code == 409
+    missing = _create(client, project_id, fingerprint='resume-guard', file_name='guard.zip', file_size=10,
+                      resume_upload_id='missing-upload-id')
+    assert missing.status_code == 409
+    assert len(list(project_root.glob('*/upload.json'))) == count_before
+
+    # Legacy job without purpose keys: only a bare legacy request may resume it.
+    job = app_module.v19_read_job(project_id, upload_id)
+    for key in ('upload_algorithm_id', 'upload_classification_requested',
+                'folder_confirmation_requested', 'signed_impact_requested'):
+        job.pop(key, None)
+    app_module.v19_write_job(project_id, job)
+    before = _stored_bytes(project_id, upload_id)
+    rejected = _create(client, project_id, fingerprint='resume-guard', file_name='guard.zip', file_size=10,
+                       resume_upload_id=upload_id, folder_confirmation=True)
+    assert rejected.status_code == 409
+    assert _stored_bytes(project_id, upload_id) == before
+    bare = _create(client, project_id, fingerprint='resume-guard', file_name='guard.zip', file_size=10,
+                   resume_upload_id=upload_id)
+    assert bare.status_code == 200, bare.text
+
+    # An orphan session without its business job is never claimed by a bare resume.
+    orphan = _create(client, project_id, fingerprint='orphan-session', file_name='orphan.zip', file_size=10)
+    assert orphan.status_code == 200
+    orphan_id = orphan.json()['upload_id']
+    app_module.v19_job_file(project_id, orphan_id).unlink()
+    orphan_resume = _create(client, project_id, fingerprint='orphan-session', file_name='orphan.zip', file_size=10,
+                            resume_upload_id=orphan_id)
+    assert orphan_resume.status_code == 409
+
+    # Expired explicit resume is rejected under the existing expiry rule and creates nothing new.
+    expired_body, expired_session, _ = _upload_part_and_complete(
+        client, project_id, fingerprint='expired-resume', file_name='expired.zip', file_size=10, complete=False,
+    )
+    expired_id = expired_session['upload_id']
+    meta_path = project_root / expired_id / 'upload.json'
+    meta = json.loads(meta_path.read_text(encoding='utf-8'))
+    meta['expires_at'] = '2000-01-01T00:00:00Z'
+    meta_path.write_text(json.dumps(meta, ensure_ascii=False), encoding='utf-8')
+    expired = _create(client, project_id, fingerprint='expired-resume', file_name='expired.zip', file_size=10,
+                      resume_upload_id=expired_id)
+    assert expired.status_code == 409
+    assert not (project_root / expired_id).exists()
+
+
+def test_concurrent_first_upload_same_purpose_shares_one_task_and_cross_purpose_stays_independent(client):
+    import app as app_module
+    project_id = _project(client)
+
+    def concurrent_create(payloads):
+        barrier = threading.Barrier(len(payloads))
+        results = [None] * len(payloads)
+
+        def worker(index, payload):
+            barrier.wait(5)
+            results[index] = client.post(
+                f'/api/v19/projects/{project_id}/datasets/default/import/uploads',
+                json={'file_name': 'concurrent.zip', 'file_size': 64,
+                      'part_size': 4 * 1024 * 1024, **payload},
+            )
+
+        threads = [threading.Thread(target=worker, args=(i, payload))
+                   for i, payload in enumerate(payloads)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(10)
+        return results
+
+    same = concurrent_create([
+        {'fingerprint': 'concurrent-same', 'folder_confirmation': True},
+        {'fingerprint': 'concurrent-same', 'folder_confirmation': True},
+    ])
+    assert all(response.status_code == 200 for response in same), [r.text for r in same]
+    ids = {response.json()['upload_id'] for response in same}
+    assert len(ids) == 1
+    shared_id = next(iter(ids))
+    assert len(list((app_module.project_dir(project_id) / 'import_uploads').glob(f'{shared_id}/upload.json'))) == 1
+    assert app_module.v19_read_job(project_id, shared_id)['id'] == shared_id
+
+    different = concurrent_create([
+        {'fingerprint': 'concurrent-different', 'folder_confirmation': True},
+        {'fingerprint': 'concurrent-different', 'sample_classification': True},
+    ])
+    assert all(response.status_code == 200 for response in different), [r.text for r in different]
+    different_ids = {response.json()['upload_id'] for response in different}
+    assert len(different_ids) == 2
+    for response in different:
+        row = response.json()
+        assert row['job']['id'] == row['upload_id']
+    assert different_ids.isdisjoint({shared_id})
 
 
 def _selecting_job(client, project_id, name):

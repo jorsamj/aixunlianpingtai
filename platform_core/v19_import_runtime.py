@@ -460,6 +460,12 @@ def v19_write_job(project_id: str, job: Dict[str, Any], *, allow_restart=False):
         if str(previous.get("status") or "").lower() in terminal and str(job.get("status") or "").lower() not in terminal:
             if not (allow_restart and previous.get("status") == "failed" and not previous.get("history_hidden")):
                 raise HTTPException(status_code=409, detail="ZIP 任务已结束，拒绝迟到状态覆盖")
+        processing = {"merging", "validating", "selecting", "queued", "waiting", "running"}
+        if (
+            str(previous.get("status") or "").lower() in processing
+            and str(job.get("status") or "").lower() == "uploading"
+        ):
+            raise HTTPException(status_code=409, detail="ZIP 任务已进入处理阶段，拒绝回退为上传状态")
         if previous.get("cancel_requested"):
             job["cancel_requested"] = True
         if previous.get("history_hidden"):

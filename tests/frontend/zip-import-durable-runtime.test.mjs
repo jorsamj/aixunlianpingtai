@@ -61,6 +61,97 @@ import {
 const running={id:'job-a',status:'running',created_at:'2026-09-16T10:00:00Z',stage:'正在解压数据集',progress:54.28,message:'解压 3140/10000',zip_display_progress:{phase:'EXTRACT',phase_label:'解压导入范围',phase_progress:31.4,overall_progress:54.28,completed:3140,total:10000,unit:'files',eta_seconds:18}};
 const selecting={id:'job-b',status:'selecting',created_at:'2026-09-16T10:05:00Z',progress:48,message:'上传与ZIP校验完成，等待开始后台导入',zip_display_progress:{phase:'READY',phase_label:'等待启动后台导入',phase_progress:100,overall_progress:48,completed:1,total:1,unit:'step',eta_seconds:null}};
 
+test('batch reselect of a delegated ZIP never becomes UPLOADING and never cancels the original task',async()=>{
+  const previous={window:globalThis.window,document:globalThis.document,File:globalThis.File};
+  const requests=[],upserts=[],removes=[],notices=[];
+  let resolveCreate;
+  const existingJob={id:'old-worker',status:'merging',file_name:'batch.zip',created_at:'2026-12-31T00:00:00Z'};
+  globalThis.document={getElementById:()=>null,querySelector:()=>null,querySelectorAll:()=>[]};
+  globalThis.window={
+    modal(){},
+    UploadTaskCenterRuntime:{
+      upsert(row){upserts.push(row)},
+      remove(id){removes.push(id)},
+      rekey(){},list(){return []},
+    },
+    PollRegistryRuntime:{clear(){},startTimeout(){}},
+  };
+  const runtime=installZipImportRuntime({
+    getState:()=>({project:{id:'p1'},page:'数据集'}),
+    projectId:()=> 'p1',
+    notify:message=>notices.push(message),
+    fetchImpl:async(url,options={})=>{
+      const method=options.method||'GET';
+      requests.push([method,url]);
+      if(url.endsWith('/import/jobs'))return Response.json({items:[]});
+      if(url.endsWith('/datasets/default/import/uploads'))return new Promise(resolve=>{resolveCreate=resolve});
+      throw new Error(`unexpected ${method} ${url}`);
+    },
+  });
+  const xhrBefore=globalThis.XMLHttpRequest;
+  globalThis.XMLHttpRequest=class{constructor(){throw new Error('delegated reselect must not send PUT')}};
+  try{
+    const file=new File([new Uint8Array([1,2,3,4])],'batch.zip',{lastModified:1});
+    const task=runtime.uploadBatch({files:[file],value:'',externalView:true});
+    for(let i=0;i<100&&!resolveCreate;i++)await new Promise(resolve=>setTimeout(resolve,2));
+    assert.equal(typeof resolveCreate,'function');
+    const local=upserts.find(row=>String(row.id||'').startsWith('zip:local-'));
+    resolveCreate(Response.json({ok:true,upload_id:'old-worker',part_size:8,completed_parts:[],total_parts:1,status:'uploading',job:existingJob}));
+    await task;
+    assert.equal(requests.some(([m,u])=>m==='POST'&&u.endsWith('/complete')),false);
+    assert.equal(requests.some(([,u])=>u.includes('/import/jobs/old-worker/cancel')),false);
+    assert.equal(upserts.some(row=>row.id==='zip:old-worker'&&row.status==='UPLOADING'),false);
+    assert.ok(removes.includes(String(local.id)));
+    assert.ok(notices.some(message=>/原任务/.test(message)));
+  }finally{
+    runtime.destroy();
+    globalThis.XMLHttpRequest=xhrBefore;
+    Object.assign(globalThis,previous);
+  }
+});
+
+test('cancelling a temporary batch reselect before its session receipt never cancels the returned original task',async()=>{
+  const previous={window:globalThis.window,document:globalThis.document,File:globalThis.File};
+  const requests=[],upserts=[],removes=[];
+  let resolveCreate;
+  const existingJob={id:'old-worker',status:'merging',file_name:'cancel-reselect.zip',created_at:'2026-12-31T00:00:00Z'};
+  globalThis.document={getElementById:()=>null,querySelector:()=>null,querySelectorAll:()=>[]};
+  globalThis.window={
+    modal(){},
+    UploadTaskCenterRuntime:{upsert(row){upserts.push(row)},remove(id){removes.push(id)},rekey(){},list(){return []}},
+    PollRegistryRuntime:{clear(){},startTimeout(){}},
+  };
+  const runtime=installZipImportRuntime({
+    getState:()=>({project:{id:'p1'},page:'数据集'}),projectId:()=> 'p1',notify(){},
+    fetchImpl:async(url,options={})=>{
+      const method=options.method||'GET';
+      requests.push([method,url]);
+      if(url.endsWith('/import/jobs'))return Response.json({items:[]});
+      if(url.endsWith('/datasets/default/import/uploads'))return new Promise(resolve=>{resolveCreate=resolve});
+      throw new Error(`unexpected ${method} ${url}`);
+    },
+  });
+  const xhrBefore=globalThis.XMLHttpRequest;
+  globalThis.XMLHttpRequest=class{constructor(){throw new Error('cancelled temporary reselect must not send PUT')}};
+  try{
+    const file=new File([new Uint8Array([5,6,7,8])],'cancel-reselect.zip',{lastModified:1});
+    const task=runtime.uploadBatch({files:[file],value:'',externalView:true});
+    for(let i=0;i<100&&!resolveCreate;i++)await new Promise(resolve=>setTimeout(resolve,2));
+    assert.equal(typeof resolveCreate,'function');
+    const local=upserts.find(row=>String(row.id||'').startsWith('zip:local-'));
+    assert.equal(runtime.cancelQueuedUpload(local.id),true);
+    resolveCreate(Response.json({ok:true,upload_id:'old-worker',part_size:8,completed_parts:[],total_parts:1,status:'uploading',job:existingJob}));
+    await task;
+    assert.equal(requests.some(([,u])=>u.includes('/old-worker/cancel')),false);
+    assert.equal(requests.some(([m,u])=>m==='POST'&&u.endsWith('/complete')),false);
+    assert.ok(removes.includes(String(local.id)));
+  }finally{
+    runtime.destroy();
+    globalThis.XMLHttpRequest=xhrBefore;
+    Object.assign(globalThis,previous);
+  }
+});
+
 test('ZIP deep links read the original job with optional legacy presentation',async()=>{
   const previous={window:globalThis.window,document:globalThis.document};
   const methods=[],modalCalls=[],notices=[];

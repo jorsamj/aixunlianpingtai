@@ -243,12 +243,20 @@ export function zipBatchDuplicateKey(fingerprint) {
   return `${version}:${parts.join(':')}:${size}:${digest}`;
 }
 
-export async function createZipUploadSession(projectId,file,{fetchImpl=globalThis.fetch,expectedUploadId='',algorithmId='',sampleClassification=false,impactRequired=false}={}) {
+export async function createZipUploadSession(projectId,file,{fetchImpl=globalThis.fetch,expectedUploadId='',algorithmId='',sampleClassification=false,impactRequired=false,folderConfirmation=true}={}) {
   const fingerprint=await zipFingerprint(file);
   return json(await fetchImpl(`/api/v19/projects/${encodeURIComponent(String(projectId))}/datasets/default/import/uploads`,{
     method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({file_name:file.name,file_size:file.size,fingerprint,part_size:8*1024*1024,resume_upload_id:expectedUploadId||'',...(algorithmId?{algorithm_id:algorithmId}:sampleClassification?{sample_classification:true}:{folder_confirmation:true,...(impactRequired?{signed_impact:true}:{})})}),
+    body:JSON.stringify({file_name:file.name,file_size:file.size,fingerprint,part_size:8*1024*1024,resume_upload_id:expectedUploadId||'',...(algorithmId?{algorithm_id:algorithmId}:sampleClassification?{sample_classification:true}:folderConfirmation?{folder_confirmation:true,...(impactRequired?{signed_impact:true}:{})}:{})}),
   }));
+}
+
+export function zipSessionReadOnlyJob(session) {
+  const job = session?.job;
+  if (!job || typeof job !== 'object' || !job.id) return null;
+  const state = String(job.status || '').trim().toLowerCase();
+  if (!state || state === 'uploading' || state === 'paused') return null;
+  return job;
 }
 
 function uploadZipPartXHR(projectId,uploadId,part,file,{onTransfer=()=>{},xhrFactory=()=>new XMLHttpRequest(),control=null}={}) {
@@ -274,6 +282,8 @@ export async function uploadZipMultipartJob(projectId,file,{onTransfer=()=>{},on
   const session=prefetchedSession||await createZipUploadSession(projectId,file,{fetchImpl,expectedUploadId:control?.expectedUploadId||''});
   const uploadId=String(session.upload_id||'');
   if(!uploadId)throw new Error('服务器未返回 ZIP 上传会话 ID');
+  const existingJob=zipSessionReadOnlyJob(session);
+  if(existingJob)return existingJob;
   onSession(session);
   if(control?.state&&control.state!=='active')throw new Error('ZIP 上传已暂停或取消');
   const plan=zipPartPlan(file.size,session.part_size,session.completed_parts);
@@ -1574,10 +1584,55 @@ export function installZipImportRuntime({getState=()=>({}),projectId=()=>getStat
     });
   }
   const resumeTransfer=(file,uploadId)=>uploadBatch({files:[file],value:'',externalView:true,resumeUploadId:String(uploadId||'')});
+  function uploadPurposeOptions(input,expectedUploadId,{batch=false}={}){
+    if(expectedUploadId){
+      const job=knownJobs.get(String(expectedUploadId));
+      if(job){
+        const hasPurpose=['upload_algorithm_id','upload_classification_requested','folder_confirmation_requested'].some(key=>Object.prototype.hasOwnProperty.call(job,key));
+        if(!hasPurpose)return {algorithmId:'',sampleClassification:false,folderConfirmation:false,impactRequired:false};
+        return {algorithmId:String(job.upload_algorithm_id||''),sampleClassification:Boolean(job.upload_classification_requested),folderConfirmation:Boolean(job.folder_confirmation_requested),impactRequired:Boolean(job.signed_impact_requested)};
+      }
+      return {algorithmId:'',sampleClassification:false,folderConfirmation:false,impactRequired:false};
+    }
+    return {algorithmId:String(input?.negativePoolAlgorithmId||''),sampleClassification:Boolean(input?.sampleClassification),folderConfirmation:true,impactRequired:batch};
+  }
+  async function handleExistingZipSession(project,controlOrNull,session,{entry=null}={}){
+    const existing=zipSessionReadOnlyJob(session);
+    if(!existing)return null;
+    const priorState=String(controlOrNull?.state||'');
+    if(entry){
+      batchTransfers.delete(entry.id);batchFiles.delete(entry.id);
+      window.UploadTaskCenterRuntime?.remove?.(`zip:${entry.id}`);
+      refreshQueuedUploadPositions();
+    }
+    if(priorState==='cancelled'||priorState==='paused')return null;
+    if(controlOrNull)controlOrNull.state='post-upload';
+    if(!isCurrentProject(project))return null;
+    knownJobs.set(String(existing.id),existing);
+    notify?.(String(existing.status||'').toLowerCase()==='selecting'?'该 ZIP 已上传，等待用途确认；已定位原任务':'该 ZIP 已上传并在后台处理，未重复上传；已定位原任务');
+    await reconcile('upload-existing').catch(()=>{});
+    if(isCurrentProject(project))open();
+    return existing;
+  }
   async function uploadInSlot(input,expectedUploadId='',releaseSlot=()=>{}){
     const file=input?.files?.[0];if(!file)return null;if(!/\.zip$/i.test(file.name||'')){notify?.('请选择 ZIP 压缩包');input.value='';return null}const project=pid();if(!project){notify?.('当前项目未加载，请刷新后重试');return null}resetProjectState(project);
     if(batchTransfers.get(String(expectedUploadId||''))?.state==='active')return notify?.('该 ZIP 正在上传，请勿重复提交');
     if(uploadControl?.state==='active')return notify?.('另一个 ZIP 正在恢复上传，请从任务中心查看');
+    let prefetchedSession;
+    try{
+      prefetchedSession=await createZipUploadSession(project,file,{fetchImpl,expectedUploadId:String(expectedUploadId||''),...uploadPurposeOptions(input,expectedUploadId)});
+    }catch(error){
+      if(isCurrentProject(project))notify?.(error?.message||error);
+      throw error;
+    }
+    if(pid()!==project)return null;
+    const existing=zipSessionReadOnlyJob(prefetchedSession);
+    if(existing){
+      return handleExistingZipSession(project,null,prefetchedSession);
+    }
+    const prefetchedId=String(prefetchedSession?.upload_id||'');
+    if(!prefetchedId)throw new Error('服务器未返回 ZIP 上传会话 ID');
+    if(expectedUploadId&&prefetchedId!==String(expectedUploadId))throw new Error('原 ZIP 身份未匹配历史会话，已阻止向新会话发送数据；请确认文件名、大小和修改时间');
     const control=trackTransferStop({state:'active',project,externalView:Boolean(input.externalView),xhrs:new Set(),uploadId:'',file,expectedUploadId});
     uploadControl=control;resumeFile=file;
     let multipartTaskId='';uploading={progress:0,message:'准备上传',uploadId:''};
@@ -1594,7 +1649,7 @@ export function installZipImportRuntime({getState=()=>({}),projectId=()=>getStat
     }else if(!control.externalView)open();
     render();
     try{
-      const response=await uploadZipMultipartJob(project,file,{fetchImpl,control,onSession:session=>{multipartTaskId=String(session.upload_id||'');if(expectedUploadId&&multipartTaskId!==expectedUploadId)throw new Error('原 ZIP 身份未匹配历史会话，已阻止向新会话发送数据；请确认文件名、大小和修改时间');control.uploadId=multipartTaskId;publishTransfer('session',control);if(!isCurrentProject(project))return;const resumedUpload=Math.max(0,Math.min(100,Number(session.upload_progress)||0));uploading={...uploading,uploadId:multipartTaskId,progress:resumedUpload};window.UploadTaskCenterRuntime?.upsert?.({id:`zip:${session.upload_id}`,kind:'zip',title:file.name,status:'UPLOADING',progress:resumedUpload,stage:'正在上传 ZIP',detail:`已完成 ${(session.completed_parts||[]).length}/${session.total_parts||0} 个分片`,serverUrl:`/api/v19/projects/${encodeURIComponent(project)}/import/jobs/${encodeURIComponent(String(session.upload_id))}`,browserTransfer:true,resumeRequired:false,pollOwner:'zip-import-runtime'})},onTransfer:e=>{publishTransfer('progress',control,e);if(control.state!=='active'||!uploading||!isCurrentProject(project))return;const networkPercent=Math.round(e.ratio*1000)/10;uploading={...uploading,progress:networkPercent,message:`${e.retrying?'分片传输中断，按实际字节重算 · ':''}网络上传 ${networkPercent}% · ${bytes(e.loaded)} / ${bytes(e.total)}`};window.UploadTaskCenterRuntime?.upsert?.({id:`zip:${multipartTaskId}`,kind:'zip',title:file.name,status:'UPLOADING',progress:networkPercent,stage:'正在上传 ZIP',detail:uploading.message,browserTransfer:true,resumeRequired:false,pollOwner:'zip-import-runtime'});render()},onPhase:phase=>{releaseSlot();publishTransfer('processing',control,phase);if(!isCurrentProject(project))return;uploading={...uploading,progress:100,processing:true,message:phase.message};window.UploadTaskCenterRuntime?.upsert?.({id:`zip:${multipartTaskId}`,kind:'zip',title:file.name,status:'MERGING',progress:null,stage:phase.stage,detail:phase.message,browserTransfer:false,resumeRequired:false,pollOwner:'zip-import-runtime'});render()}});if(isCurrentProject(project)){uploading=null;resumeFile=null}if(uploadControl===control)uploadControl=null;
+      const response=await uploadZipMultipartJob(project,file,{fetchImpl,control,session:prefetchedSession,onSession:session=>{multipartTaskId=String(session.upload_id||'');if(expectedUploadId&&multipartTaskId!==expectedUploadId)throw new Error('原 ZIP 身份未匹配历史会话，已阻止向新会话发送数据；请确认文件名、大小和修改时间');control.uploadId=multipartTaskId;publishTransfer('session',control);if(!isCurrentProject(project))return;const resumedUpload=Math.max(0,Math.min(100,Number(session.upload_progress)||0));uploading={...uploading,uploadId:multipartTaskId,progress:resumedUpload};window.UploadTaskCenterRuntime?.upsert?.({id:`zip:${session.upload_id}`,kind:'zip',title:file.name,status:'UPLOADING',progress:resumedUpload,stage:'正在上传 ZIP',detail:`已完成 ${(session.completed_parts||[]).length}/${session.total_parts||0} 个分片`,serverUrl:`/api/v19/projects/${encodeURIComponent(project)}/import/jobs/${encodeURIComponent(String(session.upload_id))}`,browserTransfer:true,resumeRequired:false,pollOwner:'zip-import-runtime'})},onTransfer:e=>{publishTransfer('progress',control,e);if(control.state!=='active'||!uploading||!isCurrentProject(project))return;const networkPercent=Math.round(e.ratio*1000)/10;uploading={...uploading,progress:networkPercent,message:`${e.retrying?'分片传输中断，按实际字节重算 · ':''}网络上传 ${networkPercent}% · ${bytes(e.loaded)} / ${bytes(e.total)}`};window.UploadTaskCenterRuntime?.upsert?.({id:`zip:${multipartTaskId}`,kind:'zip',title:file.name,status:'UPLOADING',progress:networkPercent,stage:'正在上传 ZIP',detail:uploading.message,browserTransfer:true,resumeRequired:false,pollOwner:'zip-import-runtime'});render()},onPhase:phase=>{releaseSlot();publishTransfer('processing',control,phase);if(!isCurrentProject(project))return;uploading={...uploading,progress:100,processing:true,message:phase.message};window.UploadTaskCenterRuntime?.upsert?.({id:`zip:${multipartTaskId}`,kind:'zip',title:file.name,status:'MERGING',progress:null,stage:phase.stage,detail:phase.message,browserTransfer:false,resumeRequired:false,pollOwner:'zip-import-runtime'});render()}});if(isCurrentProject(project)){uploading=null;resumeFile=null}if(uploadControl===control)uploadControl=null;
       if(!isCurrentProject(project))return response;
       if(!response.id)throw new Error('ZIP交付身份不完整，请从任务中心核验');
       publishTransfer('success',control,{jobId:String(response.id),response});
@@ -1688,7 +1743,9 @@ export function installZipImportRuntime({getState=()=>({}),projectId=()=>getStat
         if(fingerprintRow?.duplicateOf){failLocalUpload(entry,'本批次已选择内容相同的 ZIP 文件');return null}
         let item=null;
         try{
-            const session=await createZipUploadSession(project,file,{fetchImpl,expectedUploadId:String(input.resumeUploadId||''),algorithmId:String(input.negativePoolAlgorithmId||''),sampleClassification:Boolean(input.sampleClassification),impactRequired:true});
+            const session=await createZipUploadSession(project,file,{fetchImpl,expectedUploadId:String(input.resumeUploadId||''),...uploadPurposeOptions(input,String(input.resumeUploadId||''),{batch:true})});
+            const existing=zipSessionReadOnlyJob(session);
+            if(existing)return handleExistingZipSession(project,control,session,{entry});
             const id=String(session.upload_id||'');
             if(!id)throw new Error('服务器未返回 ZIP 上传会话 ID');
             if(input.resumeUploadId&&id!==String(input.resumeUploadId))throw new Error('原ZIP身份未匹配历史会话，未发送任何分片');

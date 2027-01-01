@@ -175,19 +175,115 @@ class MaterialIngestionService:
             self.dependencies._v19_write_job_locked(project_id, job)
             return self.v19_public_job(project_id, self.dependencies.v19_read_job(project_id, job_id))
 
-    def v19_create_multipart_upload(self, project_id: str, dataset_id: str, payload: V19MultipartUploadReq):
-        self.dependencies.get_project(project_id)
-        if payload.algorithm_id and not any(str(row.get('id')) == payload.algorithm_id for row in self.dependencies.list_algorithms_internal(project_id)):
-            raise HTTPException(422, detail='目标算法不存在，请刷新负样本池')
-        filename = self.dependencies.safe_filename(payload.file_name or "dataset.zip")
-        if Path(filename).suffix.lower() != ".zip":
-            raise HTTPException(status_code=400, detail="文件类型不支持：请上传 .zip 压缩包。")
-        repository = self.dependencies._v19_multipart_repository(project_id)
-        if payload.resume_upload_id:
-            # An explicit resume must never create a new empty task on a file mismatch.
+    def _v19_multipart_purpose_from_payload(self, payload: V19MultipartUploadReq):
+        algorithm_id = str(payload.algorithm_id or '').strip()
+        return (
+            algorithm_id,
+            bool(payload.sample_classification) and not algorithm_id,
+            bool(payload.folder_confirmation) and not algorithm_id,
+        )
+
+    def _v19_multipart_job_purpose(self, job: Mapping[str, Any]):
+        if not isinstance(job, Mapping):
+            return None
+        if not any(key in job for key in (
+            'upload_algorithm_id', 'upload_classification_requested', 'folder_confirmation_requested',
+        )):
+            return 'legacy'
+        return (
+            str(job.get('upload_algorithm_id') or '').strip(),
+            bool(job.get('upload_classification_requested')),
+            bool(job.get('folder_confirmation_requested')),
+        )
+
+    def _v19_read_multipart_job(self, project_id: str, upload_id: str):
+        job_file = Path(self.dependencies.v19_job_file(project_id, upload_id))
+        if not job_file.is_file():
+            return None
+        try:
+            job = self.dependencies.read_json(job_file, {})
+        except Exception:
+            return None
+        if not isinstance(job, dict) or not job or str(job.get('id') or '') != str(upload_id):
+            return None
+        return job
+
+    def _v19_multipart_job_state(self, job: Mapping[str, Any], session: Mapping[str, Any]) -> str:
+        status = str(job.get('status') or '').strip().lower()
+        session_status = str(session.get('status') or '').strip().lower()
+        if job.get('cancel_requested'):
+            return 'inactive'
+        if str(job.get('finalize_execution_owner') or '') or status in {
+            'merging', 'validating', 'selecting', 'queued', 'waiting', 'running',
+        }:
+            return 'delegated'
+        if status in {'uploading', 'paused'} and session_status in {'uploading', 'paused'}:
+            return 'resumable'
+        return 'inactive'
+
+    def _v19_multipart_resume_blocker(
+        self, job: Mapping[str, Any], session: Mapping[str, Any],
+        payload: V19MultipartUploadReq, request_purpose, upload_id: str,
+    ) -> str:
+        job_purpose = self._v19_multipart_job_purpose(job)
+        if job_purpose == 'legacy':
+            if request_purpose != ('', False, False):
+                return '历史 ZIP 任务用途未记录，已拒绝按不同用途恢复'
+        elif job_purpose != request_purpose:
+            frozen = str(job.get('upload_algorithm_id') or '')
+            if payload.algorithm_id and frozen and frozen != payload.algorithm_id:
+                return 'ZIP 目标算法已冻结，不能切换算法续传'
+            if job.get('folder_confirmation_requested') and payload.algorithm_id:
+                return '文件夹确认任务不绑定算法'
+            return 'ZIP 上传用途与原任务不一致，已拒绝恢复上传'
+        if str(job.get('upload_session_id') or upload_id) != str(upload_id):
+            return 'ZIP 上传会话身份不一致'
+        if job.get('cancel_requested'):
+            return 'ZIP 任务正在取消，不能恢复上传'
+        if str(job.get('finalize_execution_owner') or '') or str(job.get('status') or '').strip().lower() not in {
+            'uploading', 'paused',
+        }:
+            return 'ZIP 任务已进入处理阶段或已结束，不能恢复上传'
+        if str(session.get('status') or '') not in {'uploading', 'paused'}:
+            return 'ZIP 上传会话已进入合并或已结束，不能恢复上传'
+        return ''
+
+    def _v19_multipart_new_job(
+        self, project_id: str, dataset_id: str, payload: V19MultipartUploadReq,
+        filename: str, session: Mapping[str, Any], job_id: str,
+    ) -> Dict[str, Any]:
+        algorithm_id = str(payload.algorithm_id or '').strip()
+        job = {
+            "id": job_id, "project_id": project_id, "dataset_id": dataset_id,
+            "batch_id": job_id, "file_name": filename,
+            "folder_confirmation_requested": bool(payload.folder_confirmation and not algorithm_id),
+            # The modern multipart admission owns this marker. Older
+            # persisted sessions are read as they were originally created.
+            "signed_impact_requested": bool(payload.folder_confirmation and not algorithm_id),
+            "upload_classification_requested": bool(payload.sample_classification) and not algorithm_id,
+            "file_size_mb": round(int(payload.file_size) / 1024 / 1024, 2),
+            "uploaded_bytes": int(session.get("received_bytes") or 0),
+            "upload_progress": float(session.get("upload_progress") or 0),
+            "status": "uploading", "stage": "正在上传 ZIP", "progress": 0,
+            "phase": "UPLOAD", "phase_completed": int(session.get("received_bytes") or 0),
+            "phase_total": int(payload.file_size), "phase_unit": "bytes",
+            "message": "分片上传已创建，可断点续传",
+            "upload_session_id": job_id, "total_parts": int(session.get("total_parts") or 0),
+            "created_at": self.dependencies.now_iso(), "updated_at": self.dependencies.now_iso(),
+        }
+        if algorithm_id:
+            job["upload_algorithm_id"] = algorithm_id
+        return job
+
+    def _v19_resume_multipart_upload(
+        self, project_id: str, dataset_id: str, payload: V19MultipartUploadReq,
+        filename: str, repository, upload_id: str,
+    ):
+        request_purpose = self._v19_multipart_purpose_from_payload(payload)
+        with self.dependencies._v19_stop_fence(project_id, upload_id):
             try:
-                previous = repository.get(payload.resume_upload_id)
-            except FileNotFoundError as error:
+                previous = repository.get(upload_id)
+            except (FileNotFoundError, ValueError) as error:
                 raise HTTPException(status_code=409, detail="原 ZIP 上传会话已失效，请重新选择上传") from error
             if (
                 str(previous.get("fingerprint") or "") != str(payload.fingerprint or "")
@@ -197,100 +293,192 @@ class MaterialIngestionService:
                 or str(previous.get("status") or "") not in {"uploading", "paused"}
             ):
                 raise HTTPException(status_code=409, detail="ZIP 文件身份与原上传会话不一致，已拒绝创建新任务")
-        try:
-            session = repository.create_or_resume(
-                dataset_id=dataset_id, file_name=filename, file_size=int(payload.file_size),
-                fingerprint=str(payload.fingerprint or ""), part_size=int(payload.part_size or 0),
-            )
-        except ValueError as error:
-            raise HTTPException(status_code=422, detail=str(error)) from error
-        job_id = str(session["upload_id"])
-        current = self.dependencies.read_json(self.dependencies.v19_job_file(project_id, job_id), {})
-        if not isinstance(current, dict) or not current:
-            current = {
-                "id": job_id, "project_id": project_id, "dataset_id": dataset_id,
-                "batch_id": job_id, "file_name": filename,
-                "folder_confirmation_requested": payload.folder_confirmation and not payload.algorithm_id,
-                # The modern multipart admission owns this marker. Older
-                # persisted sessions are read as they were originally created.
-                "signed_impact_requested": bool(payload.folder_confirmation and not payload.algorithm_id),
-                "upload_classification_requested": bool(payload.sample_classification) and not payload.algorithm_id,
-                "file_size_mb": round(int(payload.file_size) / 1024 / 1024, 2),
-                "uploaded_bytes": int(session.get("received_bytes") or 0),
-                "upload_progress": float(session.get("upload_progress") or 0),
-                "status": "uploading", "stage": "正在上传 ZIP", "progress": 0,
-                "phase": "UPLOAD", "phase_completed": int(session.get("received_bytes") or 0),
-                "phase_total": int(payload.file_size), "phase_unit": "bytes",
-                "message": "分片上传已创建，可断点续传",
-                "upload_session_id": job_id, "total_parts": int(session.get("total_parts") or 0),
-                "created_at": self.dependencies.now_iso(), "updated_at": self.dependencies.now_iso(),
-            }
-        else:
-            current.update({
+            current = self._v19_read_multipart_job(project_id, upload_id)
+            if not current:
+                raise HTTPException(status_code=409, detail="原 ZIP 上传任务不存在，已拒绝恢复")
+            blocker = self._v19_multipart_resume_blocker(current, previous, payload, request_purpose, upload_id)
+            if blocker:
+                raise HTTPException(status_code=409, detail=blocker)
+            updated = dict(current)
+            updated.update({
                 "status": "uploading", "stage": "正在上传 ZIP",
-                "uploaded_bytes": int(session.get("received_bytes") or 0),
-                "upload_progress": float(session.get("upload_progress") or 0),
-                "phase": "UPLOAD", "phase_completed": int(session.get("received_bytes") or 0),
-                "phase_total": int(payload.file_size), "phase_unit": "bytes",
-                "message": f"继续上传：已完成 {len(session.get('completed_parts') or [])}/{int(session.get('total_parts') or 0)} 个分片",
+                "uploaded_bytes": int(previous.get("received_bytes") or 0),
+                "upload_progress": float(previous.get("upload_progress") or 0),
+                "phase": "UPLOAD", "phase_completed": int(previous.get("received_bytes") or 0),
+                "phase_total": int(previous.get("file_size") or payload.file_size), "phase_unit": "bytes",
+                "message": f"继续上传：已完成 {len(previous.get('completed_parts') or [])}/{int(previous.get('total_parts') or 0)} 个分片",
                 "updated_at": self.dependencies.now_iso(),
             })
-        frozen_algorithm = str(current.get('upload_algorithm_id') or '')
-        if payload.algorithm_id and frozen_algorithm and frozen_algorithm != payload.algorithm_id:
-            raise HTTPException(409, detail='ZIP 目标算法已冻结，不能切换算法续传')
-        if payload.algorithm_id:
-            if current.get('folder_confirmation_requested'):
-                raise HTTPException(409, detail='文件夹确认任务不绑定算法')
-            current['upload_algorithm_id'] = payload.algorithm_id
-        elif payload.sample_classification:
-            current['upload_classification_requested'] = True
-        self.dependencies.v19_write_job(project_id, current)
-        return {"ok": True, **session, "job": self.v19_public_job(project_id, current, image_limit=0)}
+            try:
+                session = repository.resume_session(upload_id)
+            except (FileNotFoundError, ValueError) as error:
+                raise HTTPException(status_code=409, detail=str(error)) from error
+            try:
+                self.dependencies.v19_write_job(project_id, updated)
+            except Exception:
+                try:
+                    repository.restore_session_state(upload_id, previous)
+                except Exception:
+                    pass
+                raise
+            return {
+                "ok": True, **session,
+                "job": self.v19_public_job(
+                    project_id, self.dependencies.v19_read_job(project_id, upload_id), image_limit=0,
+                ),
+            }
+
+    def v19_create_multipart_upload(self, project_id: str, dataset_id: str, payload: V19MultipartUploadReq):
+        self.dependencies.get_project(project_id)
+        algorithm_id = str(payload.algorithm_id or '').strip()
+        if algorithm_id and not any(str(row.get('id')) == algorithm_id for row in self.dependencies.list_algorithms_internal(project_id)):
+            raise HTTPException(422, detail='目标算法不存在，请刷新负样本池')
+        filename = self.dependencies.safe_filename(payload.file_name or "dataset.zip")
+        if Path(filename).suffix.lower() != ".zip":
+            raise HTTPException(status_code=400, detail="文件类型不支持：请上传 .zip 压缩包。")
+        repository = self.dependencies._v19_multipart_repository(project_id)
+        if payload.resume_upload_id:
+            return self._v19_resume_multipart_upload(
+                project_id, dataset_id, payload, filename, repository, str(payload.resume_upload_id),
+            )
+        request_purpose = self._v19_multipart_purpose_from_payload(payload)
+        for _attempt in range(3):
+            resume_id = ''
+            with repository.lock:
+                candidates = repository.find_by_identity(
+                    dataset_id=dataset_id, file_name=filename,
+                    file_size=int(payload.file_size), fingerprint=str(payload.fingerprint or ""),
+                )
+                resumable = []
+                delegated = []
+                for session in candidates:
+                    candidate_id = str(session.get("upload_id") or "")
+                    job = self._v19_read_multipart_job(project_id, candidate_id)
+                    if not job:
+                        continue
+                    if self._v19_multipart_job_purpose(job) != request_purpose:
+                        continue
+                    state = self._v19_multipart_job_state(job, session)
+                    if state == 'resumable':
+                        resumable.append((candidate_id, session, job))
+                    elif state == 'delegated':
+                        delegated.append((candidate_id, session, job))
+                if len(resumable) + len(delegated) > 1:
+                    raise HTTPException(status_code=409, detail='发现多个同用途 ZIP 任务，请从任务中心选择原任务继续')
+                if len(resumable) == 1:
+                    resume_id = resumable[0][0]
+                elif len(delegated) == 1:
+                    candidate_id, session, job = delegated[0]
+                    return {
+                        "ok": True, **session,
+                        "job": self.v19_public_job(project_id, job, image_limit=0),
+                    }
+                else:
+                    new_id = uuid.uuid4().hex[:16]
+                    try:
+                        session = repository.create_session(
+                            upload_id=new_id, dataset_id=dataset_id, file_name=filename,
+                            file_size=int(payload.file_size), fingerprint=str(payload.fingerprint or ""),
+                            part_size=int(payload.part_size or 0),
+                        )
+                    except ValueError as error:
+                        raise HTTPException(status_code=422, detail=str(error)) from error
+                    current = self._v19_multipart_new_job(
+                        project_id, dataset_id, payload, filename, session, new_id,
+                    )
+                    try:
+                        self.dependencies._v19_write_job_locked(project_id, current)
+                    except Exception:
+                        try:
+                            repository.discard(new_id)
+                        except Exception:
+                            pass
+                        raise
+                    return {
+                        "ok": True, **session,
+                        "job": self.v19_public_job(project_id, current, image_limit=0),
+                    }
+            if resume_id:
+                try:
+                    return self._v19_resume_multipart_upload(
+                        project_id, dataset_id, payload, filename, repository, resume_id,
+                    )
+                except HTTPException as error:
+                    # A concurrent request may have moved the candidate between
+                    # scanning and locking; rematch once before reporting conflict.
+                    if error.status_code == 409 and '不能恢复上传' in str(error.detail):
+                        continue
+                    raise
+        raise HTTPException(status_code=409, detail='ZIP 上传任务状态已变化，请重新选择文件或从任务中心查看原任务')
 
     async def v19_upload_multipart_part(self, project_id: str, upload_id: str, part_number: int, request: Request):
         self.dependencies.get_project(project_id)
         repository = self.dependencies._v19_multipart_repository(project_id)
-        try:
-            payload = await request.body()
-            result = repository.write_part(upload_id, part_number, BytesIO(payload))
-        except FileNotFoundError as error:
-            raise HTTPException(status_code=404, detail="ZIP 上传会话不存在") from error
-        except ValueError as error:
-            raise HTTPException(status_code=422, detail=str(error)) from error
-        job = self.dependencies.read_json(self.dependencies.v19_job_file(project_id, upload_id), {})
-        if isinstance(job, dict) and job and job.get("status") == "uploading" and result.get("status") == "uploading":
-            completed = len(result.get("completed_parts") or [])
-            total_parts = int(result.get("total_parts") or 0)
-            job.update({
-                "status": "uploading", "stage": "正在上传 ZIP",
-                "uploaded_bytes": int(result.get("received_bytes") or 0),
-                "upload_progress": float(result.get("upload_progress") or 0),
-                "phase": "UPLOAD",
-                "phase_completed": int(result.get("received_bytes") or 0),
-                "phase_total": int(result.get("file_size") or job.get("phase_total") or 0),
-                "phase_unit": "bytes",
-                "message": f"已完成 {completed}/{total_parts} 个分片",
-                "updated_at": self.dependencies.now_iso(),
-            })
-            self.dependencies.v19_write_job(project_id, job)
+        body = await request.body()
+        with self.dependencies._v19_stop_fence(project_id, upload_id):
+            job = self._v19_read_multipart_job(project_id, upload_id)
+            if job:
+                job_status = str(job.get("status") or "").strip().lower()
+                if job_status == "paused":
+                    raise HTTPException(status_code=422, detail="multipart upload is paused or cancelled")
+                if (
+                    job.get("cancel_requested")
+                    or str(job.get("finalize_execution_owner") or "")
+                    or job_status != "uploading"
+                ):
+                    raise HTTPException(status_code=409, detail="ZIP 任务已进入处理阶段或已结束，不能继续上传分片")
+                try:
+                    session_state = repository.get(upload_id)
+                except (FileNotFoundError, ValueError) as error:
+                    raise HTTPException(status_code=409, detail="ZIP 上传会话已进入合并或已结束，不能继续上传分片") from error
+                if str(session_state.get("status") or "") == "paused":
+                    raise HTTPException(status_code=422, detail="multipart upload is paused or cancelled")
+                if str(session_state.get("status") or "") != "uploading":
+                    raise HTTPException(status_code=409, detail="ZIP 上传会话已进入合并或已结束，不能继续上传分片")
+            try:
+                result = repository.write_part(upload_id, part_number, BytesIO(body))
+            except FileNotFoundError as error:
+                raise HTTPException(status_code=404, detail="ZIP 上传会话不存在") from error
+            except ValueError as error:
+                raise HTTPException(status_code=422, detail=str(error)) from error
+            job = self._v19_read_multipart_job(project_id, upload_id)
+            if isinstance(job, dict) and job and job.get("status") == "uploading" and result.get("status") == "uploading":
+                completed = len(result.get("completed_parts") or [])
+                total_parts = int(result.get("total_parts") or 0)
+                job.update({
+                    "status": "uploading", "stage": "正在上传 ZIP",
+                    "uploaded_bytes": int(result.get("received_bytes") or 0),
+                    "upload_progress": float(result.get("upload_progress") or 0),
+                    "phase": "UPLOAD",
+                    "phase_completed": int(result.get("received_bytes") or 0),
+                    "phase_total": int(result.get("file_size") or job.get("phase_total") or 0),
+                    "phase_unit": "bytes",
+                    "message": f"已完成 {completed}/{total_parts} 个分片",
+                    "updated_at": self.dependencies.now_iso(),
+                })
+                self.dependencies.v19_write_job(project_id, job)
         return {"ok": True, **result}
 
     def v19_pause_multipart_upload(self, project_id: str, upload_id: str):
         self.dependencies.get_project(project_id)
-        job = self.dependencies.v19_read_job(project_id, upload_id)
-        if str(job.get("status") or "") not in {"uploading", "paused"}:
-            raise HTTPException(status_code=409, detail="已进入合并或正式导入阶段，不能暂停上传")
-        try:
-            session = self.dependencies._v19_multipart_repository(project_id).pause(upload_id)
-        except (FileNotFoundError, ValueError) as error:
-            raise HTTPException(status_code=409, detail=str(error)) from error
-        self.dependencies.v19_update_job(
-            project_id, upload_id, status="paused", stage="已暂停，等待继续上传",
-            phase="UPLOAD", uploaded_bytes=int(session.get("received_bytes") or 0),
-            upload_progress=float(session.get("upload_progress") or 0),
-            phase_completed=int(session.get("received_bytes") or 0),
-            message=f"已暂停，保存 {len(session.get('completed_parts') or [])}/{session.get('total_parts')} 个分片",
-        )
+        with self.dependencies._v19_stop_fence(project_id, upload_id):
+            job = self.dependencies.v19_read_job(project_id, upload_id)
+            status = str(job.get("status") or "")
+            if status not in {"uploading", "paused"}:
+                raise HTTPException(status_code=409, detail="已进入合并或正式导入阶段，不能暂停上传")
+            if job.get("cancel_requested") or str(job.get("finalize_execution_owner") or ""):
+                raise HTTPException(status_code=409, detail="ZIP 任务正在取消或已进入合并阶段，不能暂停上传")
+            try:
+                session = self.dependencies._v19_multipart_repository(project_id).pause(upload_id)
+            except (FileNotFoundError, ValueError) as error:
+                raise HTTPException(status_code=409, detail=str(error)) from error
+            self.dependencies.v19_update_job(
+                project_id, upload_id, status="paused", stage="已暂停，等待继续上传",
+                phase="UPLOAD", uploaded_bytes=int(session.get("received_bytes") or 0),
+                upload_progress=float(session.get("upload_progress") or 0),
+                phase_completed=int(session.get("received_bytes") or 0),
+                message=f"已暂停，保存 {len(session.get('completed_parts') or [])}/{session.get('total_parts')} 个分片",
+            )
         return {"ok": True, **session}
 
     def v19_cancel_multipart_upload(self, project_id: str, upload_id: str):

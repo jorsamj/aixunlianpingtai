@@ -113,6 +113,26 @@ test('prefetched native ZIP session is not created twice before multipart transf
   assert.deepEqual(sent,['/api/v19/projects/project/import/uploads/prefetched/parts/0']);
 });
 
+test('delegated prefetched session is returned read-only without PUT complete or upload events', async () => {
+  const {uploadZipMultipartJob, zipSessionReadOnlyJob}=await import('../../static/modules/zip-import-runtime.js');
+  const file=new Blob([Uint8Array.from({length:4},(_,i)=>i)]);
+  Object.defineProperty(file,'name',{value:'delegated.zip'});
+  let puts=0, completes=0, sessions=0;
+  const xhrFactory=()=>{puts++;throw new Error('delegated session must not send a part')};
+  const fetchImpl=async url=>{if(url.includes('/complete'))completes++;return Response.json({})};
+  const session={upload_id:'existing-worker',part_size:8,completed_parts:[0],total_parts:1,
+    status:'uploading',job:{id:'existing-worker',status:'merging'}};
+  assert.equal(zipSessionReadOnlyJob(session)?.id,'existing-worker');
+  assert.equal(zipSessionReadOnlyJob({upload_id:'x',job:{id:'x',status:'uploading'}}),null);
+  assert.equal(zipSessionReadOnlyJob({upload_id:'x',job:{id:'x',status:'paused'}}),null);
+  const result=await uploadZipMultipartJob('project',file,{fetchImpl,xhrFactory,session,onSession:()=>sessions++});
+  assert.equal(result.id,'existing-worker');
+  assert.equal(result.status,'merging');
+  assert.equal(puts,0);
+  assert.equal(completes,0);
+  assert.equal(sessions,0);
+});
+
 test('ZIP complete lost response recovers using the same durable job id without a second complete POST', async () => {
   const {completeZipUpload}=await import('../../static/modules/zip-import-runtime.js');
   const requests=[];

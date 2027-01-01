@@ -266,6 +266,102 @@ class ZipMultipartRepository:
             _atomic_json(self._meta_path(upload_id), meta)
             return {**self._public(meta), 'cleanup': cleanup}
 
+    def find_by_identity(
+        self,
+        *,
+        dataset_id: str,
+        file_name: str,
+        file_size: int,
+        fingerprint: str,
+    ) -> list[dict[str, Any]]:
+        """Read matching sessions without mutating metadata or TTL."""
+        size = int(file_size)
+        fingerprint = str(fingerprint or '').strip()
+        if not fingerprint:
+            return []
+        rows: list[dict[str, Any]] = []
+        with self.lock:
+            for meta_path in self.root.glob('*/upload.json'):
+                try:
+                    meta = json.loads(meta_path.read_text(encoding='utf-8'))
+                except (OSError, json.JSONDecodeError):
+                    continue
+                if not isinstance(meta, dict):
+                    continue
+                if (
+                    str(meta.get('fingerprint') or '') == fingerprint
+                    and str(meta.get('dataset_id') or '') == str(dataset_id)
+                    and str(meta.get('file_name') or '') == str(file_name)
+                    and int(meta.get('file_size') or 0) == size
+                    and str(meta.get('status') or '') != 'cancelled'
+                    and not self._expired(meta, meta_path)
+                ):
+                    rows.append(self._public(meta))
+        rows.sort(key=lambda row: (str(row.get('created_at') or ''), str(row.get('upload_id') or '')))
+        return rows
+
+    def create_session(
+        self,
+        *,
+        upload_id: str,
+        dataset_id: str,
+        file_name: str,
+        file_size: int,
+        fingerprint: str = '',
+        part_size: int | None = None,
+    ) -> dict[str, Any]:
+        """Create one session with a caller-chosen id while the caller already
+        holds the repository lock (FileLock is reentrant for the same instance)."""
+        size = int(file_size)
+        if size <= 0:
+            raise ValueError('ZIP file is empty')
+        upload_id = str(upload_id or '').strip()
+        if not upload_id:
+            raise ValueError('ZIP upload id is required')
+        part = _safe_part_size(part_size)
+        with self.lock:
+            if self._meta_path(upload_id).exists() or self._dir(upload_id).exists():
+                raise ValueError('ZIP upload id already exists')
+            now = _utc_now()
+            meta = {
+                'upload_id': upload_id,
+                'dataset_id': str(dataset_id or 'default'),
+                'file_name': str(file_name),
+                'file_size': size,
+                'part_size': part,
+                'total_parts': int(math.ceil(size / part)),
+                'fingerprint': str(fingerprint or '').strip(),
+                'status': 'uploading',
+                'created_at': _iso(now),
+            }
+            self._touch(meta, now=now)
+            self._dir(upload_id).mkdir(parents=True, exist_ok=True)
+            _atomic_json(self._meta_path(upload_id), meta)
+            return self._public(meta)
+
+    def resume_session(self, upload_id: str) -> dict[str, Any]:
+        """Atomically turn one paused/uploading session back to uploading."""
+        with self.lock:
+            meta = self._read(upload_id)
+            if self._expired(meta, self._meta_path(upload_id)):
+                self._remove_upload_dir(self._dir(upload_id))
+                raise FileNotFoundError(upload_id)
+            if meta.get('status') not in {'uploading', 'paused'}:
+                raise ValueError('ZIP upload cannot be resumed after finalization or cancellation')
+            meta['status'] = 'uploading'
+            self._touch(meta)
+            _atomic_json(self._meta_path(upload_id), meta)
+            return self._public(meta)
+
+    def restore_session_state(self, upload_id: str, previous: dict[str, Any]) -> None:
+        """Best-effort rollback of metadata after a failed paired job write."""
+        with self.lock:
+            meta = self._read(upload_id)
+            for key in ('status', 'updated_at', 'expires_at', 'ttl_seconds'):
+                if key in previous:
+                    meta[key] = previous[key]
+            _atomic_json(self._meta_path(upload_id), meta)
+
     def pause(self, upload_id: str) -> dict[str, Any]:
         with self.lock:
             meta = self._read(upload_id)
