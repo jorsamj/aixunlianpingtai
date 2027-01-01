@@ -546,8 +546,10 @@ export async function submitNativeTraining(options: NativeTrainingSubmission) {
   }
 
   let fresh = await loadTrainingAsset(projectId, asset.id, signal);
+  const observedIdentityAssets = [fresh];
   if (String(fresh.source_type).toUpperCase() === 'EXTERNAL' && String(fresh.provider_type).toUpperCase() === 'CHANG_LIAN') {
     fresh = (await checkTrainingPreflight(projectId, fresh.id, signal)).algorithm;
+    observedIdentityAssets.push(fresh);
   }
   ensureCurrent();
   let baseResolution: TrainingBaseResolution;
@@ -574,11 +576,15 @@ export async function submitNativeTraining(options: NativeTrainingSubmission) {
   if (expectedBaseIdentity.versionId !== base.versionId) {
     throw new Error('当前可训练版本已变化，请重新核对训练配置');
   }
-  const currentIdentity = trainingBaseIdentity(projectId, fresh.id, fresh, creationBase);
-  if ((expectedBaseIdentity.digest && currentIdentity.digest &&
-       expectedBaseIdentity.digest !== currentIdentity.digest) ||
-      (expectedBaseIdentity.weightId && currentIdentity.weightId &&
-       expectedBaseIdentity.weightId !== currentIdentity.weightId)) {
+  // A later read may omit identity fields that an earlier read already
+  // exposed. Never let an incomplete response overwrite a trusted change.
+  const observedIdentities = observedIdentityAssets.map(candidate =>
+    trainingBaseIdentity(projectId, fresh.id, candidate, creationBase));
+  if (observedIdentities.some(currentIdentity =>
+       (expectedBaseIdentity.digest && currentIdentity.digest &&
+        expectedBaseIdentity.digest !== currentIdentity.digest) ||
+       (expectedBaseIdentity.weightId && currentIdentity.weightId &&
+        expectedBaseIdentity.weightId !== currentIdentity.weightId))) {
     throw new Error('训练基座权重身份已变化，请重新核对训练配置');
   }
   validateTrainingDevice(draft, devices, target);

@@ -1267,12 +1267,15 @@ async function setupExternalPtTraining(page: Page) {
   digest: 'c'.repeat(64),
   weightId: 'weight-v1',
   versionId: 'v1',
+  sourceType: 'EXTERNAL_IMPORT',
   blocked: false,
   resolutionVersion: 'v1',
   resolutionAllowed: true,
   displayName: 'V1 正式PT',
   omitDigestOnPreflight: false,
   omitWeightOnPreflight: false,
+  omitDigestOnAsset: false,
+  omitWeightOnAsset: false,
  };
  const revision = {repository_revision:1,annotation_revision:1,usage_revision:1,negative_pool_revision:1,negative_confirmation_revision:1};
  const version = () => ({
@@ -1285,7 +1288,7 @@ async function setupExternalPtTraining(page: Page) {
  });
  const asset = () => ({
   id:'a',name:'新畅联外部算法',algorithm_type:'yolo_ultralytics',
-  source_type:'EXTERNAL_IMPORT',provider_type:'CHANG_LIAN',
+  source_type:state.sourceType,provider_type:'CHANG_LIAN',
   current_version_id:'v1',versions:[version()],
  });
  const resolution = () => state.resolutionAllowed
@@ -1312,7 +1315,15 @@ async function setupExternalPtTraining(page: Page) {
   if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'tester'}}});
   if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离项目'}]});
   if(path==='/api/projects/p/jobs')return route.fulfill({json:[]});
-  if(path.endsWith('/algorithms/a'))return route.fulfill({json:{ok:true,algorithm:asset()}});
+  if(path.endsWith('/algorithms/a')){
+   const assetSnapshot:any=asset();
+   if(state.omitDigestOnAsset||state.omitWeightOnAsset){
+    assetSnapshot.versions=assetSnapshot.versions.map((row:any)=>({...row,
+     ...(state.omitDigestOnAsset?{pretrained_sha256:undefined}:{}),
+     ...(state.omitWeightOnAsset?{pretrained_source_weight_id:undefined}:{})}));
+   }
+   return route.fulfill({json:{ok:true,algorithm:assetSnapshot}});
+  }
   if(path.endsWith('/base-resolution'))return route.fulfill({json:resolution()});
   if(path.endsWith('/training-preflight')){
    const preflightAsset:any=asset();
@@ -1452,6 +1463,74 @@ test('native training: imported verified PT submits through the formal base and 
  expect(state4.posts).toBe(0);
  await page4.screenshot({path:resolve('../artifacts/test-runs/cl-r4-external-pt-blocked.png'),animations:'disabled'});
  await page4.close();
+});
+
+test('native training: incomplete preflight cannot overwrite a trusted base identity change observed by the asset reload', async ({page}) => {
+ // Scenario A: page confirmed V1/A/W1; asset reload sees V1/B/W2; preflight omits both identity fields.
+ const pageA=await page.context().newPage();
+ const stateA=await setupExternalPtTraining(pageA);
+ stateA.sourceType='EXTERNAL';
+ await pageA.goto('/app/#/projects/p/training/create?algorithm=a');
+ await expect(pageA.locator('.base-card[aria-label="自动继承训练基座"]')).toContainText('V1 正式PT');
+ await pickExternalTrainingMaterials(pageA);
+ stateA.digest='b'.repeat(64);
+ stateA.weightId='weight-v2';
+ stateA.omitDigestOnPreflight=true;
+ stateA.omitWeightOnPreflight=true;
+ await pageA.getByRole('button',{name:'核验并创建训练',exact:true}).click();
+ await pageA.getByRole('button',{name:'确认核验并创建',exact:true}).click();
+ const confirmationA=pageA.getByRole('dialog',{name:'确认本次训练',exact:true});
+ await expect(confirmationA.getByRole('alert')).toContainText('训练基座权重身份已变化');
+ expect(stateA.posts).toBe(0);
+ await pageA.close();
+
+ // Scenario B: asset reload still matches the confirmed digest; missing preflight fields stay compatible.
+ const pageB=await page.context().newPage();
+ const stateB=await setupExternalPtTraining(pageB);
+ stateB.sourceType='EXTERNAL';
+ await pageB.goto('/app/#/projects/p/training/create?algorithm=a');
+ await expect(pageB.locator('.base-card[aria-label="自动继承训练基座"]')).toContainText('V1 正式PT');
+ await pickExternalTrainingMaterials(pageB);
+ stateB.omitDigestOnPreflight=true;
+ stateB.omitWeightOnPreflight=true;
+ await pageB.getByRole('button',{name:'核验并创建训练',exact:true}).click();
+ await pageB.getByRole('button',{name:'确认核验并创建',exact:true}).click();
+ await expect.poll(()=>stateB.posts).toBe(1);
+ expect(stateB.payloads[0]).toMatchObject({base_version_id:'v1',algorithm_asset_id:'a'});
+ await pageB.close();
+
+ // Scenario C: asset reload lacks identity fields but preflight explicitly returns the changed SHA.
+ const pageC=await page.context().newPage();
+ const stateC=await setupExternalPtTraining(pageC);
+ stateC.sourceType='EXTERNAL';
+ await pageC.goto('/app/#/projects/p/training/create?algorithm=a');
+ await expect(pageC.locator('.base-card[aria-label="自动继承训练基座"]')).toContainText('V1 正式PT');
+ await pickExternalTrainingMaterials(pageC);
+ stateC.omitDigestOnAsset=true;
+ stateC.omitWeightOnAsset=true;
+ stateC.digest='d'.repeat(64);
+ stateC.weightId='weight-v2';
+ await pageC.getByRole('button',{name:'核验并创建训练',exact:true}).click();
+ await pageC.getByRole('button',{name:'确认核验并创建',exact:true}).click();
+ const confirmationC=pageC.getByRole('dialog',{name:'确认本次训练',exact:true});
+ await expect(confirmationC.getByRole('alert')).toContainText('训练基座权重身份已变化');
+ expect(stateC.posts).toBe(0);
+ await pageC.close();
+
+ // Scenario D: every endpoint lacks trusted identity fields; the server formal base/freeze stays authoritative.
+ const pageD=await page.context().newPage();
+ const stateD=await setupExternalPtTraining(pageD);
+ stateD.sourceType='EXTERNAL';
+ stateD.digest='';
+ stateD.weightId='';
+ await pageD.goto('/app/#/projects/p/training/create?algorithm=a');
+ await expect(pageD.locator('.base-card[aria-label="自动继承训练基座"]')).toContainText('V1 正式PT');
+ await pickExternalTrainingMaterials(pageD);
+ await pageD.getByRole('button',{name:'核验并创建训练',exact:true}).click();
+ await pageD.getByRole('button',{name:'确认核验并创建',exact:true}).click();
+ await expect.poll(()=>stateD.posts).toBe(1);
+ expect(stateD.payloads[0]).toMatchObject({base_version_id:'v1',algorithm_asset_id:'a'});
+ await pageD.close();
 });
 
 test('native training: exact historical Train is rechecked and submitted by frozen reference', async ({page}) => {
