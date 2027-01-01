@@ -202,9 +202,9 @@ function recoveryStateLabel(state:string){
  return ({created:'已创建',in_progress:'仍在处理',unknown:'结果待确认',not_created:'未创建（需解除）',released:'已解除',deleted:'已删除'} as Record<string,string>)[state]||state;
 }
 function applyRecoveryResult(result:trainingApi.TrainingCreationRecoveryResult|null){
- if(!result)return;
- recoveryResult.value=result;
+ if(!result||result.receiptCurrent===false)return;
  if(result.state==='created'&&result.task){
+  recoveryResult.value=result;
   taskId.value=String(result.task.task_id||result.receipt.taskId);
   stage.value='created';
   finalConfirm.value=false;
@@ -212,15 +212,16 @@ function applyRecoveryResult(result:trainingApi.TrainingCreationRecoveryResult|n
   notice.value='';
   return;
  }
- if((result.state==='released'||result.state==='deleted')&&result.canClearPending){
+ if((result.state==='released'||result.state==='deleted')&&result.canClearPending&&result.receiptCleared){
   recoveryResult.value=null;
   taskId.value='';
   stage.value='idle';
   finalConfirm.value=false;
   error.value='';
-  notice.value=result.message||'原创建身份已解除，可重新确认创建。';
+  notice.value=result.message||(result.state==='deleted'?'原训练任务已删除，可重新确认创建。':'原创建身份已解除，可重新确认创建。');
   return;
  }
+ recoveryResult.value=result;
  stage.value='unknown';
  taskId.value=result.receipt.taskId;
  finalConfirm.value=false;
@@ -1196,7 +1197,7 @@ async function submit(){
  }catch(e){
   error.value=(e as Error).message;
   try{stage.value=trainingApi.pendingTrainingCreation(projectId,receiptScope)?'unknown':'idle';}catch(journalError){stage.value='unknown';error.value=(journalError as Error).message;}
-  if(stage.value==='unknown')finalConfirm.value=false;
+  if(stage.value==='unknown'||(e as any)?.recoveredState)finalConfirm.value=false;
  }finally{busy.value=false}
 }
 function focusReceiptRecovery(){
@@ -1222,14 +1223,16 @@ async function releaseCreationIdentity(){
  }catch(e){
   const message=(e as Error)?.message||'解除结果尚未确认';
   // A lost/failed release response must be re-queried by its original identity;
-  // never blindly resend the release POST or start a new training.
+  // never blindly resend the release POST or start a new training. reconcile
+  // applies the same formal receipt cleanup as manual recovery after identity checks.
+  try{await verifySession();}catch(sessionError){error.value=(sessionError as Error).message;return;}
   try{
-   const result=await trainingApi.queryTrainingCreationRecovery(projectId,controller.signal,receiptScope);
+   const result=await trainingApi.reconcileTrainingCreation(projectId,controller.signal,receiptScope);
    if(result){
     applyRecoveryResult(result);
     if(result.state==='not_created')error.value='解除未创建记录的响应尚未确认：'+message;
    }else error.value=message;
-  }catch{error.value='解除结果待核验：'+message;}
+  }catch(reconcileError){error.value='解除结果待核验：'+((reconcileError as Error)?.message||message);}
  }finally{busy.value=false;}
 }
 watch(()=>draft.splitMode,(mode,previous)=>{

@@ -75,6 +75,7 @@ async function mountVue(page:Page,fixture:Fixture={}){
   if(path.endsWith('/compatibility'))return route.fulfill({json:{compatible:true,issue_count:0,issue_counts:{},material_revision:1,annotation_revision:1}});
   if(path.endsWith('/train/start')){
    posts++;startBodies.push(data);
+   if(fixture.startFailure)return route.fulfill({status:503,json:{detail:'训练创建网关响应丢失'}});
    return route.fulfill({status:202,json:{ok:true,task:{task_id:data.task_id,project_id:'p',kind:'TRAINING',task_type:'TRAINING',status:'QUEUED',algorithm_id:'a'}}});
   }
   if(path.includes('/training-create-recovery/')){
@@ -87,7 +88,7 @@ async function mountVue(page:Page,fixture:Fixture={}){
     return route.fulfill({json:value});
    }
    recoveryGets++;
-   const value=fixture.recovery?.get?.(recoveryGets)??{ok:true,project_id:'p',algorithm_id:'a',task_id:taskId,state:'not_created',can_clear_pending:false,release_required:true,reuse_task_id:false,message:'后端未发现原任务，但必须先完成未创建身份解除'};
+   const value=fixture.recovery?.get?.(recoveryGets,taskId)??{ok:true,project_id:'p',algorithm_id:'a',task_id:taskId,state:'not_created',can_clear_pending:false,release_required:true,reuse_task_id:false,message:'后端未发现原任务，但必须先完成未创建身份解除'};
    if(value instanceof Error)throw value;
    return route.fulfill({status:value?.status||200,json:value?.body??value});
   }
@@ -467,4 +468,79 @@ test('CL-R4 TRAIN-T52/T56/T58/T59 in_progress keeps receipt; release response lo
  expect(f.recoveryReleases).toBe(1);
  expect(f.posts).toBe(0);
  await expect(dialog.getByRole('button',{name:'核验并创建训练',exact:true})).toHaveCount(0);
+});
+
+test('CL-R4 TRAIN-T68/T69 submit 503 auto recovery deleted or released never enters created and returns to editable',async({page,context})=>{
+ for(const [index,[state,message]] of [['deleted','原训练任务已删除，可重新确认创建'],['released','原创建身份已解除，可重新确认创建']].entries()){
+  const target=index===0?page:await context.newPage();
+  const f=await mountVue(target,{startFailure:true,seedDraft:{
+   draft:{algorithmId:'a',baseVersionId:'',trainingMode:'quick',history_policy:'new_for_algorithm',materialIds:['img1','img2'],newLabelCodes:['smoke'],config:{model:'yolo11n.pt'},resource:{device:'cpu'}},
+   train:seededTrain,positive:{ids:['img1','img2'],count:2},negative:{ids:[],count:0},test:{ids:[],count:0},
+  },recovery:{get:(_n,taskId)=>({ok:true,project_id:'p',algorithm_id:'a',task_id:taskId,state,can_clear_pending:true,reuse_task_id:false,message})}});
+  await target.goto('/app/#/projects/p/training/create?algorithm=a&dialog=1');
+  const dialog=target.getByRole('dialog',{name:'创建训练任务',exact:true});
+  await dialog.getByRole('button',{name:'3 确认创建',exact:true}).click();
+  await dialog.getByRole('button',{name:'核验并创建训练',exact:true}).click();
+  const confirmation=target.getByRole('dialog',{name:'确认本次训练',exact:true});
+  await confirmation.getByRole('button',{name:'确认核验并创建',exact:true}).click();
+  await expect.poll(()=>f.posts).toBe(1);
+  await expect(confirmation).toBeHidden();
+  await expect(dialog.locator('.el-alert--error')).toContainText(message);
+  await expect(dialog.getByRole('button',{name:'查看训练任务',exact:true})).toHaveCount(0);
+  await expect(dialog.getByRole('button',{name:'核验并创建训练',exact:true})).toBeEnabled();
+  await expect(dialog.locator('[data-training-recovery]')).toHaveCount(0);
+  expect(f.recoveryGets).toBe(1);
+  expect(f.recoveryReleases).toBe(0);
+  expect(await target.evaluate(key=>sessionStorage.getItem(key),'training-create-pending:'+receiptScope)).toBeNull();
+ }
+});
+
+test('CL-R4 TRAIN-T71/T72/T73 lost release response re-queries original identity and cleans receipt only when allowed',async({page,context})=>{
+ const scenarios=[
+  ['deleted','原任务已删除，可重新确认创建',null],
+  ['created','训练任务已创建','vue-clr4-12b-release-lost-recovered-created.png'],
+  ['in_progress','仍在处理',null],
+ ];
+ for(let index=0;index<scenarios.length;index++){
+  const [state,message,screenshot]=scenarios[index];
+  const target=index===0?page:await context.newPage();
+  const taskId='train_'+String(index+3).repeat(32);
+  const f=await mountVue(target,{seedPending:taskId,seedDraft:{
+   draft:{algorithmId:'a',baseVersionId:'',trainingMode:'quick',history_policy:'new_for_algorithm',materialIds:['img1','img2'],newLabelCodes:['smoke'],config:{model:'yolo11n.pt'},resource:{device:'cpu'}},
+   train:seededTrain,positive:{ids:['img1','img2'],count:2},negative:{ids:[],count:0},test:{ids:[],count:0},
+  },recovery:{
+   get:(n)=>n===1
+    ?{ok:true,project_id:'p',algorithm_id:'a',task_id:taskId,state:'not_created',can_clear_pending:false,release_required:true,reuse_task_id:false,message:'后端未发现原任务，必须先完成未创建身份解除'}
+    :state==='created'
+     ?{ok:true,project_id:'p',algorithm_id:'a',task_id:taskId,state:'created',can_clear_pending:true,reuse_task_id:true,message,prepare_status:'QUEUED',task:{task_id:taskId,kind:'TRAINING',task_type:'TRAINING',status:'QUEUED',project_id:'p',algorithm_id:'a'}}
+     :{ok:true,project_id:'p',algorithm_id:'a',task_id:taskId,state,can_clear_pending:state==='deleted',reuse_task_id:false,message},
+   release:()=>({abort:true}),
+  }});
+  await target.goto('/app/#/projects/p/training/create?algorithm=a&dialog=1');
+  const dialog=target.getByRole('dialog',{name:'创建训练任务',exact:true});
+  await dialog.getByRole('button',{name:'核验原任务结果',exact:true}).click();
+  const release=dialog.getByRole('button',{name:'解除未创建记录',exact:true});
+  await expect(release).toBeVisible();
+  await release.click();
+  await expect.poll(()=>f.recoveryGets).toBe(2);
+  expect(f.recoveryReleases).toBe(1);
+  expect(f.posts).toBe(0);
+  const pending=await target.evaluate(key=>sessionStorage.getItem(key),'training-create-pending:'+receiptScope);
+  if(state==='created'){
+   await expect(dialog.locator('[data-training-recovery]')).toHaveCount(0);
+   await expect(dialog.getByRole('button',{name:'查看训练任务',exact:true})).toBeVisible();
+   expect(pending).toBeNull();
+  }else if(state==='deleted'){
+   await expect(dialog.locator('[data-training-recovery]')).toHaveCount(0);
+   await expect(dialog.locator('.el-alert--success')).toContainText('原任务已删除');
+   await expect(dialog.getByRole('button',{name:'核验并创建训练',exact:true})).toBeEnabled();
+   expect(pending).toBeNull();
+  }else{
+   await expect(dialog.locator('[data-training-recovery]')).toContainText('仍在处理');
+   await expect(dialog.getByRole('button',{name:'核验并创建训练',exact:true})).toHaveCount(0);
+   expect(pending).not.toBeNull();
+  }
+  if(index===0)await target.screenshot({path:resolve('../artifacts/test-runs/clr4-train/vue-clr4-12-release-lost-requeried.png'),animations:'disabled'});
+  if(screenshot)await target.screenshot({path:resolve('../artifacts/test-runs/clr4-train/'+screenshot),animations:'disabled'});
+ }
 });

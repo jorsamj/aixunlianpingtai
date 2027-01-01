@@ -442,6 +442,8 @@ export interface TrainingCreationRecoveryResult {
   prepareStatus: string;
   task: any | null;
   decision: Record<string, any>;
+  receiptCurrent: boolean;
+  receiptCleared: boolean;
 }
 
 const trainingCreationReceiptKey = (projectId: string, scope?: string) => 'training-create-pending:' + (scope || projectId);
@@ -468,13 +470,28 @@ function rememberTrainingCreation(receipt: TrainingCreationReceipt, scope?: stri
   creationReceipts.set(key, receipt);
 }
 
+function receiptMatchesCurrent(receipt: TrainingCreationReceipt, scope?: string) {
+  try {
+    const pending = pendingTrainingCreation(receipt.projectId, scope);
+    return Boolean(pending && pending.projectId === receipt.projectId
+      && pending.algorithmId === receipt.algorithmId && pending.taskId === receipt.taskId);
+  } catch {
+    return false;
+  }
+}
+
 function clearTrainingCreation(receipt: TrainingCreationReceipt, scope?: string) {
   const pending = pendingTrainingCreation(receipt.projectId, scope);
-  if (pending?.taskId !== receipt.taskId || pending?.algorithmId !== receipt.algorithmId) return;
+  if (pending?.taskId !== receipt.taskId || pending?.algorithmId !== receipt.algorithmId) return false;
   const key = trainingCreationReceiptKey(receipt.projectId, scope);
+  try {
+    sessionStorage.removeItem(key);
+    if (sessionStorage.getItem(key) !== null) throw new Error('receipt still present');
+  } catch {
+    throw new Error('训练创建回执清理失败，原回执仍保留，请刷新后重新核验');
+  }
   creationReceipts.delete(key);
-  try { sessionStorage.removeItem(key); }
-  catch { /* Session storage may be unavailable. */ }
+  return true;
 }
 
 async function postTrainingCreation(projectId: string, payload: Record<string, unknown>) {
@@ -536,6 +553,8 @@ function validatedRecoveryDecision(body: unknown, receipt: TrainingCreationRecei
     prepareStatus: String(record.prepare_status || ''),
     task,
     decision: record,
+    receiptCurrent: true,
+    receiptCleared: false,
   };
 }
 
@@ -580,13 +599,19 @@ export async function queryTrainingCreationRecovery(
     }
     throw error;
   }
-  return validatedRecoveryDecision(body, receipt);
+  const decision = validatedRecoveryDecision(body, receipt);
+  return {...decision, receiptCurrent: receiptMatchesCurrent(receipt, scope), receiptCleared: false};
 }
 
-function clearRecoveryReceiptIfAllowed(result: TrainingCreationRecoveryResult, scope?: string) {
-  if (result.canClearPending && ['created', 'released', 'deleted'].includes(result.state)) {
-    clearTrainingCreation(result.receipt, scope);
+function applyRecoveryReceiptState(result: TrainingCreationRecoveryResult, scope?: string) {
+  if (!receiptMatchesCurrent(result.receipt, scope)) {
+    return {...result, receiptCurrent: false, receiptCleared: false};
   }
+  let receiptCleared = false;
+  if (result.canClearPending && ['created', 'released', 'deleted'].includes(result.state)) {
+    receiptCleared = clearTrainingCreation(result.receipt, scope);
+  }
+  return {...result, receiptCurrent: true, receiptCleared};
 }
 
 /** Query and apply only the formally allowed receipt cleanup (no writes). */
@@ -595,8 +620,8 @@ export async function reconcileTrainingCreation(
 ): Promise<TrainingCreationRecoveryResult | null> {
   const result = await queryTrainingCreationRecovery(projectId, signal, scope);
   if (!result) return null;
-  clearRecoveryReceiptIfAllowed(result, scope);
-  return result;
+  if (!result.receiptCurrent) return result;
+  return applyRecoveryReceiptState(result, scope);
 }
 
 /**
@@ -614,23 +639,45 @@ export async function releaseTrainingCreationIdentity(
     + '?algorithm_id=' + encodeURIComponent(receipt.algorithmId);
   const body = await request<unknown>(url, {method: 'POST', signal});
   const result = validatedRecoveryDecision(body, receipt);
-  clearRecoveryReceiptIfAllowed(result, scope);
-  return result;
+  if (!receiptMatchesCurrent(receipt, scope)) return {...result, receiptCurrent: false, receiptCleared: false};
+  return applyRecoveryReceiptState(result, scope);
 }
 
 /**
- * Backwards-compatible task-only recovery helper. Structured UI should use
- * reconcileTrainingCreation / releaseTrainingCreationIdentity so every state
- * has truthful recovery guidance.
+ * Backwards-compatible task-only recovery helper. Only a formally validated
+ * `created` decision with a real task can return a task object; released and
+ * deleted are non-creation outcomes and must never be fabricated into success.
  */
 export async function recoverNativeTraining(projectId: string, signal?: AbortSignal, scope?: string) {
   const result = await reconcileTrainingCreation(projectId, signal, scope);
   if (!result) return null;
-  if (result.state === 'created') return result.task;
-  if (result.state === 'released' || result.state === 'deleted') {
-    return {task_id: result.receipt.taskId, project_id: result.receipt.projectId, algorithm_id: result.receipt.algorithmId, kind: 'TRAINING', state: result.state};
-  }
+  if (result.state === 'created' && result.task) return result.task;
   return null;
+}
+
+async function assertContinuationIdentityUsable(
+  projectId: string, algorithmId: string, taskId: string, signal?: AbortSignal,
+) {
+  const receipt: TrainingCreationReceipt = {projectId, algorithmId, taskId};
+  const url = '/api/v62/projects/' + encodeURIComponent(projectId)
+    + '/training-create-recovery/' + encodeURIComponent(taskId)
+    + '?algorithm_id=' + encodeURIComponent(algorithmId);
+  let body: unknown;
+  try {
+    body = await request<unknown>(url, {signal});
+  } catch (error) {
+    throw new Error('无法核验原继续训练任务身份，请刷新后重试：' + ((error as Error)?.message || '恢复接口不可用'));
+  }
+  const decision = validatedRecoveryDecision(body, receipt);
+  if (decision.state === 'deleted' || decision.state === 'released') {
+    throw new Error('原继续训练任务身份已退役或删除，请返回评测页重新确认继续训练');
+  }
+  if (decision.state === 'created') {
+    throw new Error('原继续训练任务已创建，请到训练任务列表查看，避免重复创建');
+  }
+  if (decision.state !== 'not_created') {
+    throw new Error('原继续训练任务状态尚未确认，请稍后重试，不能重复创建');
+  }
 }
 
 interface NativeTrainingSubmission {
@@ -733,6 +780,9 @@ export async function submitNativeTraining(options: NativeTrainingSubmission) {
   if (source && (source.projectId!==projectId || source.algorithmId!==asset.id || source.versionId!==draft.baseVersionId))
     throw new Error('训练草稿与来源版本不一致');
   ensureCurrent();
+  if (sourceAction?.action === 'continue_training' && sourceAction.training_draft?.task_id) {
+    await assertContinuationIdentityUsable(projectId, asset.id, String(sourceAction.training_draft.task_id), signal);
+  }
   const payload = buildTrainingStartPayload({draft, target, algorithm: engine, trainingDraftToRequest, serverPresets});
   // CLOSE-03: freeze the platform policy revision the task was created from.
   if (serverPresets && serverPresets.revision !== undefined && serverPresets.revision !== null) {
@@ -868,11 +918,23 @@ export async function submitNativeTraining(options: NativeTrainingSubmission) {
       clearTrainingCreation(receipt, receiptScope);
       throw error;
     }
+    let recovery: TrainingCreationRecoveryResult | null = null;
     try {
-      const task = await recoverNativeTraining(projectId, undefined, receiptScope);
-      if (task) return task;
+      recovery = await reconcileTrainingCreation(projectId, undefined, receiptScope);
     } catch {
       // A failed readback does not prove that the create request was rejected.
+    }
+    if (recovery?.state === 'created' && recovery.task) return recovery.task;
+    if (recovery?.state === 'deleted' || recovery?.state === 'released') {
+      const fallback = recovery.state === 'deleted'
+        ? '原训练任务已删除，可重新确认创建' : '原创建身份已解除，可重新确认创建';
+      throw Object.assign(new Error(recovery.message || fallback), {recoveredState: recovery.state});
+    }
+    if (recovery?.state === 'not_created') {
+      throw Object.assign(
+        new Error(recovery.message || '后端未发现原训练任务，需先解除未创建记录'),
+        {recoveredState: 'not_created'},
+      );
     }
     throw new Error('训练创建结果待核验，请查询任务 ' + taskId);
   }

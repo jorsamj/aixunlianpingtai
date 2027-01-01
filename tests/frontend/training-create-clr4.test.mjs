@@ -130,13 +130,26 @@ function recoveryFixture() {
   let releaseResult = null;
   let queryCalls = 0, releaseCalls = 0, postCalls = 0, releaseError = null;
   const request = async (url, options = {}) => {
-    if (String(url).includes('/training-create-recovery/') && String(url).includes('/release')) { releaseCalls++; if (releaseError) throw releaseError; return releaseResult; }
-    if (String(url).includes('/training-create-recovery/')) { queryCalls++; if (queryResult instanceof Error) throw queryResult; return queryResult; }
+    if (String(url).includes('/training-create-recovery/') && String(url).includes('/release')) { releaseCalls++; if (releaseError) throw releaseError; return typeof releaseResult === 'function' ? releaseResult() : releaseResult; }
+    if (String(url).includes('/training-create-recovery/')) {
+      queryCalls++;
+      const requestedTask = decodeURIComponent(String(url).split('/training-create-recovery/')[1].split('/')[0].split('?')[0]);
+      const value = typeof queryResult === 'function' ? queryResult(requestedTask) : queryResult;
+      if (value instanceof Error) throw value;
+      return value;
+    }
     if (String(url).endsWith('/train/start')) { postCalls++; return {ok: true, task: {task_id: JSON.parse(options.body).task_id, kind: 'TRAINING', status: 'QUEUED', project_id: 'p', algorithm_id: 'a'}}; }
     if (String(url).endsWith('/algorithms/a')) return {ok: true, algorithm: {id: 'a', source_type: 'local', versions: []}};
     if (String(url).endsWith('/base-resolution')) return {ok: true, project_id: 'p', algorithm_id: 'a', creation_base: {allowed: true, version_id: '', code: '', message: '', solution: ''}};
     if (String(url).includes('/revision')) return revision;
-    if (String(url).endsWith('/selection-summary')) return {...revision, requested_count: 1, matched_count: 1, positive_label_codes: ['smoke'], selection_validation: {...revision, requested_count: 1, eligible_count: 1, excluded_count: 0, unknown_count: 0}};
+    if (String(url).endsWith('/selection-summary')) {
+      let count = 1;
+      try {
+        const body = JSON.parse(options.body || '{}');
+        count = Array.isArray(body.image_ids) ? body.image_ids.length : (body.train_selection_ref ? 2 : 1);
+      } catch {}
+      return {...revision, requested_count: count, matched_count: count, eligible_count: count, positive_label_codes: ['smoke'], selection_validation: {...revision, requested_count: count, eligible_count: count, excluded_count: 0, unknown_count: 0}};
+    }
     if (String(url).endsWith('/compatibility')) return {compatible: true, issue_count: 0, issue_counts: {}, material_revision: 1, annotation_revision: 1};
     throw Object.assign(new Error('unexpected ' + url), {httpStatus: 404});
   };
@@ -336,4 +349,152 @@ test('CL-R4-TRAIN T60 an in-flight old recovery result cannot clear a newly repl
   const old = await pending;
   assert.equal(old.state, 'created');
   assert.equal(JSON.parse(globalThis.sessionStorage.getItem('training-create-pending:p')).taskId, replacement);
+});
+
+function submitRecoveryFixture() {
+  const f = recoveryFixture();
+  f.options.draft = createTrainingDraft({...f.options.draft, materialIds: ['img-1', 'img-2']});
+  let fetchPosts = 0;
+  globalThis.fetch = async (url) => {
+    if (String(url).endsWith('/train/start')) {
+      fetchPosts++;
+      return new Response(JSON.stringify({detail: '网关响应丢失'}), {status: 503});
+    }
+    throw new Error('unexpected fetch ' + url);
+  };
+  Object.defineProperty(f, 'fetchPosts', {get: () => fetchPosts});
+  return f;
+}
+
+test('CL-R4-TRAIN T68/T69/T70 submit 503 auto recovery never treats deleted/released as created and recovers real created task', async () => {
+  for (const [state, message] of [['deleted', '原训练任务已删除'], ['released', '原创建身份已解除']]) {
+    const f = submitRecoveryFixture();
+    const service = await api(f.request);
+    f.setQuery(taskId => ({ok: true, project_id: 'p', algorithm_id: 'a', task_id: taskId, state, can_clear_pending: true, reuse_task_id: false, message}));
+    await assert.rejects(service.submitNativeTraining(f.options), new RegExp(message));
+    assert.equal(f.fetchPosts, 1);
+    assert.equal(f.queryCalls, 1);
+    assert.equal(f.releaseCalls, 0);
+    assert.equal(f.postCalls, 0);
+    assert.equal(service.pendingTrainingCreation('p'), null);
+    assert.equal(globalThis.sessionStorage.getItem('training-create-pending:p'), null);
+  }
+  const f = submitRecoveryFixture();
+  const service = await api(f.request);
+  let recoveredTask = '';
+  f.setQuery(taskId => {
+    recoveredTask = taskId;
+    return {ok: true, project_id: 'p', algorithm_id: 'a', task_id: taskId, state: 'created', can_clear_pending: true, reuse_task_id: true, message: '训练任务已创建',
+      task: {task_id: taskId, kind: 'TRAINING', task_type: 'TRAINING', status: 'QUEUED', project_id: 'p', algorithm_id: 'a'}};
+  });
+  const task = await service.submitNativeTraining(f.options);
+  assert.equal(task.task_id, recoveredTask);
+  assert.equal(f.fetchPosts, 1);
+  assert.equal(f.queryCalls, 1);
+  assert.equal(service.pendingTrainingCreation('p'), null);
+});
+
+test('CL-R4-TRAIN T71/T72/T73 lost release response re-queries and applies only verified state cleanup', async () => {
+  let f = recoveryFixture();
+  let service = await api(f.request);
+  const receipt = {projectId: 'p', algorithmId: 'a', taskId: f.taskId};
+  globalThis.sessionStorage.setItem('training-create-pending:p', JSON.stringify(receipt));
+  f.setReleaseError(Object.assign(new Error('response lost'), {outcome: 'UNKNOWN'}));
+  f.setQuery({ok: true, project_id: 'p', algorithm_id: 'a', task_id: f.taskId, state: 'deleted', can_clear_pending: true, reuse_task_id: false, message: '原任务已删除，可重新创建'});
+  await assert.rejects(service.releaseTrainingCreationIdentity('p'), /response lost/);
+  assert.ok(service.pendingTrainingCreation('p'));
+  assert.ok(globalThis.sessionStorage.getItem('training-create-pending:p'));
+  const deleted = await service.reconcileTrainingCreation('p');
+  assert.equal(deleted.state, 'deleted');
+  assert.equal(deleted.receiptCurrent, true);
+  assert.equal(deleted.receiptCleared, true);
+  assert.equal(service.pendingTrainingCreation('p'), null);
+  assert.equal(globalThis.sessionStorage.getItem('training-create-pending:p'), null);
+  assert.equal(f.releaseCalls, 1);
+  assert.equal(f.postCalls, 0);
+
+  f = recoveryFixture();
+  service = await api(f.request);
+  globalThis.sessionStorage.setItem('training-create-pending:p', JSON.stringify(receipt));
+  f.setReleaseError(new Error('response lost'));
+  f.setQuery({ok: true, project_id: 'p', algorithm_id: 'a', task_id: f.taskId, state: 'created', can_clear_pending: true, reuse_task_id: true, message: '训练任务已创建',
+    task: {task_id: f.taskId, kind: 'TRAINING', task_type: 'TRAINING', status: 'QUEUED', project_id: 'p', algorithm_id: 'a'}});
+  await assert.rejects(service.releaseTrainingCreationIdentity('p'), /response lost/);
+  const created = await service.reconcileTrainingCreation('p');
+  assert.equal(created.state, 'created');
+  assert.equal(created.task.task_id, f.taskId);
+  assert.equal(created.receiptCleared, true);
+  assert.equal(service.pendingTrainingCreation('p'), null);
+  assert.equal(f.releaseCalls, 1);
+
+  f = recoveryFixture();
+  service = await api(f.request);
+  globalThis.sessionStorage.setItem('training-create-pending:p', JSON.stringify(receipt));
+  f.setReleaseError(new Error('response lost'));
+  f.setQuery({ok: true, project_id: 'p', algorithm_id: 'a', task_id: f.taskId, state: 'in_progress', can_clear_pending: false, reuse_task_id: false, message: '仍在处理'});
+  await assert.rejects(service.releaseTrainingCreationIdentity('p'), /response lost/);
+  const still = await service.reconcileTrainingCreation('p');
+  assert.equal(still.state, 'in_progress');
+  assert.equal(still.receiptCleared, false);
+  assert.equal(still.receiptCurrent, true);
+  assert.ok(service.pendingTrainingCreation('p'));
+  assert.ok(globalThis.sessionStorage.getItem('training-create-pending:p'));
+  assert.equal(f.releaseCalls, 1);
+  assert.equal(f.postCalls, 0);
+});
+
+test('CL-R4-TRAIN T74 old in-flight release result cannot unlock or clear a newly replaced receipt', async () => {
+  const f = recoveryFixture();
+  let resolveRelease;
+  const transport = async (url, options = {}) => {
+    if (String(url).includes('/training-create-recovery/') && String(url).includes('/release')) {
+      return new Promise(resolve => { resolveRelease = resolve; });
+    }
+    return f.request(url, options);
+  };
+  const service = await api(transport);
+  const oldReceipt = {projectId: 'p', algorithmId: 'a', taskId: f.taskId};
+  const replacement = {projectId: 'p', algorithmId: 'a', taskId: 'train_' + 'b'.repeat(32)};
+  globalThis.sessionStorage.setItem('training-create-pending:p', JSON.stringify(oldReceipt));
+  const pendingRelease = service.releaseTrainingCreationIdentity('p');
+  globalThis.sessionStorage.setItem('training-create-pending:p', JSON.stringify(replacement));
+  resolveRelease({ok: true, project_id: 'p', algorithm_id: 'a', task_id: f.taskId, state: 'released', can_clear_pending: true, reuse_task_id: false, message: '已解除'});
+  const stale = await pendingRelease;
+  assert.equal(stale.state, 'released');
+  assert.equal(stale.receiptCurrent, false);
+  assert.equal(stale.receiptCleared, false);
+  assert.equal(JSON.parse(globalThis.sessionStorage.getItem('training-create-pending:p')).taskId, replacement.taskId);
+});
+
+test('CL-R4-TRAIN T75 retired continue-training source task identity cannot be reused for a new create', async () => {
+  const f = submitRecoveryFixture();
+  const baseRequest = f.request;
+  const sourceTaskId = 'train_' + 'f'.repeat(24);
+  const iterationReport = {
+    ok: true, project_id: 'p', algorithm_id: 'a', version_id: 'prior', current_version_id: 'prior',
+    model_sha256: 'b'.repeat(64), evaluation_id: 'c'.repeat(64),
+    decision: {decision_id: 'd'.repeat(64), decision: 'continue_training'},
+    action: {
+      action_id: 'e'.repeat(64), action: 'continue_training', status: 'confirmed', automatic_execution: false,
+      source: {decision_id: 'd'.repeat(64), evaluation_id: 'c'.repeat(64), algorithm_id: 'a', version_id: 'prior', dataset_revision_id: '', snapshot_id: 'snap'},
+      training_draft: {task_id: sourceTaskId},
+    },
+    candidate_set: null,
+  };
+  const request = async (url, options = {}) => {
+    if (String(url).includes('/evaluation/report')) return iterationReport;
+    if (String(url).endsWith('/base-resolution')) return {ok: true, project_id: 'p', algorithm_id: 'a', creation_base: {allowed: true, version_id: 'prior', code: '', message: '', solution: ''}};
+    return baseRequest(url, options);
+  };
+  f.setQuery(taskId => taskId === sourceTaskId
+    ? {ok: true, project_id: 'p', algorithm_id: 'a', task_id: taskId, state: 'deleted', can_clear_pending: true, reuse_task_id: false, message: '原继续训练任务身份已退役'}
+    : {ok: true, project_id: 'p', algorithm_id: 'a', task_id: taskId, state: 'not_created', can_clear_pending: false, release_required: true, reuse_task_id: false, message: '未创建'});
+  f.options.asset = {...f.options.asset, versions: [{id: 'prior', version_id: 'prior', training_status: 'succeeded', artifact_verified: true, trainable: true}]};
+  f.options.expectedBaseIdentity = {...f.options.expectedBaseIdentity, versionId: 'prior'};
+  f.options.source = {projectId: 'p', algorithmId: 'a', versionId: 'prior', actionId: 'e'.repeat(64), evaluationId: 'c'.repeat(64), candidateSetId: ''};
+  f.options.draft = createTrainingDraft({...f.options.draft, baseVersionId: 'prior', materialIds: ['img-1', 'img-2']});
+  const service = await api(request);
+  await assert.rejects(service.submitNativeTraining(f.options), /退役|删除/);
+  assert.equal(f.fetchPosts, 0);
+  assert.equal(f.postCalls, 0);
 });
