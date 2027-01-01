@@ -23,6 +23,7 @@ from pydantic import BaseModel, Field
 from .algorithm_repository import open_retirement_mutation_store
 from .algorithms import list_algorithms, resolve_current_version_id
 from .conversion import source_manifest_summary, verify_source_manifest_digest
+from .sophon_runtime import sophon_missing_tpu_reference_blocks_delivery
 from .model_metadata import model_metadata
 from .errors import PlatformError
 from .secrets import SecretCredentialStore, KeyringSecretStore, secret_ref
@@ -2597,6 +2598,8 @@ class ModelArtifactService:
             if status and status not in SUCCESSFUL_CONVERSION_STATUSES:
                 continue
             target = str(job.get("target") or "converted").strip().lower() or "converted"
+            if target == "sophon" and sophon_missing_tpu_reference_blocks_delivery(job):
+                continue
             params = job.get("params") or {}
             chip = str(params.get("chip") or params.get("soc_version") or "")
             for output in job.get("outputs") or []:
@@ -2666,6 +2669,11 @@ class ModelArtifactService:
                 matches = (len(outputs)==1 and outputs[0].get("sha256")==digest and outputs[0].get("size_bytes")==path.stat().st_size
                            and bool(manifest_job_id) and manifest_job_id in accepted_job_ids
                            and source_sha and (manifest.get("source") or {}).get("sha256")==source_sha)
+                if target == "sophon" and sophon_missing_tpu_reference_blocks_delivery(manifest):
+                    matches = False
+                    metadata["manifest_integrity_status"] = "tpu_reference_official_comparison_unexecuted"
+                    metadata["manifest_digest"] = ""
+                    continue
                 # A historical repair that has not finished is never a delivery
                 # candidate. The durable repair record is read as well, because
                 # a crash between the manifest replacement and the job.json

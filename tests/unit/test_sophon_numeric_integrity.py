@@ -97,7 +97,7 @@ def test_simulation_comparison_validates_both_archives_against_source_onnx_contr
     if variant == "extra_output":
         np.savez(tpu, output=ref, extra=ref)
     elif variant == "alias_conflict":
-        np.savez(tpu, **{tpu_name: ref, "output_f32": ref})
+        np.savez(tpu, **{tpu_name: ref, "output_Concat": ref})
     else:
         np.savez(tpu, **{tpu_name: ref})
     calls = []
@@ -117,6 +117,8 @@ def test_simulation_comparison_validates_both_archives_against_source_onnx_contr
 
 
 def test_simulation_comparison_accepts_exact_contract_and_requires_full_report(tmp_path):
+    from platform_core.conversion import file_record
+
     source = tmp_path / "model.onnx"
     _onnx_output(source)
     expected = np.arange(10, dtype=np.float32).reshape(1, 5, 2)
@@ -129,14 +131,25 @@ def test_simulation_comparison_accepts_exact_contract_and_requires_full_report(t
         from pathlib import Path
         report = Path(args[args.index("--save") + 1])
         report.write_text("name, op, quant, pass, sim_cos, sim_euc, sqnr\n"
-                          f"{args[2]}, -, -, True, 1, 1, 133\n", encoding="utf-8")
+                          "output, -, -, True, 1, 1, 133\n", encoding="utf-8")
         seen.append(args)
         return ""
 
-    # different allowed output aliases cannot be compared by their raw names; require same mapping
-    with pytest.raises(ValueError, match="名称映射不一致"):
-        worker.compare_sophon_simulation(sim, tpu, command=command, required_outputs=["output"], onnx=source)
-    assert seen == []
+    # Different final member names (exact name on one side, unique SDK alias
+    # on the other) are paired by source ONNX output.  Original archives,
+    # digests, real member names and mapping selection bases stay in evidence.
+    record, mapping = worker.compare_sophon_simulation(
+        sim, tpu, command=command, required_outputs=["output"], onnx=source, return_mapping=True)
+    assert record["sha256"] and len(seen) == 1
+    assert mapping["left"]["outputs"] == {"output": "output"}
+    assert mapping["right"]["outputs"] == {"output": "output_f32"}
+    assert mapping["left"]["archive"] == file_record(sim)
+    assert mapping["right"]["archive"] == file_record(tpu)
+    assert mapping["pairing"][0]["left_output"] == "output"
+    assert mapping["pairing"][0]["right_output"] == "output_f32"
+    assert mapping["pairing"][0]["left_selection"] == "exact_name"
+    assert mapping["pairing"][0]["right_selection"] == "sdk_alias"
+    assert mapping["normalized_view"] is True
     np.savez(tpu, output=expected)
     # Raw names now align; a report naming the actual output must cover all final outputs.
     def full_command(role, *args, stage):

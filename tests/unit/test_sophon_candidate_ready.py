@@ -179,7 +179,17 @@ def test_worker_main_candidate_branch_persists_before_terminal(tmp_path, monkeyp
     source_dir.mkdir(parents=True)
     work.mkdir(parents=True)
     source = source_dir / "detector.onnx"
-    source.write_bytes(b"isolated-source-onnx")
+    import onnx as onnx_model
+    from onnx import TensorProto, helper
+    graph = helper.make_graph(
+        [helper.make_node("Identity", ["images"], ["output"])], "direct-onnx-labels",
+        [helper.make_tensor_value_info("images", TensorProto.FLOAT, [1, 3, 32, 32])],
+        [helper.make_tensor_value_info("output", TensorProto.FLOAT, [1, 5, 2])],
+    )
+    model = helper.make_model(
+        graph, opset_imports=[helper.make_opsetid("", 12)], ir_version=7)
+    model.metadata_props.add(key="names", value=json.dumps(["car"]))
+    onnx_model.save(model, str(source))
     source_sha = hashlib.sha256(source.read_bytes()).hexdigest()
     tools = {}
     for role in ("model_transform", "model_deploy", "model_runner", "npz_tool", "model_tool"):
@@ -240,8 +250,10 @@ def test_worker_main_candidate_branch_persists_before_terminal(tmp_path, monkeyp
 
     def fake_build(onnx, out_dir, resource, params, calibration_dir, log_file, *,
                    verified_toolchain=None, verified_detect_labels=(), source_identity=None,
-                   stage_update=None, checkpoint_identity=None, attempt=None, quality_continuation=None):
+                   stage_update=None, checkpoint_identity=None, attempt=None, quality_continuation=None,
+                   label_evidence_missing=()):
         assert list(verified_detect_labels) == ["car"]
+        assert list(label_evidence_missing) == []
         (out_dir / "pt_detect_export.json").write_text(
             json.dumps({"name": onnx.name, "sha256": hashlib.sha256(onnx.read_bytes()).hexdigest(),
                         "size_bytes": onnx.stat().st_size}), encoding="utf-8")

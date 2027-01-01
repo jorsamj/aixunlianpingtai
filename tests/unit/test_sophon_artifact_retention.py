@@ -231,7 +231,19 @@ def test_sophon_cleanup_lifecycle_keeps_original_input_and_only_uses_current_tas
         assert actions == []
         assert not (out / "sophon_candidate.json").exists()
         return
-    if mode in {"empty-after-cleanup", "stale-npz-cleanup", "missing-after-verified-retention"}:
+    if mode == "empty-after-cleanup":
+        with pytest.raises(worker.ConversionError) as raised:
+            build()
+        assert raised.value.code == "SOPHON_OUTPUT_STRUCTURE_FAILED"
+        assert actions == ["transform", "deploy"]
+        assert (out / "fixture_bm1688_fp16.bmodel").is_file()
+        assert not (out / "sophon_validation.json").exists()
+        candidate = json.loads((out / "sophon_candidate.json").read_text(encoding="utf-8"))
+        assert candidate["compiler_numeric_status"] == "TPU_REFERENCE_INVALID"
+        assert candidate["status"] == "CANDIDATE" and candidate["hardware_verified"] is False
+        assert candidate.get("tpu_reference") is None
+        return
+    if mode in {"stale-npz-cleanup", "missing-after-verified-retention"}:
         with pytest.raises(worker.ConversionError) as raised:
             build()
         assert raised.value.code == "SOPHON_TPU_REFERENCE_MISSING"
@@ -279,20 +291,28 @@ def test_sophon_cleanup_lifecycle_keeps_original_input_and_only_uses_current_tas
         assert "TPU IR" in str(raised.value)
         assert actions == ["transform", "deploy"]
     elif mode in {"fp16-top-tpu-different", "fp32-top-tpu-different"}:
-        with pytest.raises(worker.ConversionError) as raised:
-            build()
-        assert raised.value.code == "SOPHON_TPU_IR_NUMERIC_FAILED"
-        assert actions == ["transform", "deploy"]
+        model = build()
+        assert model.is_file()
+        candidate = json.loads((out / "sophon_candidate.json").read_text(encoding="utf-8"))
+        assert candidate["schema"] == "sophon-candidate-result-v1"
+        assert candidate["compiler_numeric_status"] == "NUMERIC_DIFFERENCES_RECORDED"
+        assert actions == ["transform", "deploy", "simulate"]
+        assert not (out / "sophon_validation.json").exists()
+        return
     elif mode == "stale-report":
         with pytest.raises(worker.ConversionError) as raised:
             build()
         assert raised.value.code == "SOPHON_NUMERIC_EVIDENCE_FAILED"
         assert actions == ["transform", "deploy"]
     elif mode == "bmodel-output-different":
-        with pytest.raises(worker.ConversionError) as raised:
-            build()
-        assert raised.value.code == "SOPHON_BMODEL_NUMERIC_FAILED"
+        model = build()
+        assert model.is_file()
+        candidate = json.loads((out / "sophon_candidate.json").read_text(encoding="utf-8"))
+        assert candidate["schema"] == "sophon-candidate-result-v1"
+        assert candidate["compiler_numeric_status"] == "NUMERIC_DIFFERENCES_RECORDED"
         assert actions == ["transform", "deploy", "simulate"]
+        assert not (out / "sophon_validation.json").exists()
+        return
     assert not (out / "sophon_validation.json").exists()
 
 

@@ -2,11 +2,13 @@
 import {computed, onBeforeUnmount, ref, shallowRef, watch} from 'vue';
 import {discoverConversionEnvironments} from '../api/conversion-environment-discovery';
 import type {ConversionDiscoveryCandidate, ConversionDiscoveryQuery, ConversionDiscoveryResult} from '../api/conversion-environment-discovery';
+import type {DeployResource} from '../types/conversion-job';
 import {useReadScope} from '../composables/useReadScope';
 
 const props = defineProps<{
  projectId: string;
  modes: Record<string, string>;
+ resources: DeployResource[];
  locked: boolean;
  resourceListFailed: boolean;
 }>();
@@ -20,8 +22,29 @@ const controller = new AbortController();
 const reads = useReadScope(controller);
 onBeforeUnmount(() => controller.abort());
 
+function stableResourceValue(value: unknown): string {
+ if (value === null || value === undefined) return 'null';
+ if (typeof value !== 'object') return JSON.stringify(value);
+ if (Array.isArray(value)) return '[' + value.map(stableResourceValue).join(',') + ']';
+ const record = value as Record<string, unknown>;
+ return '{' + Object.keys(record).sort().map(key => JSON.stringify(key) + ':' + stableResourceValue(record[key])).join(',') + '}';
+}
+function resourceSnapshotFingerprints(list: DeployResource[] | undefined) {
+ const result = new Map<string, string>();
+ for (const row of list || []) {
+  if (row && typeof row.id === 'string' && row.id) result.set(row.id, stableResourceValue(row));
+ }
+ return result;
+}
+const currentResourceFingerprints = computed(() => resourceSnapshotFingerprints(props.resources));
+const resourceBindings = new Map<string, { resourceId: string; fingerprint: string }>();
+
 const discovery=shallowRef<ConversionDiscoveryResult|null>(null);
 const discoveryRecovered=ref<ConversionDiscoveryResult['items']>([]);
+const discoveryResourceStaleCount = computed(() => {
+ const items = [...(discovery.value?.items || []), ...discoveryRecovered.value];
+ return items.filter(item => item.resource_id && !resourceStillMatches(item)).length;
+});
 const discoveryMode=ref(''),discoveryChip=ref(''),discoveryPrecision=ref('');
 const discoveryKind=ref('');
 const discoverySdkVersion=ref('');
@@ -81,6 +104,23 @@ function invalidateDiscovery() {
  clearRetries();
  discovery.value = null;
  discoverySignature.value = '';
+ resourceBindings.clear();
+}
+function syncResourceBindings(items: ConversionDiscoveryCandidate[], fingerprints: Map<string, string>) {
+ for (const item of items) {
+  if (!item.resource_id) continue;
+  resourceBindings.set(item.candidate_id, {
+   resourceId: item.resource_id,
+   fingerprint: fingerprints.get(item.resource_id) || '',
+  });
+ }
+}
+function resourceStillMatches(item: ConversionDiscoveryCandidate) {
+ if (!item.resource_id) return true;
+ const bound = resourceBindings.get(item.candidate_id);
+ if (!bound || bound.resourceId !== item.resource_id) return false;
+ const current = currentResourceFingerprints.value.get(item.resource_id) || '';
+ return current === bound.fingerprint;
 }
 function discoveryFailureKey(failure:ConversionDiscoveryResult['failures'][number],index:number){
  return `${failure.source||''}|${failure.resource_id||''}|${failure.node_id||''}|${failure.code||''}|${index}`;
@@ -126,17 +166,19 @@ const discoveryFailureNext=(code?:string)=>discoveryFailureNextActions[code||'']
 async function retryDiscoveryFailure(failure: ConversionDiscoveryResult['failures'][number]) {
  const key = retryKey(failure);
  if (!discoveryFresh.value || reads.busy[key]) return;
+ const requestProjectId = props.projectId;
+ const requestResources = currentResourceFingerprints.value;
  const query:ConversionDiscoveryQuery={
   ...filters.value,
   source:failure.source||'resources',
   ...(failure.resource_id?{resource_id:failure.resource_id}:{}),
   ...(failure.node_id?{node_id:failure.node_id}:{}),
  };
- await reads.run(key, signal=>discoverConversionEnvironments(props.projectId,query,signal),result=>{
+ await reads.run(key, signal=>discoverConversionEnvironments(requestProjectId,query,signal),result=>{
   // Other retries may have settled since this one started. Reconcile against
   // the current result of the same full read, and only if this scope still exists.
   const current = discovery.value;
-  if (!current || !discoveryFresh.value) return;
+  if (!current || !discoveryFresh.value || props.projectId !== requestProjectId) return;
   const affected = current.failures.flatMap((item, index) => discoveryFailureMatchesScope(failure, item) ? [index] : []);
   if (!affected.length) return;
   const scoped=result.failures.filter(item=>discoveryFailureMatchesScope(failure,item));
@@ -164,6 +206,7 @@ async function retryDiscoveryFailure(failure: ConversionDiscoveryResult['failure
   const known=new Set([...mainIds,...discoveryRecovered.value.map(item=>item.candidate_id)]);
   const newItems=result.items.filter(item=>!known.has(item.candidate_id));
   if(result.items.length){
+   syncResourceBindings(result.items, requestResources);
    discoveryVersionOptions.value=[...new Set([...discoveryVersionOptions.value,...result.items.map(item=>item.sdk_version).filter(Boolean)])];
    discoveryRecovered.value=[...discoveryRecovered.value,...newItems];
   }
@@ -172,9 +215,15 @@ async function retryDiscoveryFailure(failure: ConversionDiscoveryResult['failure
 }
 function loadDiscovery(){
  clearRetries();
+ const requestProjectId = props.projectId;
  const query = discoveryQuery.value;
  const signature = JSON.stringify(query);
- void reads.run('discovery',signal=>discoverConversionEnvironments(props.projectId,query,signal),value=>{
+ const requestResources = currentResourceFingerprints.value;
+ void reads.run('discovery',signal=>discoverConversionEnvironments(requestProjectId,query,signal),value=>{
+  if (props.projectId !== requestProjectId || JSON.stringify(discoveryQuery.value) !== signature) return;
+  // Display follows the accepted query response. Candidate action eligibility is
+  // checked separately against the resource evidence snapshot used for the read.
+  syncResourceBindings(value.items, requestResources);
   discovery.value=value;discoverySignature.value=signature;
   discoveryVersionOptions.value=[...new Set([...discoveryVersionOptions.value,...value.items.map(item=>item.sdk_version).filter(Boolean)])];
  });
@@ -182,6 +231,7 @@ function loadDiscovery(){
 function discoveryCandidateActive(item: ConversionDiscoveryCandidate) {
  if (!discoveryFresh.value || item.state !== 'available' || !item.selectable) return false;
  if (!discovery.value?.items.includes(item) && !discoveryRecovered.value.includes(item)) return false;
+ if (!resourceStillMatches(item)) return false;
  return !item.expires_at||Date.parse(item.expires_at)>Date.now();
 }
 function chooseDiscoveredResource(item: ConversionDiscoveryCandidate) {
@@ -250,6 +300,7 @@ defineExpose({invalidate: invalidateDiscovery, isCandidateActive: discoveryCandi
     <el-button :disabled="!discoveryFresh||!discovery.page.has_more" @click="changeDiscoveryPage(discovery.page.offset+discovery.page.returned)">下一页</el-button>
    </div>
    <p v-if="!discoveryFresh" class="environment-stale" role="status">上次成功读取（<span :title="discovery.observed_at">{{ discoveryLocalTime(discovery.observed_at) }}</span>）已失效：当前条件或读取结果不可用于编辑或保存；请重新读取。</p>
+   <p v-if="discoveryFresh&&discoveryResourceStaleCount" class="environment-stale" role="status">关联资源证据已变化，{{ discoveryResourceStaleCount }} 个受影响候选已失去编辑或保存资格；请重新读取环境信息。</p>
    <el-alert v-if="discoveryFresh&&discovery.failures.length" :title="`有 ${discovery.failures.length} 项读取不完整；其余候选仍可使用，未自动重试。`" type="warning" :closable="false"/>
    <ul v-if="discoveryFresh&&discovery.failures.length" class="environment-discovery-failures">
     <li v-for="(failure,index) in discovery.failures" :key="discoveryFailureKey(failure,index)" :data-failure-resource-id="failure.resource_id||''">

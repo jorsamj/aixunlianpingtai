@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from platform_core.conversion import file_record
@@ -86,7 +87,8 @@ def _fixture(tmp_path: Path, *, chip: str = "bm1688", precision: str = "fp16",
     top_reference = work / "sophon_top_reference.npz"
     top_reference.write_bytes(b"top-reference-fixture")
     tpu_output = work / "model_bm1688_f16_tpu_outputs.npz"
-    tpu_output.write_bytes(b"tpu-output-fixture")
+    np.savez(tpu_output, output_Concat=np.ones((1, 3, 32, 32), dtype=np.float32),
+             output_Concat_f32=np.ones((1, 3, 32, 32), dtype=np.float32) + 0.25)
     tpu_mapping = {
         "status": "UNCONFIRMED", "cause": "competing_sdk_alias_candidates",
         "selection": selection, "candidate_names": ["output_Concat", "output_Concat_f32"],

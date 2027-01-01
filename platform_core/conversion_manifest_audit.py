@@ -26,6 +26,10 @@ from .conversion import (
     source_manifest_digest,
     verify_source_manifest_digest,
 )
+from .sophon_runtime import (
+    DIRECT_ONNX_CLASS_MAPPING_STATUS,
+    direct_onnx_label_evidence_verified,
+)
 
 AUDIT_SCHEMA_VERSION = 1
 
@@ -188,6 +192,28 @@ def rebuild_inference_contract(manifest: Mapping[str, Any]) -> dict[str, Any]:
     binding = source.get("label_binding") if isinstance(source.get("label_binding"), Mapping) else {}
     label_ready = (str(binding.get("status") or "") == "verified" and bool(labels)
                    and bool(str(binding.get("mapping_sha256") or "")))
+    document = manifest.get("source_manifest") if isinstance(manifest.get("source_manifest"), Mapping) else {}
+    export = document.get("export") if isinstance(document.get("export"), Mapping) else {}
+    documented_source = document.get("source") if isinstance(document.get("source"), Mapping) else {}
+    reused_existing_onnx = bool(export.get("reused_existing_onnx") is True)
+    direct_evidence = source.get("onnx_label_evidence")
+    if not isinstance(direct_evidence, Mapping):
+        direct_evidence = documented_source.get("onnx_label_evidence")
+    if reused_existing_onnx and isinstance(direct_evidence, Mapping):
+        layout = str((source.get("output_contract") or {}).get("layout") or "").strip().lower()
+        direct_verified = direct_onnx_label_evidence_verified(
+            direct_evidence, labels=labels,
+            source_sha256=str(source.get("sha256") or ""),
+            algorithm_id=str(source.get("algorithm_id") or ""),
+            version_id=str(source.get("version_id") or ""),
+            layout=layout)
+        mapping_ready = bool(label_ready and direct_verified)
+        mapping_status = DIRECT_ONNX_CLASS_MAPPING_STATUS if mapping_ready else "incomplete"
+    else:
+        # Historical PT manifests (and pre-evidence direct-ONNX manifests) keep
+        # their original interpretation and sealed digests.
+        mapping_ready = label_ready
+        mapping_status = "verified_pt_and_version" if mapping_ready else "incomplete"
     return {
         "schema_version": 1,
         "model_sha256": next((str(row.get("sha256") or "") for row in outputs
@@ -201,11 +227,11 @@ def rebuild_inference_contract(manifest: Mapping[str, Any]) -> dict[str, Any]:
         "postprocessing": {"owner": "caller", "nms": "external", "confidence_threshold": None,
                            "nms_iou_threshold": None, "coordinates": "unverified"},
         "class_mapping": [{"class_id": index, "code": code} for index, code in enumerate(labels)]
-        if label_ready else [],
-        "class_mapping_sha256": str(binding.get("mapping_sha256") or "") if label_ready else "",
-        "class_mapping_status": "verified_pt_and_version" if label_ready else "incomplete",
+        if mapping_ready else [],
+        "class_mapping_sha256": str(binding.get("mapping_sha256") or "") if mapping_ready else "",
+        "class_mapping_status": mapping_status,
         "caller_acknowledged": False,
-        "status": "requires_caller_ack" if label_ready else "incomplete",
+        "status": "requires_caller_ack" if mapping_ready else "incomplete",
     }
 
 

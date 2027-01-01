@@ -4,6 +4,7 @@ import csv
 import hashlib
 import io
 import re
+import tempfile
 import zipfile
 from pathlib import Path
 
@@ -18,6 +19,7 @@ from platform_core.deployment.numeric_consistency import (
 
 POLICY = "sophon-top-detect-v1"
 FP16_POLICY = "sophon-fp16-detect-synthetic-v1"
+FROZEN_SOURCE_PROTOCOL = "sophon-fp16-source-frozen-input-v1"
 SYNTHETIC_SAMPLE_IDS = ("rgb-gradient", "seeded-noise", "dark", "bright", "channel-contrast")
 REAL_IMAGE_POLICY = "sophon-fp16-diagnostic-images-v1"
 NUMERIC_DIFFERENCE_SCHEMA = "sophon-numeric-difference-v1"
@@ -820,6 +822,133 @@ def _archive_metadata(path):
             stage="归档结构", cause="invalid_npz_archive", file_state="unreadable") from error
 
 
+def _read_and_validate_member(archive, name, metadata, *, stage, expected_shape=None,
+                              expected_dtype=None):
+    """Read one member completely; header-only success is never array integrity."""
+    import numpy as np
+
+    if name not in list(archive.files):
+        raise FinalOutputStructureError(
+            f"最终输出归档结构失败：成员缺失：{name}", stage=stage, expected=name,
+            candidates=[metadata[name]] if name in metadata else [],
+            cause="member_missing", file_state="missing_member")
+    try:
+        value = archive[name]
+    except Exception as error:  # noqa: BLE001 - any read/decompress/parse failure is corrupt
+        raise FinalOutputStructureError(
+            f"最终输出归档结构失败：成员损坏、截断或不可读：{name}：{error}",
+            stage=stage, expected=name,
+            candidates=[metadata[name]] if name in metadata else [],
+            cause="archive_member_unreadable_or_truncated", file_state="member_unreadable") from error
+    if not isinstance(value, np.ndarray) or not value.size:
+        raise FinalOutputStructureError(
+            f"最终输出归档结构失败：成员为空数组：{name}", stage=stage, expected=name,
+            candidates=[metadata[name]] if name in metadata else [],
+            cause="archive_member_empty", file_state="empty")
+    try:
+        finite = bool(np.isfinite(value).all())
+    except (TypeError, ValueError) as error:
+        raise FinalOutputStructureError(
+            f"最终输出归档结构失败：成员值类型无法核验有限性：{name}",
+            stage=stage, expected=name,
+            candidates=[metadata[name]] if name in metadata else [],
+            cause="archive_member_non_numeric", file_state="member_invalid") from error
+    if not finite:
+        raise FinalOutputStructureError(
+            f"最终输出归档结构失败：成员包含非有限值：{name}", stage=stage, expected=name,
+            candidates=[metadata[name]] if name in metadata else [],
+            cause="archive_member_non_finite", file_state="member_invalid")
+    if expected_shape is not None or expected_dtype is not None:
+        shape_ok = expected_shape is None or tuple(value.shape) == tuple(expected_shape)
+        dtype_ok = expected_dtype is None or value.dtype == np.dtype(expected_dtype)
+        if not shape_ok or not dtype_ok:
+            raise FinalOutputStructureError(
+                f"最终输出结构校验失败[{stage}]：{name} 期望 shape={expected_shape}, "
+                f"dtype={expected_dtype}；实际 shape={tuple(value.shape)}, dtype={value.dtype}",
+                stage=stage, expected=name,
+                expected_shape=list(expected_shape) if expected_shape is not None else None,
+                expected_dtype=str(expected_dtype) if expected_dtype is not None else None,
+                candidates=[metadata[name]] if name in metadata else [],
+                cause="contract_shape_dtype_or_finite_mismatch", file_state="member_invalid")
+    return value
+
+
+def validate_archive_member_integrity(path, names, *, expected_shape=None, expected_dtype=None,
+                                      stage="归档完整性", require_all=False):
+    """Read-only full array integrity check for explicit members of one NPZ archive."""
+    import numpy as np
+
+    path = Path(path)
+    if path.is_symlink() or not path.is_file():
+        raise FinalOutputStructureError(
+            f"最终输出归档结构失败：文件缺失、不是普通文件或为符号链接：{path.name}",
+            stage=stage, cause="archive_missing_or_symlink", file_state="missing_or_symlink")
+    target_names = [str(name) for name in (names or ()) if isinstance(name, str) and name]
+    if not target_names:
+        raise FinalOutputStructureError(
+            "最终输出归档完整性核验缺少候选成员身份", stage=stage,
+            cause="missing_integrity_target", file_state="invalid")
+    metadata = _archive_metadata(path)
+    try:
+        with np.load(path, allow_pickle=False) as archive:
+            files = list(archive.files)
+            if files != list(metadata):
+                raise FinalOutputStructureError(
+                    f"最终输出归档结构失败：成员列表在读取期间变化：{path.name}",
+                    stage=stage, cause="archive_members_changed", file_state="changed")
+            validate_names = files if require_all else target_names
+            for name in validate_names:
+                _read_and_validate_member(
+                    archive, name, metadata, stage=stage,
+                    expected_shape=expected_shape if not require_all else None,
+                    expected_dtype=expected_dtype if not require_all else None)
+    except FinalOutputStructureError:
+        raise
+    except Exception as error:  # noqa: BLE001 - unreadable archive or member is corrupt
+        raise FinalOutputStructureError(
+            f"最终输出归档结构失败：读取实际数组失败：{error}",
+            stage=stage, cause="archive_read_failed", file_state="unreadable") from error
+    return metadata
+
+
+def _validate_competing_candidates(path, metadata, contract, binding_error, stage):
+    import numpy as np
+
+    candidate_names = []
+    for item in binding_error.candidates or []:
+        if isinstance(item, dict) and isinstance(item.get("name"), str) and item["name"]:
+            if item["name"] not in candidate_names:
+                candidate_names.append(item["name"])
+    if not candidate_names:
+        raise FinalOutputStructureError(
+            "最终输出归档结构失败：竞争别名候选缺少可核验成员身份", stage=stage,
+            cause="missing_integrity_target", file_state="invalid")
+    expected = None
+    expected_name = str(binding_error.expected or "")
+    if expected_name and expected_name in contract:
+        expected = contract[expected_name]
+    elif len(contract) == 1:
+        expected = next(iter(contract.values()))
+    expected_shape = list(expected["shape"]) if isinstance(expected, dict) else None
+    expected_dtype = str(expected["dtype"]) if isinstance(expected, dict) else None
+    try:
+        with np.load(path, allow_pickle=False) as archive:
+            if list(archive.files) != list(metadata):
+                raise FinalOutputStructureError(
+                    f"最终输出归档结构失败：成员列表在读取期间变化：{path.name}",
+                    stage=stage, cause="archive_members_changed", file_state="changed")
+            for name in candidate_names:
+                _read_and_validate_member(
+                    archive, name, metadata, stage=stage,
+                    expected_shape=expected_shape, expected_dtype=expected_dtype)
+    except FinalOutputStructureError:
+        raise
+    except Exception as error:  # noqa: BLE001 - unreadable archive is corrupt
+        raise FinalOutputStructureError(
+            f"最终输出归档结构失败：读取竞争别名候选数组失败：{error}",
+            stage=stage, cause="archive_read_failed", file_state="unreadable") from error
+
+
 def validate_final_output_archive(path, contract, *, allow_additional=False,
                                   compiler_mapping=None, semantic_confirmed=False,
                                   return_evidence=False, stage=""):
@@ -829,10 +958,18 @@ def validate_final_output_archive(path, contract, *, allow_additional=False,
     path = Path(path)
     stage_label = stage or "归档校验"
     metadata = _archive_metadata(path)
-    mapping = resolve_final_output_mapping(
-        list(contract), list(metadata), contracts=contract, metadata=metadata,
-        allow_additional=allow_additional, compiler_mapping=compiler_mapping,
-        semantic_confirmed=semantic_confirmed, stage=stage_label)
+    try:
+        mapping = resolve_final_output_mapping(
+            list(contract), list(metadata), contracts=contract, metadata=metadata,
+            allow_additional=allow_additional, compiler_mapping=compiler_mapping,
+            semantic_confirmed=semantic_confirmed, stage=stage_label)
+    except FinalOutputBindingError as binding_error:
+        if binding_error.cause == "competing_sdk_alias_candidates":
+            # Complete-but-unconfirmed is only allowed after every competing
+            # candidate array is actually readable and structurally valid.
+            # This check never chooses among aliases.
+            _validate_competing_candidates(path, metadata, contract, binding_error, stage_label)
+        raise
     bound = mapping["outputs"]
     try:
         with np.load(path, allow_pickle=False) as archive:
@@ -842,34 +979,75 @@ def validate_final_output_archive(path, contract, *, allow_additional=False,
                     stage=stage_label, cause="archive_members_changed",
                     file_state="changed")
             for source_name, actual_name in bound.items():
-                value = archive[actual_name]
                 expected = contract[source_name]
-                if (value.shape != tuple(expected["shape"])
-                        or value.dtype != np.dtype(expected["dtype"])
-                        or not value.size or not np.isfinite(value).all()):
-                    raise FinalOutputStructureError(
-                        f"最终输出结构校验失败[{stage_label}]：{source_name} -> {actual_name} "
-                        f"期望 shape={tuple(expected['shape'])}, dtype={expected['dtype']}；"
-                        f"实际 shape={tuple(value.shape)}, dtype={value.dtype}, "
-                        f"非空={bool(value.size)}, 全有限={bool(np.isfinite(value).all())}",
-                        stage=stage_label, expected=source_name,
-                        expected_shape=list(expected["shape"]), expected_dtype=str(expected["dtype"]),
-                        candidates=[metadata[actual_name]], cause="contract_shape_dtype_or_finite_mismatch",
-                        file_state="member_invalid")
+                _read_and_validate_member(
+                    archive, actual_name, metadata, stage=stage_label,
+                    expected_shape=expected["shape"], expected_dtype=expected["dtype"])
     except FinalOutputStructureError:
         raise
-    except (OSError, zipfile.BadZipFile, ValueError) as error:
+    except Exception as error:  # noqa: BLE001 - any unreadable archive/member is corrupt
         raise FinalOutputStructureError(
             f"最终输出归档结构失败：读取实际数组失败：{error}",
             stage=stage_label, cause="archive_read_failed") from error
     return mapping if return_evidence else bound
 
 
+def _write_npz_view(path, arrays):
+    import numpy as np
+
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_STORED) as archive:
+        for name, value in arrays.items():
+            buffer = io.BytesIO()
+            np.lib.format.write_array(buffer, np.asanyarray(value), allow_pickle=False)
+            archive.writestr(f"{name}.npy", buffer.getvalue())
+
+
+def _comparison_archive_view(source, required, bound, destination, stage):
+    """Build a lossless canonical-key view when the two archives use different final names.
+
+    Original archives are never modified: the source output names are used only
+    as comparison keys in a temporary view, while all original extra tensors are
+    preserved unchanged for explicit ``compare_all`` diagnostics.
+    """
+    import numpy as np
+
+    arrays = {}
+    bound_names = set(bound.values())
+    with np.load(source, allow_pickle=False) as archive:
+        files = list(archive.files)
+        for source_name in required:
+            actual = bound[source_name]
+            if actual not in files:
+                raise FinalOutputStructureError(
+                    f"阶段数值比较视图缺少已绑定最终输出：{source_name} -> {actual}",
+                    stage=stage, expected=source_name, cause="comparison_view_member_missing")
+            arrays[source_name] = np.array(archive[actual], copy=True)
+        for key in files:
+            if key in bound_names:
+                continue
+            if key in arrays:
+                raise NumericEvidenceError(
+                    f"阶段数值比较无法无损保留最终键名不同的归档：成员 {key} 与源输出名冲突",
+                    stage=stage, cause="comparison_view_key_collision")
+            arrays[key] = np.array(archive[key], copy=True)
+    _write_npz_view(destination, arrays)
+    return destination
+
+
 def compare_sophon_outputs(onnx, left_output, right_output, *, command, required_outputs,
                             tolerance, stage, report_path=None, allow_additional_left=False,
                             allow_additional_right=False, semantic_confirmed=False,
-                            compiler_mapping=None, return_mapping=False, differences=None):
+                            compiler_mapping=None, compiler_mapping_left=None,
+                            compiler_mapping_right=None, return_mapping=False, differences=None):
     """Compare every declared final output using an actual, complete npz_tool report.
+
+    Left and right archives are bound independently to the same source ONNX
+    output contract; a source output may resolve to different real member names
+    on each side (for example an exact name on one side and a unique SDK alias on
+    the other).  When the real names differ, a temporary canonical-name view is
+    compared and the original archive digests, real key names, mapping facts and
+    selection bases stay in the returned evidence.  Extra tensors remain present
+    so explicit ``compare_all`` intermediate diagnostics keep their meaning.
 
     When ``differences`` is supplied, official report failures are recorded as
     structured numeric differences and returned after identity checks instead
@@ -886,96 +1064,148 @@ def compare_sophon_outputs(onnx, left_output, right_output, *, command, required
         raise FinalOutputStructureError("阶段数值比较输入不允许符号链接",
                                         stage=stage, cause="comparison_input_symlink")
     left_record, right_record = file_record(left_path), file_record(right_path)
+    left_compiler_mapping = compiler_mapping_left if compiler_mapping_left is not None else compiler_mapping
+    right_compiler_mapping = compiler_mapping_right if compiler_mapping_right is not None else compiler_mapping
     left_mapping = validate_final_output_archive(
         left_path, contract, allow_additional=allow_additional_left,
-        compiler_mapping=compiler_mapping, semantic_confirmed=semantic_confirmed,
+        compiler_mapping=left_compiler_mapping, semantic_confirmed=semantic_confirmed,
         return_evidence=True, stage=f"{stage}（左侧）")
     right_mapping = validate_final_output_archive(
         right_path, contract, allow_additional=allow_additional_right,
-        compiler_mapping=compiler_mapping, semantic_confirmed=semantic_confirmed,
+        compiler_mapping=right_compiler_mapping, semantic_confirmed=semantic_confirmed,
         return_evidence=True, stage=f"{stage}（右侧参考）")
     bound_left, bound_right = left_mapping["outputs"], right_mapping["outputs"]
-    if bound_left != bound_right:
-        raise FinalOutputBindingError(
-            f"阶段输出与参考的实际最终输出名称映射不一致：左侧={bound_left}，右侧={bound_right}",
-            stage=stage, expected=", ".join(contract), cause="left_right_mapping_mismatch")
+    normalized = any(bound_left[name] != bound_right[name] for name in contract)
     with np.load(left_path, allow_pickle=False) as left, np.load(right_path, allow_pickle=False) as right:
         left_files, right_files = list(left.files), list(right.files)
-    common = set(left_files) & set(right_files)
-    if not set(bound_left.values()) <= common:
-        raise FinalOutputStructureError(
-            "阶段数值比较的空交集或遗漏最终输出", stage=stage,
-            expected=", ".join(bound_left.values()), cause="empty_or_missing_final_intersection")
-    report = Path(report_path) if report_path is not None else right_path.with_suffix(".csv")
-    report.unlink(missing_ok=True)
-    command_error = None
+    view_directory = tempfile.TemporaryDirectory(prefix="sophon-output-view-") if normalized else None
     try:
-        command("npz_tool", "compare", str(left_path), str(right_path), "--tolerance", tolerance,
-                "--forall", "--save", str(report), stage=stage)
-    except Exception as error:
-        command_error = error
-    if not report.is_file() or report.is_symlink():
-        raise NumericEvidenceError(
-            f"官方数值比较未产生完整可读报告：{stage}", stage=stage,
-            cause="comparison_report_missing") from command_error
-    try:
-        rows = read_official_comparison_rows(report, common)
-        failed = {name for name, row in rows.items() if row.get("pass") == "False"}
-    except Exception as error:
-        raise NumericEvidenceError(
-            f"官方数值比较报告不完整或格式无效：{error}", stage=stage,
-            cause="comparison_report_invalid") from (command_error or error)
-    if failed and differences is None:
-        raise NumericToleranceError(
-            f"阶段数值比较存在未通过输出：{', '.join(sorted(failed))}",
-            stage=stage, failed_outputs=sorted(failed), tolerance=tolerance, report=str(report))
-    if command_error is not None and not failed:
-        raise NumericEvidenceError(
-            f"官方数值比较命令失败但报告声称全部通过，证据不一致：{command_error}",
-            stage=stage, cause="comparison_command_report_mismatch") from command_error
-    if (file_record(left_path) != left_record or file_record(right_path) != right_record
-            or report.is_symlink()):
-        raise NumericEvidenceError("阶段数值比较期间输入或报告身份发生变化",
-                                   stage=stage, cause="comparison_identity_changed")
-    record = file_record(report)
-    if failed and differences is not None:
-        for output_name in sorted(failed):
-            row = rows.get(output_name) or {}
-            missing = [key for key in ("sim_cos", "sim_euc", "sqnr") if key not in row]
-            if missing:
-                raise NumericEvidenceError(
-                    f"官方数值比较报告缺少输出指标列：{output_name}",
-                    stage=stage, cause="comparison_report_metric_missing")
-            differences.append({
-                "schema": NUMERIC_DIFFERENCE_SCHEMA,
-                "category": "numeric_tolerance",
-                "status": "failed",
-                "metric": "official_output_comparison",
-                "message": (
-                    f"阶段数值比较存在未通过输出：{output_name}；"
-                    f"pass={row.get('pass')}，sim_cos={row.get('sim_cos')}，"
-                    f"sim_euc={row.get('sim_euc')}，sqnr={row.get('sqnr')}；"
-                    f"官方容差={tolerance}"
-                ),
-                "stage": stage,
-                "sample_id": "",
-                "output_name": output_name,
-                "actual": row.get("sim_cos"),
-                "reference_threshold": tolerance,
-                "details": {
-                    "failed_outputs": [output_name],
-                    "tolerance": tolerance,
-                    "official_row": dict(row),
-                    "report": record,
-                    "thresholds_checked": True,
-                    "nms_checked": False,
-                },
-                "checks": {"official_comparison": "failed"},
+        if normalized:
+            directory = Path(view_directory.name)
+            left_compare = _comparison_archive_view(
+                left_path, list(contract), bound_left, directory / "left.npz",
+                f"{stage}（左侧比较视图）")
+            right_compare = _comparison_archive_view(
+                right_path, list(contract), bound_right, directory / "right.npz",
+                f"{stage}（右侧比较视图）")
+            with np.load(left_compare, allow_pickle=False) as left, \
+                    np.load(right_compare, allow_pickle=False) as right:
+                expected_keys = set(left.files) & set(right.files)
+            if not set(contract) <= expected_keys:
+                raise FinalOutputStructureError(
+                    "阶段数值比较视图缺少最终输出交集", stage=stage,
+                    expected=", ".join(contract), cause="empty_or_missing_final_intersection")
+        else:
+            left_compare, right_compare = left_path, right_path
+            expected_keys = set(left_files) & set(right_files)
+            if not set(bound_left.values()) <= expected_keys:
+                raise FinalOutputStructureError(
+                    "阶段数值比较的空交集或遗漏最终输出", stage=stage,
+                    expected=", ".join(bound_left.values()), cause="empty_or_missing_final_intersection")
+        pairing = []
+        for source_name in contract:
+            left_name, right_name = bound_left[source_name], bound_right[source_name]
+            pairing.append({
+                "source_output": source_name,
+                "left_output": left_name,
+                "right_output": right_name,
+                "report_output": source_name if normalized else left_name,
+                "left_selection": left_mapping["bindings"][source_name]["selection"],
+                "right_selection": right_mapping["bindings"][source_name]["selection"],
+                "left_archive": left_record,
+                "right_archive": right_record,
             })
-    if return_mapping:
-        return record, {"schema": OUTPUT_MAPPING_SCHEMA, "stage": stage,
-                        "left": left_mapping, "right": right_mapping}
-    return record
+        pairing_by_report = {item["report_output"]: item for item in pairing}
+        report = Path(report_path) if report_path is not None else right_path.with_suffix(".csv")
+        report.unlink(missing_ok=True)
+        command_error = None
+        try:
+            command("npz_tool", "compare", str(left_compare), str(right_compare), "--tolerance",
+                    tolerance, "--forall", "--save", str(report), stage=stage)
+        except Exception as error:
+            command_error = error
+        if not report.is_file() or report.is_symlink():
+            raise NumericEvidenceError(
+                f"官方数值比较未产生完整可读报告：{stage}", stage=stage,
+                cause="comparison_report_missing") from command_error
+        try:
+            rows = read_official_comparison_rows(report, expected_keys)
+            failed = {name for name, row in rows.items() if row.get("pass") == "False"}
+        except Exception as error:
+            raise NumericEvidenceError(
+                f"官方数值比较报告不完整或格式无效：{error}", stage=stage,
+                cause="comparison_report_invalid") from (command_error or error)
+        if failed and differences is None:
+            raise NumericToleranceError(
+                f"阶段数值比较存在未通过输出：{', '.join(sorted(failed))}",
+                stage=stage, failed_outputs=sorted(failed), tolerance=tolerance, report=str(report))
+        if command_error is not None and not failed:
+            raise NumericEvidenceError(
+                f"官方数值比较命令失败但报告声称全部通过，证据不一致：{command_error}",
+                stage=stage, cause="comparison_command_report_mismatch") from command_error
+        if (file_record(left_path) != left_record or file_record(right_path) != right_record
+                or report.is_symlink()):
+            raise NumericEvidenceError("阶段数值比较期间输入或报告身份发生变化",
+                                       stage=stage, cause="comparison_identity_changed")
+        record = file_record(report)
+        if failed and differences is not None:
+            for output_name in sorted(failed):
+                row = rows.get(output_name) or {}
+                missing = [key for key in ("sim_cos", "sim_euc", "sqnr") if key not in row]
+                if missing:
+                    raise NumericEvidenceError(
+                        f"官方数值比较报告缺少输出指标列：{output_name}",
+                        stage=stage, cause="comparison_report_metric_missing")
+                paired = pairing_by_report.get(output_name) or {
+                    "source_output": output_name, "left_output": output_name,
+                    "right_output": output_name,
+                    "left_selection": "", "right_selection": "",
+                    "left_archive": left_record, "right_archive": right_record,
+                }
+                differences.append({
+                    "schema": NUMERIC_DIFFERENCE_SCHEMA,
+                    "category": "numeric_tolerance",
+                    "status": "failed",
+                    "metric": "official_output_comparison",
+                    "message": (
+                        f"阶段数值比较存在未通过输出：{output_name}；"
+                        f"pass={row.get('pass')}，sim_cos={row.get('sim_cos')}，"
+                        f"sim_euc={row.get('sim_euc')}，sqnr={row.get('sqnr')}；"
+                        f"官方容差={tolerance}"
+                    ),
+                    "stage": stage,
+                    "sample_id": "",
+                    "output_name": output_name,
+                    "actual": row.get("sim_cos"),
+                    "reference_threshold": tolerance,
+                    "details": {
+                        "failed_outputs": [output_name],
+                        "tolerance": tolerance,
+                        "official_row": dict(row),
+                        "report": record,
+                        "source_output_name": paired["source_output"],
+                        "left_output_name": paired["left_output"],
+                        "right_output_name": paired["right_output"],
+                        "left_selection": paired["left_selection"],
+                        "right_selection": paired["right_selection"],
+                        "thresholds_checked": True,
+                        "nms_checked": False,
+                    },
+                    "checks": {"official_comparison": "failed"},
+                })
+        if return_mapping:
+            return record, {
+                "schema": OUTPUT_MAPPING_SCHEMA, "stage": stage,
+                "left": {**left_mapping, "archive": left_record},
+                "right": {**right_mapping, "archive": right_record},
+                "pairing": pairing,
+                "report": record,
+                "normalized_view": normalized,
+            }
+        return record
+    finally:
+        if view_directory is not None:
+            view_directory.cleanup()
 
 
 def require_synthetic_sample_set(evidence):
@@ -992,6 +1222,29 @@ def require_synthetic_sample_set(evidence):
                 r"[0-9a-f]{64}", str(record.get("sha256", ""))):
             raise ValueError("Sophon 合成输入文件身份无效或重复")
         names.add(record["sha256"])
+    return samples
+
+
+def require_frozen_source_sample_set(evidence):
+    """Validate the single frozen-input independent source comparison sample."""
+    input_record = evidence.get("input")
+    if (not isinstance(input_record, dict)
+            or input_record.get("name") != "sophon_synthetic_input_v1.npz"
+            or not re.fullmatch(r"[0-9a-f]{64}", str(input_record.get("sha256", "")))
+            or type(input_record.get("size_bytes")) is not int or input_record["size_bytes"] <= 0):
+        raise ValueError("Sophon 独立源对照缺少有效冻结输入身份")
+    samples = evidence.get("samples")
+    if (not isinstance(samples, list) or len(samples) != 1 or not isinstance(samples[0], dict)
+            or samples[0].get("id") != "rgb-gradient"):
+        raise ValueError("Sophon 独立源对照冻结输入样本集合无效")
+    row = samples[0]
+    if row.get("input") != input_record:
+        raise ValueError("Sophon 独立源对照样本输入与冻结输入身份不一致")
+    output = row.get("output")
+    if (not isinstance(output, dict) or not isinstance(output.get("name"), str)
+            or not output["name"] or not re.fullmatch(r"[0-9a-f]{64}", str(output.get("sha256", "")))
+            or type(output.get("size_bytes")) is not int or output["size_bytes"] <= 0):
+        raise ValueError("Sophon 独立源对照样本缺少可核验最终输出身份")
     return samples
 
 

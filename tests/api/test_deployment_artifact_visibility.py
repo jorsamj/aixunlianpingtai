@@ -277,6 +277,8 @@ def test_sophon_binding_failure_end_to_end_produces_sanitized_diagnostics_withou
     import traceback
     assert getattr(raised.value, "code", "") == "SOPHON_OUTPUT_BINDING_FAILED", "".join(
         traceback.format_exception(raised.value))
+    assert "独立源对照缺项" in str(raised.value)
+    assert "label_binding" in str(raised.value)
 
     finished = json.loads((job_dir / "job.json").read_text(encoding="utf-8"))
     assert finished["status"] == "failed"
@@ -300,7 +302,11 @@ def test_sophon_binding_failure_end_to_end_produces_sanitized_diagnostics_withou
                for row in diagnostic["tpu_ir_mapping"]["candidates"])
     assert diagnostic["independent_source_comparison"]["status"] == "NOT_EXECUTED"
     assert {item["check"] for item in diagnostic["not_executed"]} == {
-        "final_output_mapping", "compare_sophon_outputs", "compare_sophon_simulation_vs_tpu_npz"}
+        "final_output_mapping", "compare_sophon_outputs",
+        "compare_sophon_simulation_vs_tpu_npz", "source_label_and_contract_evidence"}
+    missing = next(item for item in diagnostic["not_executed"]
+                   if item["check"] == "source_label_and_contract_evidence")
+    assert "label_binding" in missing["reason"]
     # Sanitized: no absolute work/source paths in persisted or logged diagnostic.
     serialized = json.dumps(diagnostic, ensure_ascii=False)
     assert str(tmp_path) not in serialized and str(job_dir) not in serialized

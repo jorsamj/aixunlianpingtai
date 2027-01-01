@@ -1,5 +1,45 @@
 # AI 开发接续入口
 
+## 2027-01-01 · 只读发现展示与候选操作资格分离（基线 `7af73ad27`）
+
+- **实现提交**：`036e6447d`（唯一分支 `feature/external-algorithm-publishing`；`VERSION.txt` 保持 `42.24.615`，四份受保护未跟踪文档、AGENTS、CI workflow、PR 状态、素材回收、Task 安全核心及转换 Worker 修复未改）。
+- **补修根因与修复**：同一 `local-rk`、同一 `config_revision` 正常检测由 `checking → available` 时，上一版仍把关联资源全字段指纹变化当作展示失效而清空分页。现将「分页结果能否展示」与「候选能否编辑或保存」分离：分页/重试回执仅按请求项目与查询签名接受展示，不再因资源轮询/证据变化取消或清空列表；候选操作资格单独对照发现读取起点的资源快照指纹校验，关联配置修订、删除或证据变化时仅受影响候选失去编辑/保存资格并显示“请重新读取环境信息”提示，不发出保存请求。切项目、改筛选、翻页、显式检测、保存未知结果等原有失效保护、过期检查、服务端候选身份/版本复核及迟到旧响应丢弃保持。
+- **确定性回归（先旧后新）**：将两个分页交错用例的轮询回执改为同一 `local-rk`、同一 `config_revision`、`checking → available`，受控路由 + 测试时钟分别验证轮询先到与分页先到；旧静态构建两种顺序均复现 `100 → 0` 失败，重建后 `npx playwright test tests/native-conversion-discovery.spec.ts` **7 passed**（保留 7 条用例覆盖，验证 `100 → 1 → 100`、页码/计数、受影响候选禁用与提示、关联修订后保存零请求、查询/项目迟到响应丢弃）；`npm run build:app`（137 local resources）、`npx vue-tsc --noEmit`、`git diff --check` 通过。
+- **边界与 CI**：完整浏览器回归交 GitHub-hosted CI；推送后按最终准确 SHA 单次查询 Frontend Runtime Stabilization `frontend` Job 与 P1Z，受阻如实记录。
+
+## 2027-01-01 · 模型转换环境后台轮询与只读发现分页竞态修复（基线 `9a4ed3055`）
+
+- **实现提交**：`7ca3389d7`（唯一分支 `feature/external-algorithm-publishing`；`VERSION.txt` 保持 `42.24.615`，四份受保护未跟踪文档、AGENTS、CI workflow、PR 状态、素材回收、Task 安全核心及已通过的转换 Worker 修复未改）。
+- **根因与修复**：`frontend/src/app/ConversionEnvironment.vue` 原 `watch(resources)` 对每次 `load()` 新数组引用无条件 `invalidateDiscovery()`，后台轮询回执在分页请求前后到达都会取消读取或清空候选；`ConversionEnvironmentDiscovery.vue` 现接收 `resources` 快照，使用稳定资源指纹仅对当前发现/恢复候选关联资源的配置修订、删除、证据变化失效，普通轮询同数据新数组与无关资源更新不再取消分页或清空列表；分页/重试回执应用前校验请求项目、查询签名与资源基线，迟到旧响应丢弃；保留切项目、改筛选、显式检测、保存未知结果等原有失效保护、候选过期检查与服务端候选身份/版本复核，未新增检测/登记/保存副作用。
+- **确定性回归（先旧后新）**：新增 `frontend/tests/native-conversion-discovery.spec.ts` 用例，用受控路由回执与 Playwright 测试时钟安排资源轮询与「上一页」交错，不使用固定睡眠/延长超时。旧静态构建上 `poll-before-page` 与 `page-before-poll` 均复现 `100 → 0` 失败；重建修复构建后 `npx playwright test tests/native-conversion-discovery.spec.ts` **7 passed**（含正常 `100 → 1 → 100`、关联资源修订变化旧候选清空/不可用、查询与项目切换迟到响应丢弃及原副作用断言）；`npm run build:app`（137 local resources）与 `npx vue-tsc --noEmit`、`git diff --check` 通过。
+- **边界与 CI**：本机未跑全量浏览器回归；完整浏览器交 GitHub-hosted CI。推送后按最终准确 SHA 单次查询 CI，重点 Frontend Runtime Stabilization `frontend` Job 与 P1Z；查询受阻如实记录，不报通过。
+
+## 2027-01-01 · 共享转换 Worker 非算能标签证据初始化 P0 回归（基线 `658b96819`）
+
+- **实现提交**：`e61ddc4f7`（唯一分支 `feature/external-algorithm-publishing`；`VERSION.txt` 保持 `42.24.615`，四份受保护未跟踪文档、AGENTS、CI workflow 与 PR 状态未改；未改素材回收、Task 安全核心或上一轮算能门禁）。
+- **根因与修复**：`deployment_worker.py::main` 的 `direct_onnx_label_evidence` 原只在 `target == 'sophon'` 分支初始化，公共清单构造无条件读取导致寒武纪等非算能转换 `UnboundLocalError`。现进入转换目标分支前初始化 `direct_onnx_label_evidence = None`，算能直接 ONNX 路径继续按真实证据赋值，移除分支内重复初始化。
+- **本地验证（LOCALLY_VERIFIED）**：`python -m pytest tests/api/test_cambricon_conversion.py tests/unit/test_sophon_independent_source_continuation.py tests/unit/test_sophon_risk_continuation.py -q` **41 passed**；`python -m pytest tests/integration/test_conversion_delivery_chain.py tests/integration/test_os_supervisor_onnx_cpu_pilot_live.py -q` **5 passed**；`py_compile` 与 `git diff --check` 通过（Windows 隔离环境）。真实 SDK `SDK_REAL_NOT_VERIFIED`、板端 `HARDWARE_PENDING`、真实新畅联发送 `NOT_VERIFIED`；素材回收 `UNKNOWN_INPROCESS_CONSUMER` 另行记录未修改。
+- **CI**：推送后按最终准确 SHA 单次查询 Push 和 PR CI，重点 Remote Conversion Runtime 与 Node Agent Executor；查询受阻时如实记录错误。
+
+## 2027-01-01 · 算能独立审查三问题修复（基线 `a0d83f8f3`）
+
+- **实现提交**：`dac1703b7`（唯一分支 `feature/external-algorithm-publishing`；`VERSION.txt` 保持 `42.24.615`，四份受保护未跟踪文档、AGENTS、CI workflow 与 PR 状态未改）。仅处理算能 BM1688 FP16 审查问题，不操作 A800/双 4070/生产环境，未执行真实转换、板端验证或新畅联发送。
+- **P0 损坏 TPU NPZ 不可进入风险确认/发送（`dac1703b7`）**：`platform_core/deployment/sophon_numeric.py` 新增完整数组读取校验 `_read_and_validate_member`/`validate_archive_member_integrity`，`validate_final_output_archive` 在竞争别名引发 `competing_sdk_alias_candidates` 前实际读取并校验全部相关候选数组（截断/不可读/空/非有限/结构不符按 `FinalOutputStructureError` 硬阻断），不按形状/数值/后缀/顺序选键、不改原 NPZ/摘要/真实键名。`sophon_risk_continuation._verify_full` 对新确认及未完成确认按原 attempt 归档身份只读补做 TPU 归档完整性核验；已完成确认继续幂等回查，确认阶段不导出/编译/模拟/新建任务。
+- **P1 缺少 TPU 参考回执与准入（`dac1703b7`）**：`deployment_worker.build_sophon` 在 `tpu_reference_missing` 时分别记录 `validation_execution.official`（TPU IR 官方对照、BMODEL 对 TPU 参考对照均 `NOT_EXECUTED` 及 `tpu_ir_reference_missing` 原因）、`independent_source_comparison` 实际结果（`PASSED`/`DIFFERENCES_RECORDED` 与证据）、`resource_sdk_probe` 原能力含义与 `top_reference`；顶层 `numeric_compare_verified=False`、`numeric_compare_status="NOT_EXECUTED"`、`compiler_numeric_status="official_comparison_not_executed"`，不把独立对照当作官方对照。Worker 写入真实回执/清单后终态失败，禁止普通成功、`candidate_ready` 下载资格、正式登记、风险确认和外发；`sophon_runtime.sophon_missing_tpu_reference_blocks_delivery` 与 `sophon_candidate`、`model_artifacts`、`app.py`/下载包、`external_publish_request`、`remote_conversion_runtime`、`conversion_tasks` 沿既有入口 fail-closed，并识别旧版 `passed_independent_source_comparison`/候选未完成说明。
+- **P2 直接导入 ONNX 标签证据来源（`dac1703b7`）**：`collect_sophon_direct_onnx_label_evidence` 通过后记录来源摘要、冻结标签顺序、label_binding、ONNX metadata names 与 output_contract 核验明细并封存于 `source_manifest.source.onnx_label_evidence`；`source_pt_label_check="not_applicable_direct_onnx"`，`inference_contract.class_mapping_status="verified_direct_onnx_and_version"`，不生成 PT 已验证事实；`conversion_manifest_audit.rebuild_inference_contract` 按证据重建并保留历史 PT 清单/旧摘要读取兼容；缺项/顺序冲突/合同冲突继续 incomplete/拒绝，不按输出 shape 推断类别。
+- **本地验证（LOCALLY_VERIFIED）**：`tests/unit/test_sophon_independent_source_continuation.py` 新增头完整但数组截断的双别名 NPZ Worker/旧诊断拒绝确认（无登记/下载/发布零调用）、TPU 缺失独立通过及纯数值差异的 Worker 回执/清单/准入、直接 ONNX 真实证据/缺项/顺序冲突与历史 PT 重建兼容用例。定向合集（新文件 + Sophon 绑定/风险/映射/数值/保留/候选/补充/转换/质量续转、manifest audit/source、conversion tasks、remote transport、deployment visibility）**407 passed, 2 skipped**；复跑关键集 **166 passed**；`py_compile` 与 `git diff --check` 通过（Windows 隔离替身）。真实 TPU-MLIR 1.30.2 SDK `SDK_REAL_NOT_VERIFIED`、真实 BM1688 板端 `HARDWARE_PENDING`、真实新畅联发送 `NOT_VERIFIED`。
+- **CI**：推送后按最终准确 SHA 单次查询 Push/PR CI；查询受阻时如实记录错误，不报通过。
+
+## 2027-01-01 · 算能 BM1688 FP16 独立源 ONNX 对照与绑定风险继续贯通（基线 `40cc8991d`）
+
+- **实现提交**：`d621680aa`（唯一开发分支 `feature/external-algorithm-publishing`；`VERSION.txt` 保持 `42.24.615`，四份受保护未跟踪文档、AGENTS、CI workflow 与 PR 状态未改）。仅处理算能 BM1688 FP16，不改寒武纪或其他厂商。
+- **独立源对照与 TOP 解耦**：TOP 正常通过时不生成 TOP 失败 supplemental；仅真实存在同一 attempt 的历史 TOP 失败补充证据时才保留并核对。解除独立源 ONNX 对照对 supplemental 的依赖：使用同一 job/attempt 的源 ONNX、冻结确定性输入、BMODEL 与可核验最终输出，输出 `sophon-fp16-source-frozen-input-v1` 证据；不伪造样本或证据。复用 `rgb-gradient` 模拟输出前核对样本、输入、BMODEL、输出身份，不一致禁止复用；仅转换验证阶段可对合法输入重新模拟，风险确认后不重编译/不重跑模拟/不新建任务/不启用远端权重。
+- **TPU IR 参考缺失分支**：真正缺失/已清理的 TPU IR NPZ 且 BMODEL/源/输入/产物身份可信时记录 TPU 依赖检查未执行并继续独立 BMODEL 模拟/源 ONNX 最终核验；空文件、损坏 NPZ、符号链接/目录路径、BModel/源/输入身份变化、标签/检测输出合同不明仍阻断。历史 `sophon_top_supplemental.json` 继续按原合同校验。
+- **输出比较与直接 ONNX 证据**：`compare_sophon_outputs` 左右分别独立绑定输出后按同一源 ONNX 输出配对，支持两侧最终键名不同，保留原归档记录/摘要/真实键名/映射选择依据，并在规范化临时视图时保留 `compare_all` 中间层成员，不按 `_f32`、顺序、shape 或数值猜键。直接导入 ONNX 不要求 PT 导出回执；复用权威来源/摘要/标签顺序/label_binding/ONNX 元数据 names/output_contract 证据，缺项明确列出并阻断，禁止按 `[1,8,8400]` 推断标签。
+- **风险确认链路**：`sophon_risk_continuation._verify_full`/归档允许无 supplemental 的真实独立对照证据（校验冻结输入、协议/样本输入输出绑定、来源与诊断一致），有历史 supplemental 时继续按原合同校验；沿用同 attempt 归档、既有 `ModelArtifactService` 登记、下载与既有新畅联单权重发送门禁。新贯通回归从真实 TOP 通过、无 supplemental、TPU 双别名竞争、实际独立源对照纯数值差异，走到风险确认、同 attempt 归档登记下载及发布替身仅一次指定权重写入；并覆盖错 attempt、缺冻结输入身份、缺协议/缺标签证据、损坏/缺失/篡改身份阻断。
+- **本地验证（LOCALLY_VERIFIED）**：`python -m pytest` 定向套件（新 `test_sophon_independent_source_continuation.py` + 既有 Sophon 绑定/风险/映射/数值/保留/候选/补充/转换/质量续转/低概率及 `test_deployment_artifact_visibility.py`）**270 passed, 2 skipped**；`test_remote_conversion_transport.py` + `test_conversion_tasks.py` + `test_sophon_quality_continuation.py` **79 passed**；`py_compile` 与 `git diff --check` 通过（Windows 隔离替身）。`test_sophon_artifact_retention.py` 中原 3 个旧“数值差异应失败”断言已按基线实际 `NUMERIC_DIFFERENCES_RECORDED` 候选语义更新，TPU 缺失/损坏分支断言已按新合同区分。
+- **未验/边界**：真实 TPU-MLIR 1.30.2 SDK 编译/独立反序列化保持 `SDK_REAL_NOT_VERIFIED`，真实 BM1688 板端保持 `HARDWARE_PENDING`；未操作 A800、双 4070、生产数据/服务，未真实发送新畅联；真实新畅联单权重外发与现场同 job/attempt 产物仍待独立验证。本轮最终推送 SHA 的 GitHub CI 仅在推送后按准确 SHA 查询一次并如实记录。
+
 ## 2026-12-31 · MLU370 新 MagicMind HALF 输入输出合同（基线 `2e3fc6507`）
 
 - **新合同与代码**：`platform_core/cambricon_runtime.py` 将新产物合同切换为 MagicMind 接口 `input_dtypes=HALF`、`output_dtypes=HALF`（优先 `DataType.FLOAT16`，兼容绑定枚举名 `HALF`，通过 `network.get_input(0)/get_output(0).set_data_type` 设置），保留 `force_float16`、`mlu370 -> mtp_372`、640/800、`.magicmind` 命名与源 PT/ONNX FP32 校验；新增 `HALF_INTERFACE_CONTRACT="cambricon-mlu370-half-io-v1"`、`PROFILE="magicmind-mlu370-s4-fp16-half-io-v1"`、`COMPILE_CONTRACT` 并写入 detect contract/params/metadata。反序列化同时校验读写 dtype 并输出 `input_dtypes`/`output_dtypes`/`input_dtype`/`output_dtype`/`interface_contract`；新编译仅接受 HALF/HALF，独立脚本 inspect 仍可读取历史 FP32 模型并按历史合同报告。`cambricon_container`/`cambricon_artifact`/`model_artifact_metadata` 同步：新旧模型按 dtype/合同分离，历史 FP32 元数据/摘要/原件不改且继续通过历史校验，新模型记录真实 HALF dtype；`ConversionCreate.vue` 新合同提示更新为 FP16 输入输出。

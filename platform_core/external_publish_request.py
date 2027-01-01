@@ -94,6 +94,18 @@ def request_external_auto_publish_for_conversion_if_enabled(
     status = str(conversion_job.get("status") or "").strip().lower()
     if status not in SUCCESSFUL_CONVERSION_STATUSES:
         return False
+    if str(conversion_job.get("target") or "").strip().lower() == "sophon":
+        from .sophon_runtime import sophon_missing_tpu_reference_blocks_delivery
+        manifest = {}
+        manifest_path = str(conversion_job.get("manifest_path") or "").strip()
+        if manifest_path:
+            try:
+                manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+            except (OSError, ValueError, TypeError):
+                manifest = {}
+        if (sophon_missing_tpu_reference_blocks_delivery(conversion_job)
+                or sophon_missing_tpu_reference_blocks_delivery(manifest)):
+            return False
 
     algorithm_id = ""
     version_id = ""
