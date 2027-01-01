@@ -50,10 +50,12 @@ python tools/instance_migration_audit.py trace \
   (--model-version project:algorithm:version | --material project:image_id | --task task_id)
 
 python tools/instance_migration_audit.py path-check \
-  --data-dir <隔离数据根> --output <独立输出目录> --mapping mapping.json
+  --data-dir <隔离数据根> --output <独立输出目录> --mapping mapping.json \
+  [--max-items N]
 
 python tools/instance_migration_audit.py compare \
-  --source <源清单目录> --target <目标清单目录> --output <独立对账目录>
+  --source <源清单目录> --target <目标清单目录> --output <独立对账目录> \
+  [--mapping mapping.json]
 ```
 
 注意：
@@ -70,7 +72,17 @@ python tools/instance_migration_audit.py compare \
 - `summary.md`：中文摘要报告（检查范围/证据等级、项目概况、正式资产、外部依赖、GT、训练历史、外部权重、转换产物、活动任务、缓存、风险、对账、未验证边界）。
 - `compare` 额外输出 `diff.jsonl`。
 
-`manifest.json` 仅在全部必要流完成并计算自身摘要后最后发布；中断/异常写出 `completed=false`/`INCOMPLETE` 或无可识别完整清单。`compare` 不信任自报的 `completed=true`：重新校验格式、固定文件名/路径、记录数、字节、SHA、JSONL 行、重复稳定键、截断与范围；任何不一致均禁止完整通过。
+`manifest.json` 仅在全部必要流完成并计算自身摘要后最后发布；`manifest_id` 必须为 64 位小写 SHA256 并匹配最终脱敏正文，空值/缺失/格式错误/不一致一律拒绝。中断/异常写出 `completed=false`/`INCOMPLETE` 或无可识别完整清单。`compare` 不信任自报的 `completed=true`：重新校验格式、固定文件名/路径、记录数、字节、SHA、JSONL 行、重复稳定键、截断与范围；任何不一致均禁止完整通过。
+
+`compare` 独立流式核验源/目标实际 `findings.jsonl`、自报 `findings_summary`/`audit_result`、`coverage`、输入审计健康以及活动/发布风险；输出独立 `diff_count`/`difference_count`、`source_audit`/`target_audit`、`migration_assessment` 和 `audit_result`。差异数量为 0 不代表迁移验收通过；输入存在 BLOCKER/ERROR/FAIL 或活动执行风险为 `BLOCKED`，关键 UNKNOWN/覆盖不完整/截断/证据维度变化为 `INCOMPLETE`。未经可靠映射证明且与目标路径一致的变化保持 `PATH_CHANGE_UNVERIFIED`，不会输出 `LEGAL_PATH_CHANGE`。
+
+目录枚举统一使用 `list_dir_bounded`（`os.scandir` + `limit+1` 有界选择）：准确区分 N-1/N/N+1，截断/目录不可读/链接被拒绝均进入 findings 与 coverage，不通过静默提高上限掩盖。SQLite 大表使用键集分页/点查，收集器不保留随素材/任务/候选/路径总数无限增长的完整缓存；`manifest` 重复键检测使用外部分块排序或排序邻接检测，保持有界内存。
+
+`trace` 对不存在的模型/素材/任务/项目/算法返回阻断；模型追溯限定目标版本、祖先血缘版本和关联任务并区分直接/继承；素材与任务追溯只返回真实关联任务/算法/模型，并报告冻结快照缺失、血缘环/断链/跨项目、GT 历史差异和退休引用等证据边界。
+
+ZIP 导入审计只读取 `import_uploads/*/upload.json` 与 `import_jobs`（含 `.history`，跳过 `.diagnostics` 内容）元数据，不读取分片内容、不改变 ZIP 业务生命周期；孤立 uploading/paused 会话、损坏/不可解析元数据、身份/项目冲突、缺失会话、取消中意图均产生 finding，正常 completed 历史不误报。
+
+`path-check` 按实际来源扫描结果生成 `source_reports`、findings、coverage 与退出码；存储/模型/算法 DB 损坏、WAL/附属文件、schema 不支持、配置或行损坏、来源截断都不会被映射配置正确或空路径掩盖。
 
 证据按独立维度记录，不使用“高等级覆盖低等级”：
 `record_exists`、`reference_resolved`、`metadata_consistent`、`recorded_digest_consistent`、`bytes_verified`、`historical_evidence_complete`、`business_relation_consistent`、`runtime_restore_verified`。每个维度为 `PASS/FAIL/UNKNOWN/NOT_VERIFIED/NOT_APPLICABLE`；本轮真实恢复永远不输出 PASS。
@@ -108,4 +120,4 @@ python -m pytest -q \
   tests/unit/test_instance_migration_audit_cli.py
 ```
 
-测试覆盖 MIG-T01～MIG-T64 对应隔离场景，包括错误/损坏/不支持 schema/WAL、路径越界/映射冲突、候选草稿/回执、清单截断/篡改/重复、内容预算、输出保护、只读前后不变、无网络/调度和受控中断。
+测试覆盖 MIG-T01～MIG-T64 对应既有隔离场景，以及本轮 MIG-T65～MIG-T92 对应补充反例：对账输入审计健康与实际 findings/coverage 核验（T65～T70）、`manifest_id` 规范完整性（T71）、ZIP 上传/导入生命周期与历史不误报（T72～T77）、路径来源损坏/截断/目录枚举覆盖（T78～T81）、追溯不存在对象/多代血缘/真实关联/快照 GT 与范围（T82～T88）、有界目录 N-1/N/N+1 与不可读/链接拒绝（T89～T90）、有界收集器缓存与定向回归（T91～T92）。本轮定向测试 **72 passed**；前端 `node --test tests/frontend/native-training-create.test.mjs` **8 passed**。真实迁移/生产/硬件仍为 `NOT_VERIFIED`。

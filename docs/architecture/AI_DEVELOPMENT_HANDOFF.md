@@ -1,5 +1,13 @@
 # AI 开发接续入口
 
+## 2027-01-01 · CL-R4-MIG P0/P1 审计缺陷收口（基线 `fee78e389`）
+
+- **实现提交**：`0a1ac1234`（修复 `tests/frontend/native-training-create.test.mjs` 缺失正式 `/base-resolution` 响应与 `expectedBaseIdentity` fixture，并新增基座读取失败/资格拒绝反例）、`e5aa173d9`（迁移审计 compare/ZIP/path-check/manifest_id/trace/有界目录与缓存修复）。唯一分支 `feature/external-algorithm-publishing`；`VERSION` 保持 `42.24.615`；四份保护文档哈希未变；未改 CI Workflow、正式数据库 Schema、Task 安全核心、产品菜单/API。
+- **P0 收口**：compare 现独立流式读取并核验源/目标实际 findings、自报 `findings_summary`/`audit_result`、coverage、独立证据维度、输入审计健康及活动/发布风险；输出独立 `diff_count`/`difference_count`、`source_audit`/`target_audit`、`migration_assessment`/`audit_result`，差异为 0 不等于验收通过；仅 `--mapping` 校验通过且映射结果与目标路径一致才输出 `LEGAL_PATH_CHANGE`，否则保持 `PATH_CHANGE_UNVERIFIED`。`manifest_id` 缺失/空/null/非规范 64 位小写 SHA256/不一致均拒绝。ZIP `upload.json`/`import_jobs`（含 `.history`，跳过 `.diagnostics` 内容）生命周期检查补齐孤立 uploading/paused、损坏、身份/项目冲突、缺失会话、取消中与正常 completed 历史不误报，不读取分片内容。`path-check` 按实际来源生成 `source_reports`/coverage/findings/exit，DB 损坏/WAL/schema/配置或行损坏/截断均不被映射配置掩盖。
+- **P1 收口**：trace 不存在模型/素材/任务/项目/算法阻断；模型追溯限定目标版本及祖先血缘/任务并区分直接/继承，检查祖先快照与任务项目范围；素材/任务追溯验证真实关联算法/任务/模型与 coverage；多代血缘、循环、断链、跨项目、GT/快照缺失和退休引用保留 finding/边界。所有目录枚举使用 `list_dir_bounded` 并在截断/不可读/链接拒绝时产出 coverage/findings；移除 `task_rows`/`version_keys`/`version_refs`/`snapshot_ids_by_project`/`material_ids`/`artifact_ids` 等无界缓存，manifest 重复键检测改为外部分块排序或排序邻接检测。
+- **验证（LOCALLY_VERIFIED）**：`python -m pytest -q tests/unit/test_instance_migration_audit_io.py tests/unit/test_instance_migration_audit_inventory.py tests/unit/test_instance_migration_audit_compare.py tests/unit/test_instance_migration_audit_cli.py` **72 passed**；`node --test tests/frontend/native-training-create.test.mjs` **8 passed**。真实迁移/备份/恢复/清理/生产/硬件/20万级性能未执行，保持 `NOT_VERIFIED`/`HARDWARE_PENDING`。
+- **CI/后续**：集中推送后按最终准确 SHA 单次查询 CI；若 `gh` 未认证则如实记录查询 BLOCKED / `CI_PENDING`，不轮询、不重复触发。
+
 ## 2027-01-01 · CL-R4-MIG 完整实例只读迁移审计（基线 `7888b1248`）
 
 - **实现提交**：`0086dbe0a`（只读审计核心、清单/预检/追溯/外部与活动检查/路径/对账/缓存分类/清单自完整性）、`1237c2c0c`（离线单一 CLI 与退出码/预算/受控中断）。唯一分支 `feature/external-algorithm-publishing`；`VERSION.txt` 保持 `42.24.615`；四份保护文档哈希匹配；未修改现有迁移中心页面/HTTP API/Schema/Task 安全核心/前端/CI Workflow。
