@@ -11,7 +11,7 @@ const svg=(width:number,height:number,label:string)=>`<svg xmlns="http://www.w3.
 
 const summary={...revision,requested_count:2,matched_count:2,eligible_count:2,pending_annotation_count:0,positive_label_codes:['smoke'],selection_validation:{...revision,requested_count:2,eligible_count:2,excluded_count:0,unknown_count:0}};
 const seededTrain={ids:['img1','img2'],count:2,summary,revision};
-type Fixture={optionsGate?:Promise<void>;assetGate?:Promise<void>;baseGate?:Promise<void>;benchmarkGate?:Promise<void>;benchmarkFailure?:boolean;benchmarkSuccess?:boolean;startFailure?:boolean;recovery?:{get?:(n:number,taskId?:string)=>any;release?:(n:number)=>any};seedPending?:string;seedDraft?:any;rows?:any[];pagedRows?:Record<number,any[]>;realImages?:Record<string,string>;baseVersion?:string;inherited?:{imgsz?:number;precision?:string};asset?:Record<string,any>};
+type Fixture={optionsGate?:Promise<void>;assetGate?:Promise<void>;baseGate?:Promise<void>;benchmarkGate?:Promise<void>;benchmarkFailure?:boolean;benchmarkSuccess?:boolean;startFailure?:boolean;replaceOnRecovery?:string;recovery?:{get?:(n:number,taskId?:string)=>any;release?:(n:number)=>any};seedPending?:string;seedDraft?:any;rows?:any[];pagedRows?:Record<number,any[]>;realImages?:Record<string,string>;baseVersion?:string;inherited?:{imgsz?:number;precision?:string};asset?:Record<string,any>};
 
 async function mountVue(page:Page,fixture:Fixture={}){
  let optionsCalls=0,posts=0,startBodies:any[]=[],recoveryGets=0,recoveryReleases=0,pageBodies:any[]=[],freezes=0,benchmarkCalls=0;
@@ -104,6 +104,9 @@ async function mountVue(page:Page,fixture:Fixture={}){
     return route.fulfill({json:value});
    }
    recoveryGets++;
+   if(fixture.replaceOnRecovery){
+    await page.evaluate(([key,taskId])=>sessionStorage.setItem(key,JSON.stringify({projectId:'p',algorithmId:'a',taskId})),['training-create-pending:'+receiptScope,fixture.replaceOnRecovery]);
+   }
    const value=fixture.recovery?.get?.(recoveryGets,taskId)??{ok:true,project_id:'p',algorithm_id:'a',task_id:taskId,state:'not_created',can_clear_pending:false,release_required:true,reuse_task_id:false,message:'后端未发现原任务，但必须先完成未创建身份解除'};
    if(value instanceof Error)throw value;
    return route.fulfill({status:value?.status||200,json:value?.body??value});
@@ -672,5 +675,33 @@ test('CL-R4 TRAIN-T71/T72/T73 lost release response re-queries original identity
   }
   if(index===0)await target.screenshot({path:resolve('../artifacts/test-runs/clr4-train/vue-clr4-12-release-lost-requeried.png'),animations:'disabled'});
   if(screenshot)await target.screenshot({path:resolve('../artifacts/test-runs/clr4-train/'+screenshot),animations:'disabled'});
+ }
+});
+
+test('CL-R4 TRAIN-T81/T82/T83 stale recovery response cannot clear or switch page to old task after persisted receipt changes',async({page,context})=>{
+ const replacement='train_'+'c'.repeat(32);
+ for(const [index,state] of ['deleted','released','created'].entries()){
+  const target=index===0?page:await context.newPage();
+  const f=await mountVue(target,{startFailure:true,replaceOnRecovery:replacement,seedDraft:{
+   draft:{algorithmId:'a',baseVersionId:'',trainingMode:'quick',history_policy:'new_for_algorithm',materialIds:['img1','img2'],newLabelCodes:['smoke'],config:{model:'yolo11n.pt'},resource:{device:'cpu'}},
+   train:seededTrain,positive:{ids:['img1','img2'],count:2},negative:{ids:[],count:0},test:{ids:[],count:0},
+  },recovery:{get:(_n,taskId)=>({ok:true,project_id:'p',algorithm_id:'a',task_id:taskId,state,can_clear_pending:state!=='unknown',reuse_task_id:state==='created',message:state==='deleted'?'原训练任务已删除':state==='released'?'原创建身份已解除':'训练任务已创建',
+   ...(state==='created'?{task:{task_id:taskId,kind:'TRAINING',task_type:'TRAINING',status:'QUEUED',project_id:'p',algorithm_id:'a'}}:{})})}});
+  await target.goto('/app/#/projects/p/training/create?algorithm=a&dialog=1');
+  const dialog=target.getByRole('dialog',{name:'创建训练任务',exact:true});
+  await dialog.getByRole('button',{name:'3 确认创建',exact:true}).click();
+  await dialog.getByRole('button',{name:'核验并创建训练',exact:true}).click();
+  const confirmation=target.getByRole('dialog',{name:'确认本次训练',exact:true});
+  await confirmation.getByRole('button',{name:'确认核验并创建',exact:true}).click();
+  await expect.poll(()=>f.posts).toBe(1);
+  await expect(confirmation).toBeHidden();
+  await expect(dialog.locator('[data-training-recovery]')).toBeVisible();
+  await expect(dialog.locator('.el-alert--error')).toContainText('训练创建回执已变化');
+  await expect(dialog.getByRole('button',{name:'查看训练任务',exact:true})).toHaveCount(0);
+  await expect(dialog.locator('.el-alert--success')).toHaveCount(0);
+  expect(f.recoveryGets).toBe(1);
+  expect(f.recoveryReleases).toBe(0);
+  const stored=JSON.parse(await target.evaluate(key=>sessionStorage.getItem(key),'training-create-pending:'+receiptScope));
+  expect(stored.taskId).toBe(replacement);
  }
 });

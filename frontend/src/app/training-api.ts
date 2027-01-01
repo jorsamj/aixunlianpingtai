@@ -427,6 +427,7 @@ interface TrainingCreationReceipt {
   projectId: string;
   algorithmId: string;
   taskId: string;
+  scope?: string;
 }
 
 export type TrainingCreationRecoveryState =
@@ -449,28 +450,75 @@ export interface TrainingCreationRecoveryResult {
 const trainingCreationReceiptKey = (projectId: string, scope?: string) => 'training-create-pending:' + (scope || projectId);
 const creationReceipts = new Map<string, TrainingCreationReceipt>();
 
-export function pendingTrainingCreation(projectId: string, scope?: string): TrainingCreationReceipt | null {
+function validTrainingCreationReceipt(value: unknown, projectId: string, scope?: string): value is TrainingCreationReceipt {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const saved = value as Record<string, unknown>;
+  if (saved.projectId !== projectId
+      || typeof saved.algorithmId !== 'string' || !saved.algorithmId
+      || !isCanonicalTrainingTaskId(saved.taskId)) return false;
+  if (saved.scope !== undefined) {
+    if (typeof saved.scope !== 'string' || scope === undefined || saved.scope !== scope) return false;
+  }
+  return true;
+}
+
+function readPersistentTrainingCreation(projectId: string, scope?: string): TrainingCreationReceipt | null {
   const key = trainingCreationReceiptKey(projectId, scope);
-  const current = creationReceipts.get(key);
-  if (current) return current;
+  let raw: string | null;
   try {
-    const raw = sessionStorage.getItem(key);
-    if (raw === null) return null;
-    const saved = JSON.parse(raw);
-    if (saved?.projectId === projectId && typeof saved.algorithmId === 'string' && saved.algorithmId && isCanonicalTrainingTaskId(saved.taskId)) return saved;
+    raw = sessionStorage.getItem(key);
   } catch {
-    // A corrupt or unreadable receipt cannot prove the previous request absent.
+    throw new Error('训练创建回执不可读取，请核验训练任务后再继续');
+  }
+  if (raw === null) return null;
+  try {
+    const saved = JSON.parse(raw);
+    if (validTrainingCreationReceipt(saved, projectId, scope)) return saved;
+  } catch {
+    // Invalid JSON is handled by the same fail-closed identity error below.
   }
   throw new Error('训练创建回执不可读取，请核验训练任务后再继续');
 }
 
+export function pendingTrainingCreation(projectId: string, scope?: string): TrainingCreationReceipt | null {
+  const key = trainingCreationReceiptKey(projectId, scope);
+  const memory = creationReceipts.get(key) || null;
+  // The persisted receipt is the durable owner. Memory is only a cache and can
+  // never resurrect a removed receipt or override a newer persisted identity.
+  const stored = readPersistentTrainingCreation(projectId, scope);
+  if (memory) {
+    if (!validTrainingCreationReceipt(memory, projectId, scope)) {
+      if (stored) {
+        creationReceipts.set(key, stored);
+        return stored;
+      }
+      throw new Error('训练创建回执状态不一致，请刷新后核验训练任务');
+    }
+    if (!stored) throw new Error('训练创建回执状态不一致，请刷新后核验训练任务');
+    if (memory.algorithmId !== stored.algorithmId || memory.taskId !== stored.taskId || memory.projectId !== stored.projectId) {
+      // A newer persisted receipt wins; stale memory must not block or clear it.
+      creationReceipts.set(key, stored);
+      return stored;
+    }
+    creationReceipts.set(key, stored);
+    return stored;
+  }
+  if (stored) {
+    creationReceipts.set(key, stored);
+    return stored;
+  }
+  return null;
+}
+
 function rememberTrainingCreation(receipt: TrainingCreationReceipt, scope?: string) {
   const key = trainingCreationReceiptKey(receipt.projectId, scope);
-  sessionStorage.setItem(key, JSON.stringify(receipt));
-  creationReceipts.set(key, receipt);
+  const stored = scope === undefined ? receipt : {...receipt, scope};
+  sessionStorage.setItem(key, JSON.stringify(stored));
+  creationReceipts.set(key, stored);
 }
 
 function receiptMatchesCurrent(receipt: TrainingCreationReceipt, scope?: string) {
+  if (receipt.scope !== undefined && scope !== undefined && receipt.scope !== scope) return false;
   try {
     const pending = pendingTrainingCreation(receipt.projectId, scope);
     return Boolean(pending && pending.projectId === receipt.projectId
@@ -481,9 +529,14 @@ function receiptMatchesCurrent(receipt: TrainingCreationReceipt, scope?: string)
 }
 
 function clearTrainingCreation(receipt: TrainingCreationReceipt, scope?: string) {
-  const pending = pendingTrainingCreation(receipt.projectId, scope);
-  if (pending?.taskId !== receipt.taskId || pending?.algorithmId !== receipt.algorithmId) return false;
   const key = trainingCreationReceiptKey(receipt.projectId, scope);
+  // Always verify the persisted receipt before removing the key; stale memory
+  // must never be permitted to delete a replacement receipt.
+  const stored = readPersistentTrainingCreation(receipt.projectId, scope);
+  if (!stored
+      || stored.projectId !== receipt.projectId
+      || stored.algorithmId !== receipt.algorithmId
+      || stored.taskId !== receipt.taskId) return false;
   try {
     sessionStorage.removeItem(key);
     if (sessionStorage.getItem(key) !== null) throw new Error('receipt still present');
@@ -592,7 +645,8 @@ export async function queryTrainingCreationRecovery(
     // payloads and identity mismatches never unlock the receipt.
     if (!signal?.aborted && (status === undefined || status === 404 || status === 405)) {
       try {
-        return await legacyTaskRecovery(receipt, scope, signal);
+        const legacy = await legacyTaskRecovery(receipt, scope, signal);
+        return {...legacy, receiptCurrent: receiptMatchesCurrent(receipt, scope), receiptCleared: false};
       } catch {
         throw error;
       }
@@ -651,7 +705,7 @@ export async function releaseTrainingCreationIdentity(
 export async function recoverNativeTraining(projectId: string, signal?: AbortSignal, scope?: string) {
   const result = await reconcileTrainingCreation(projectId, signal, scope);
   if (!result) return null;
-  if (result.state === 'created' && result.task) return result.task;
+  if (result.receiptCurrent && result.state === 'created' && result.task) return result.task;
   return null;
 }
 
@@ -911,9 +965,18 @@ export async function submitNativeTraining(options: NativeTrainingSubmission) {
   try {
     const body = await postTrainingCreation(projectId, payload);
     const task = validatedTask(body, receipt);
+    let current = false;
+    try { current = receiptMatchesCurrent(receipt, receiptScope); } catch {}
+    if (!current) {
+      throw Object.assign(
+        new Error('训练创建回执已变化，请核验当前待处理任务状态'),
+        {receiptMismatch: true},
+      );
+    }
     clearTrainingCreation(receipt, receiptScope);
     return task;
   } catch (error) {
+    if ((error as {receiptMismatch?: boolean})?.receiptMismatch === true) throw error;
     if ((error as {definiteRejection?: boolean})?.definiteRejection === true) {
       clearTrainingCreation(receipt, receiptScope);
       throw error;
@@ -923,6 +986,12 @@ export async function submitNativeTraining(options: NativeTrainingSubmission) {
       recovery = await reconcileTrainingCreation(projectId, undefined, receiptScope);
     } catch {
       // A failed readback does not prove that the create request was rejected.
+    }
+    if (recovery?.receiptCurrent === false) {
+      throw Object.assign(
+        new Error('训练创建回执已变化，请核验当前待处理任务状态'),
+        {receiptMismatch: true},
+      );
     }
     if (recovery?.state === 'created' && recovery.task) return recovery.task;
     if (recovery?.state === 'deleted' || recovery?.state === 'released') {

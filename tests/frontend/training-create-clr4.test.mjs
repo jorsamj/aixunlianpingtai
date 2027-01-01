@@ -351,14 +351,22 @@ test('CL-R4-TRAIN T60 an in-flight old recovery result cannot clear a newly repl
   assert.equal(JSON.parse(globalThis.sessionStorage.getItem('training-create-pending:p')).taskId, replacement);
 });
 
-function submitRecoveryFixture() {
+function submitRecoveryFixture({status = 503, body = null, onStart = null} = {}) {
   const f = recoveryFixture();
   f.options.draft = createTrainingDraft({...f.options.draft, materialIds: ['img-1', 'img-2']});
   let fetchPosts = 0;
-  globalThis.fetch = async (url) => {
+  globalThis.fetch = async (url, init = {}) => {
     if (String(url).endsWith('/train/start')) {
       fetchPosts++;
-      return new Response(JSON.stringify({detail: '网关响应丢失'}), {status: 503});
+      const payload = JSON.parse(String(init.body || '{}'));
+      if (onStart) await onStart(payload);
+      if (status >= 200 && status < 300) {
+        return new Response(JSON.stringify({ok: true, task: {
+          task_id: payload.task_id, kind: 'TRAINING', task_type: 'TRAINING',
+          status: 'QUEUED', project_id: 'p', algorithm_id: 'a',
+        }}), {status});
+      }
+      return new Response(JSON.stringify(body || {detail: '网关响应丢失'}), {status});
     }
     throw new Error('unexpected fetch ' + url);
   };
@@ -497,4 +505,171 @@ test('CL-R4-TRAIN T75 retired continue-training source task identity cannot be r
   await assert.rejects(service.submitNativeTraining(f.options), /退役|删除/);
   assert.equal(f.fetchPosts, 0);
   assert.equal(f.postCalls, 0);
+});
+
+const replacementReceipt = {projectId: 'p', algorithmId: 'a', taskId: 'train_' + 'b'.repeat(32)};
+const replacementRaw = JSON.stringify(replacementReceipt);
+
+test('CL-R4-TRAIN T81/T82 stale deleted/released recovery cannot delete a replacement receipt', async () => {
+  for (const [state, message] of [['deleted', '原训练任务已删除'], ['released', '原创建身份已解除']]) {
+    const f = submitRecoveryFixture();
+    const service = await api(f.request);
+    let replaced = false;
+    f.setQuery(taskId => {
+      if (!replaced) {
+        replaced = true;
+        globalThis.sessionStorage.setItem('training-create-pending:p', replacementRaw);
+      }
+      return {ok: true, project_id: 'p', algorithm_id: 'a', task_id: taskId, state, can_clear_pending: true, reuse_task_id: false, message};
+    });
+    let failure = null;
+    try { await service.submitNativeTraining(f.options); } catch (error) { failure = error; }
+    assert.ok(failure);
+    assert.doesNotMatch(failure.message, new RegExp(message));
+    assert.equal(f.fetchPosts, 1);
+    assert.equal(f.queryCalls, 1);
+    assert.equal(globalThis.sessionStorage.getItem('training-create-pending:p'), replacementRaw);
+    assert.equal(service.pendingTrainingCreation('p').taskId, replacementReceipt.taskId);
+  }
+});
+
+test('CL-R4-TRAIN T83 stale created recovery cannot switch current state to the old task', async () => {
+  const f = submitRecoveryFixture();
+  const service = await api(f.request);
+  let replaced = false;
+  f.setQuery(taskId => {
+    if (!replaced) {
+      replaced = true;
+      globalThis.sessionStorage.setItem('training-create-pending:p', replacementRaw);
+    }
+    return {ok: true, project_id: 'p', algorithm_id: 'a', task_id: taskId, state: 'created', can_clear_pending: true, reuse_task_id: true, message: '训练任务已创建',
+      task: {task_id: taskId, kind: 'TRAINING', task_type: 'TRAINING', status: 'QUEUED', project_id: 'p', algorithm_id: 'a'}};
+  });
+  let result = null, failure = null;
+  try { result = await service.submitNativeTraining(f.options); } catch (error) { failure = error; }
+  assert.equal(result, null);
+  assert.ok(failure);
+  assert.equal(globalThis.sessionStorage.getItem('training-create-pending:p'), replacementRaw);
+  assert.equal(service.pendingTrainingCreation('p').taskId, replacementReceipt.taskId);
+});
+
+test('CL-R4-TRAIN T84 a successful old POST cannot clear a replacement receipt', async () => {
+  const f = submitRecoveryFixture({
+    status: 202,
+    onStart: () => globalThis.sessionStorage.setItem('training-create-pending:p', replacementRaw),
+  });
+  const service = await api(f.request);
+  let result = null, failure = null;
+  try { result = await service.submitNativeTraining(f.options); } catch (error) { failure = error; }
+  assert.equal(result, null);
+  assert.ok(failure);
+  assert.match(failure.message, /回执|核验/);
+  assert.equal(globalThis.sessionStorage.getItem('training-create-pending:p'), replacementRaw);
+  assert.equal(service.pendingTrainingCreation('p').taskId, replacementReceipt.taskId);
+});
+
+test('CL-R4-TRAIN T85 definite rejection cannot clear a replacement receipt', async () => {
+  const f = submitRecoveryFixture({
+    status: 422,
+    body: {detail: '素材资格已变化'},
+    onStart: () => globalThis.sessionStorage.setItem('training-create-pending:p', replacementRaw),
+  });
+  const service = await api(f.request);
+  await assert.rejects(service.submitNativeTraining(f.options), /素材资格已变化/);
+  assert.equal(globalThis.sessionStorage.getItem('training-create-pending:p'), replacementRaw);
+  assert.equal(service.pendingTrainingCreation('p').taskId, replacementReceipt.taskId);
+});
+
+test('CL-R4-TRAIN T86 matching memory and persistent receipts still recover and clear normally', async () => {
+  const f = submitRecoveryFixture();
+  const service = await api(f.request);
+  let recoveredTask = '';
+  f.setQuery(taskId => {
+    recoveredTask = taskId;
+    return {ok: true, project_id: 'p', algorithm_id: 'a', task_id: taskId, state: 'created', can_clear_pending: true, reuse_task_id: true, message: '训练任务已创建',
+      task: {task_id: taskId, kind: 'TRAINING', task_type: 'TRAINING', status: 'QUEUED', project_id: 'p', algorithm_id: 'a'}};
+  });
+  const task = await service.submitNativeTraining(f.options);
+  assert.equal(task.task_id, recoveredTask);
+  assert.equal(service.pendingTrainingCreation('p'), null);
+  assert.equal(globalThis.sessionStorage.getItem('training-create-pending:p'), null);
+
+  const g = submitRecoveryFixture();
+  const second = await api(g.request);
+  g.setQuery(taskId => ({ok: true, project_id: 'p', algorithm_id: 'a', task_id: taskId, state: 'deleted', can_clear_pending: true, reuse_task_id: false, message: '原训练任务已删除'}));
+  await assert.rejects(second.submitNativeTraining(g.options), /原训练任务已删除/);
+  assert.equal(second.pendingTrainingCreation('p'), null);
+  assert.equal(globalThis.sessionStorage.getItem('training-create-pending:p'), null);
+});
+
+test('CL-R4-TRAIN T87 memory/persistent mismatch, corrupt/read failure and cleanup failure stay blocked', async () => {
+  // memory A, persistent empty
+  let f = submitRecoveryFixture({onStart: () => globalThis.sessionStorage.removeItem('training-create-pending:p')});
+  let service = await api(f.request);
+  await assert.rejects(service.submitNativeTraining(f.options));
+  assert.throws(() => service.pendingTrainingCreation('p'), /不一致|不可读取|核验/);
+  await assert.rejects(service.submitNativeTraining(f.options));
+  assert.equal(f.fetchPosts, 1);
+
+  // memory A, persistent corrupt
+  f = submitRecoveryFixture({onStart: () => globalThis.sessionStorage.setItem('training-create-pending:p', '{broken')});
+  service = await api(f.request);
+  await assert.rejects(service.submitNativeTraining(f.options));
+  assert.throws(() => service.pendingTrainingCreation('p'), /不一致|不可读取|核验/);
+  assert.equal(globalThis.sessionStorage.getItem('training-create-pending:p'), '{broken');
+
+  // memory A, persistent read failure
+  f = submitRecoveryFixture({onStart: () => { globalThis.sessionStorage.getItem = () => { throw new Error('denied read'); }; }});
+  service = await api(f.request);
+  await assert.rejects(service.submitNativeTraining(f.options));
+  assert.throws(() => service.pendingTrainingCreation('p'), /不一致|不可读取|核验/);
+
+  // memory A, persistent deletion failure
+  f = submitRecoveryFixture();
+  service = await api(f.request);
+  let expectedA = '';
+  f.setQuery(taskId => {
+    expectedA = taskId;
+    return {ok: true, project_id: 'p', algorithm_id: 'a', task_id: taskId, state: 'deleted', can_clear_pending: true, reuse_task_id: false, message: '原训练任务已删除'};
+  });
+  globalThis.sessionStorage.removeItem = () => { throw new Error('denied remove'); };
+  await assert.rejects(service.submitNativeTraining(f.options), /待核验|清理失败|原回执/);
+  assert.equal(service.pendingTrainingCreation('p').taskId, expectedA);
+  assert.equal(JSON.parse(globalThis.sessionStorage.getItem('training-create-pending:p')).taskId, expectedA);
+  await assert.rejects(service.submitNativeTraining(f.options));
+  assert.equal(f.fetchPosts, 1);
+
+  // fresh module, memory empty, persistent corrupt
+  const g = recoveryFixture();
+  const fresh = await api(g.request);
+  globalThis.sessionStorage.setItem('training-create-pending:p', '{broken');
+  assert.throws(() => fresh.pendingTrainingCreation('p'), /不可读取|核验/);
+
+  // actor/scope keys are isolated and scope metadata mismatch cannot clear another scope
+  const scoped = recoveryFixture();
+  const scopedService = await api(scoped.request);
+  const keyA = 'training-create-pending:scope-A';
+  const keyB = 'training-create-pending:scope-B';
+  globalThis.sessionStorage.setItem(keyA, JSON.stringify({...replacementReceipt, taskId: scoped.taskId, scope: 'scope-A'}));
+  globalThis.sessionStorage.setItem(keyB, JSON.stringify({...replacementReceipt, scope: 'scope-B'}));
+  scoped.setQuery({ok: true, project_id: 'p', algorithm_id: 'a', task_id: scoped.taskId, state: 'deleted', can_clear_pending: true, reuse_task_id: false, message: '原任务已删除'});
+  const cleared = await scopedService.reconcileTrainingCreation('p', undefined, 'scope-A');
+  assert.equal(cleared.receiptCurrent, true);
+  assert.equal(cleared.receiptCleared, true);
+  assert.equal(globalThis.sessionStorage.getItem(keyA), null);
+  assert.equal(JSON.parse(globalThis.sessionStorage.getItem(keyB)).scope, 'scope-B');
+});
+
+test('CL-R4-TRAIN T88 fresh module with empty memory recovers from persisted receipt', async () => {
+  const f = recoveryFixture();
+  globalThis.sessionStorage.setItem('training-create-pending:p', JSON.stringify({projectId: 'p', algorithmId: 'a', taskId: f.taskId}));
+  const freshService = await api(f.request);
+  f.setQuery({ok: true, project_id: 'p', algorithm_id: 'a', task_id: f.taskId, state: 'created', can_clear_pending: true, reuse_task_id: true, message: '训练任务已创建',
+    task: {task_id: f.taskId, kind: 'TRAINING', task_type: 'TRAINING', status: 'QUEUED', project_id: 'p', algorithm_id: 'a'}});
+  const result = await freshService.reconcileTrainingCreation('p');
+  assert.equal(result.receiptCurrent, true);
+  assert.equal(result.receiptCleared, true);
+  assert.equal(result.task.task_id, f.taskId);
+  assert.equal(freshService.pendingTrainingCreation('p'), null);
+  assert.equal(globalThis.sessionStorage.getItem('training-create-pending:p'), null);
 });
