@@ -16,7 +16,7 @@ from instance_migration_fixture import (  # noqa: E402
     training_freeze_document, write_meta,
 )
 from platform_core.instance_migration_audit import (  # noqa: E402
-    EXIT_BLOCKED, EXIT_INCOMPLETE, run_inventory_or_preflight, run_path_check, run_trace,
+    EXIT_BLOCKED, EXIT_INCOMPLETE, EXIT_PASS, run_inventory_or_preflight, run_path_check, run_trace,
 )
 from platform_core.instance_migration_audit.contracts import canonical_json  # noqa: E402
 
@@ -1292,6 +1292,311 @@ def test_page_size_and_bounded_scan_consistency_MIG_T117(tmp_path, monkeypatch):
     bounded_codes = codes(bounded_out)
     assert "TRAINING_USAGE_EXPECTED_SCAN_LIMIT" in bounded_codes
     assert "TRAINING_USAGE_EXPECTED_ROW_MISSING" not in bounded_codes
+
+
+def _rename_table(path: Path, old: str, new: str) -> None:
+    db = sqlite3.connect(path)
+    try:
+        db.execute(f'ALTER TABLE "{old}" RENAME TO "{new}"')
+        db.commit()
+    finally:
+        db.close()
+    finalize_sqlite(path)
+
+
+def _rename_column(path: Path, table: str, old: str, new: str) -> None:
+    db = sqlite3.connect(path)
+    try:
+        db.execute(f'ALTER TABLE "{table}" RENAME COLUMN "{old}" TO "{new}"')
+        db.commit()
+    finally:
+        db.close()
+    finalize_sqlite(path)
+
+
+def _rename_usage_table_to_legacy(root: Path) -> None:
+    task_db = root / "task_runtime" / "tasks.sqlite3"
+    _rename_table(task_db, "training_material_usage", "legacy_projection")
+    db = sqlite3.connect(task_db)
+    try:
+        has_usage = db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='training_material_usage'"
+        ).fetchone() is not None
+        has_legacy = db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='legacy_projection'"
+        ).fetchone() is not None
+        assert not has_usage and has_legacy
+    finally:
+        db.close()
+
+
+def _snapshot_tree(root: Path) -> dict[str, str]:
+    return {
+        str(path.relative_to(root)): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in sorted(root.rglob("*")) if path.is_file()
+    }
+
+
+def test_usage_table_missing_blocks_inventory_and_preflight_MIG_T119(tmp_path):
+    root = tmp_path / "t119"
+    root.mkdir()
+    default_instance(root)
+    _rename_usage_table_to_legacy(root)
+    for name, preflight in (("inventory", False), ("preflight", True)):
+        out = tmp_path / f"t119-{name}"
+        result = run_inventory_or_preflight(root, out, preflight=preflight)
+        assert result.exit_code == EXIT_BLOCKED, (name, result)
+        rows = read_jsonl(out / "findings.jsonl")
+        missing = [row for row in rows if row["code"] == "TRAINING_USAGE_TABLE_MISSING"]
+        assert missing, (name, [row["code"] for row in rows])
+        assert missing[0]["severity"] == "ERROR"
+        assert missing[0]["project_id"] == "p1"
+        manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+        assert manifest["completed"] is True
+        assert manifest["audit_result"]["status"] == "BLOCKED"
+        assert manifest["audit_result"]["exit_code"] == 1
+        assert manifest["coverage"]["complete"] is False
+        assert "training_usage" in manifest["coverage"]["unsupported_sections"]
+        assert manifest["audit_result"]["findings_by_severity"].get("ERROR") == len(
+            [row for row in rows if row["severity"] == "ERROR"]
+        )
+        summary = (out / "summary.md").read_text(encoding="utf-8")
+        assert "**BLOCKED**（exit=1）" in summary
+        assert "TRAINING_USAGE_TABLE_MISSING" in summary
+        for filename in ("findings.jsonl", "relationships.jsonl", "assets.jsonl", "summary.md", "manifest.json"):
+            assert (out / filename).is_file()
+        relationships = read_jsonl(out / "relationships.jsonl")
+        assert not any(
+            row["relation"] == "task_uses_material" and row["from_id"] == "task-done"
+            and row["to_id"] == "p1:img1"
+            for row in relationships
+        )
+
+
+def test_usage_table_missing_trace_conclusions_are_explicit_MIG_T120(tmp_path):
+    root = tmp_path / "t120"
+    root.mkdir()
+    default_instance(root)
+    _rename_usage_table_to_legacy(root)
+    runs = [
+        ("model", run_trace(root, tmp_path / "t120-model", model_version="p1:a:v1")),
+        ("task", run_trace(root, tmp_path / "t120-task", task="task-done")),
+        ("material", run_trace(root, tmp_path / "t120-material", material="p1:img1")),
+    ]
+    for name, result in runs:
+        assert result.exit_code == EXIT_BLOCKED, (name, result)
+        out = Path(result.output_dir)
+        rows = read_jsonl(out / "findings.jsonl")
+        found = {row["code"] for row in rows}
+        assert "TRAINING_USAGE_TABLE_MISSING" in found, (name, found)
+        assert "TRACE_NO_USAGE_HISTORY" not in found, (name, found)
+        manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+        assert manifest["completed"] is True
+        assert manifest["audit_result"]["status"] == "BLOCKED"
+        assert manifest["audit_result"]["exit_code"] == 1
+        summary = (out / "summary.md").read_text(encoding="utf-8")
+        assert "**BLOCKED**（exit=1）" in summary
+        assert "TRAINING_USAGE_TABLE_MISSING" in summary
+        relationships = read_jsonl(out / "relationships.jsonl")
+        assert not any(
+            row["relation"] == "task_uses_material" and row["from_id"] == "task-done"
+            and row["to_id"] == "p1:img1"
+            for row in relationships
+        )
+
+
+@pytest.mark.parametrize("missing_column", ["role", "task_id"])
+def test_usage_unsupported_schema_is_structured_not_operational_error_MIG_T122(tmp_path, missing_column):
+    root = tmp_path / f"t122-{missing_column}"
+    root.mkdir()
+    default_instance(root)
+    task_db = root / "task_runtime" / "tasks.sqlite3"
+    _rename_column(task_db, "training_material_usage", missing_column, f"legacy_{missing_column}")
+    runs = [
+        ("inventory", run_inventory_or_preflight(root, tmp_path / f"t122-{missing_column}-inv")),
+        ("preflight", run_inventory_or_preflight(
+            root, tmp_path / f"t122-{missing_column}-pre", preflight=True,
+        )),
+        ("model", run_trace(
+            root, tmp_path / f"t122-{missing_column}-model", model_version="p1:a:v1",
+        )),
+        ("task", run_trace(
+            root, tmp_path / f"t122-{missing_column}-task", task="task-done",
+        )),
+        ("material", run_trace(
+            root, tmp_path / f"t122-{missing_column}-material", material="p1:img1",
+        )),
+    ]
+    for name, result in runs:
+        assert result.exit_code == EXIT_BLOCKED, (name, result)
+        assert result.status == "BLOCKED", (name, result)
+        assert "OperationalError" not in (result.message or ""), (name, result.message)
+        out = Path(result.output_dir)
+        rows = read_jsonl(out / "findings.jsonl")
+        structured = [row for row in rows if row["code"] == "TRAINING_USAGE_SCHEMA_UNSUPPORTED"]
+        assert structured, (name, [row["code"] for row in rows])
+        assert structured[0]["severity"] == "ERROR"
+        assert f"legacy_{missing_column}" in structured[0]["observed"]
+        manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+        assert manifest["completed"] is True
+        assert manifest["audit_result"]["status"] == "BLOCKED"
+        assert manifest["audit_result"]["exit_code"] == 1
+        assert manifest["coverage"]["complete"] is False
+        assert "training_usage" in manifest["coverage"]["unsupported_sections"]
+        for filename in ("findings.jsonl", "relationships.jsonl", "assets.jsonl", "summary.md", "manifest.json"):
+            assert (out / filename).is_file()
+        relationships = read_jsonl(out / "relationships.jsonl")
+        assert not any(
+            row["relation"] == "task_uses_material" and row["from_id"] == "task-done"
+            and row["to_id"] == "p1:img1"
+            for row in relationships
+        )
+
+
+@pytest.mark.parametrize("mode", ["coverage_table_missing", "coverage_column_missing"], ids=["table", "column"])
+def test_coverage_schema_missing_or_unsupported_is_incomplete_not_missing_MIG_T123(tmp_path, mode):
+    root = tmp_path / "d"
+    root.mkdir()
+    default_instance(root)
+    task_db = root / "task_runtime" / "tasks.sqlite3"
+    if mode == "coverage_table_missing":
+        _rename_table(task_db, "training_usage_coverage", "legacy_coverage")
+        expected_code = "TRAINING_USAGE_COVERAGE_MISSING"
+    else:
+        _rename_column(task_db, "training_usage_coverage", "complete", "legacy_complete")
+        expected_code = "TRAINING_USAGE_COVERAGE_SCHEMA_UNSUPPORTED"
+    out = tmp_path / "o"
+    result = run_inventory_or_preflight(root, out)
+    assert result.exit_code == EXIT_INCOMPLETE, result
+    rows = read_jsonl(out / "findings.jsonl")
+    found = {row["code"] for row in rows}
+    assert expected_code in found, found
+    assert "TRAINING_USAGE_EXPECTED_ROW_MISSING" not in found
+    assert not any(row["severity"] in {"BLOCKER", "ERROR", "FAIL"} for row in rows), rows
+    manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["completed"] is True
+    assert manifest["audit_result"]["status"] == "INCOMPLETE"
+    assert manifest["audit_result"]["exit_code"] == 3
+    assert manifest["coverage"]["complete"] is False
+    assert "training_usage_coverage" in manifest["coverage"]["unsupported_sections"]
+    relationships = read_jsonl(out / "relationships.jsonl")
+    assert any(
+        row["relation"] == "task_uses_material" and row["from_id"] == "task-done"
+        and row["to_id"] == "p1:img1"
+        for row in relationships
+    )
+    for name, result_trace in (
+        ("model", run_trace(root, tmp_path / "tm", model_version="p1:a:v1")),
+        ("task", run_trace(root, tmp_path / "tt", task="task-done")),
+        ("material", run_trace(root, tmp_path / "tmat", material="p1:img1")),
+    ):
+        assert result_trace.exit_code == EXIT_INCOMPLETE, (mode, name, result_trace)
+        trace_codes = codes(Path(result_trace.output_dir))
+        assert "TRAINING_USAGE_EXPECTED_ROW_MISSING" not in trace_codes, (mode, name, trace_codes)
+
+
+def test_legal_legacy_and_not_stage_without_usage_table_not_blocked_MIG_T124(tmp_path):
+    # legal legacy project: no training tasks/versions, missing usage projection table
+    legacy_root = tmp_path / "t124-legacy"
+    legacy_root.mkdir()
+    p = create_project(legacy_root, "p1")
+    write_meta(p)
+    seed_storage(legacy_root)
+    content = b"legacy-image"
+    (p / "materials").mkdir(parents=True, exist_ok=True)
+    (p / "materials" / "img1.jpg").write_bytes(content)
+    seed_materials(p, materials=[{
+        "id": "img1", "filename": "img1.jpg", "object_key": "materials/img1.jpg",
+        "sha256": hashlib.sha256(content).hexdigest(), "size_bytes": len(content),
+        "annotated": True,
+    }])
+    seed_annotations(p, annotations=[{"image_id": "img1", "digest": "gt-1", "version": 1}])
+    seed_algorithms(p, algorithms=[])
+    seed_tasks(legacy_root, tasks=[], usage=None, coverage=None)
+    _rename_usage_table_to_legacy(legacy_root)
+    legacy_out = tmp_path / "t124-legacy-out"
+    legacy_result = run_inventory_or_preflight(legacy_root, legacy_out)
+    assert legacy_result.exit_code == EXIT_PASS, legacy_result
+    assert "TRAINING_USAGE_TABLE_MISSING" not in codes(legacy_out)
+
+    # task exists but failed before reaching usage write stage
+    not_stage_root = tmp_path / "t124-not-stage"
+    not_stage_root.mkdir()
+    p2 = create_project(not_stage_root, "p1")
+    write_meta(p2)
+    seed_storage(not_stage_root)
+    (p2 / "materials").mkdir(parents=True, exist_ok=True)
+    (p2 / "materials" / "img1.jpg").write_bytes(content)
+    seed_materials(p2, materials=[{
+        "id": "img1", "filename": "img1.jpg", "object_key": "materials/img1.jpg",
+        "sha256": hashlib.sha256(content).hexdigest(), "size_bytes": len(content),
+        "annotated": True,
+    }])
+    seed_annotations(p2, annotations=[{"image_id": "img1", "digest": "gt-1", "version": 1}])
+    seed_algorithms(p2, algorithms=[])
+    seed_tasks(not_stage_root, tasks=[{
+        "task_id": "task-failed-pre", "project_id": "p1", "kind": "TRAINING",
+        "status": "FAILED", "payload_ref": "payloads/pre.json", "payload": {},
+    }], usage=None, coverage=None)
+    _rename_usage_table_to_legacy(not_stage_root)
+    not_stage_out = tmp_path / "t124-not-stage-out"
+    not_stage_result = run_inventory_or_preflight(not_stage_root, not_stage_out)
+    assert not_stage_result.exit_code == EXIT_PASS, not_stage_result
+    assert "TRAINING_USAGE_TABLE_MISSING" not in codes(not_stage_out)
+
+
+def test_healthy_missing_row_partial_report_and_source_unchanged_MIG_T125(tmp_path):
+    healthy_root = tmp_path / "a"
+    healthy_root.mkdir()
+    default_instance(healthy_root)
+    before_healthy = _snapshot_tree(healthy_root)
+    healthy_out = tmp_path / "ao"
+    healthy = run_inventory_or_preflight(healthy_root, healthy_out)
+    assert healthy.exit_code == EXIT_PASS, healthy
+    healthy_manifest = json.loads((healthy_out / "manifest.json").read_text(encoding="utf-8"))
+    assert healthy_manifest["completed"] is True
+    assert healthy_manifest["audit_result"]["status"] == "PASS"
+    assert healthy_manifest["audit_result"]["exit_code"] == 0
+    assert healthy_manifest["coverage"]["complete"] is True
+    assert healthy_manifest["findings_summary"]["by_code"] == {}
+    assert "**PASS**（exit=0）" in (healthy_out / "summary.md").read_text(encoding="utf-8")
+    assert _snapshot_tree(healthy_root) == before_healthy
+    assert not any(name.endswith(("-wal", "-shm", "-journal")) for name in _snapshot_tree(healthy_root))
+
+    missing_root = tmp_path / "b"
+    missing_root.mkdir()
+    default_instance(missing_root)
+    _delete_usage_row(missing_root, "task-done", "img1", "train")
+    before_missing = _snapshot_tree(missing_root)
+    missing_out = tmp_path / "bo"
+    missing = run_inventory_or_preflight(missing_root, missing_out)
+    assert missing.exit_code == EXIT_BLOCKED
+    missing_rows = read_jsonl(missing_out / "findings.jsonl")
+    assert any(row["code"] == "TRAINING_USAGE_EXPECTED_ROW_MISSING" for row in missing_rows)
+    missing_manifest = json.loads((missing_out / "manifest.json").read_text(encoding="utf-8"))
+    assert missing_manifest["completed"] is True
+    assert missing_manifest["audit_result"]["status"] == "BLOCKED"
+    assert "**BLOCKED**（exit=1）" in (missing_out / "summary.md").read_text(encoding="utf-8")
+    assert _snapshot_tree(missing_root) == before_missing
+
+    partial_root = tmp_path / "c"
+    partial_root.mkdir()
+    roles = [("img1", "train", "gt-1"), ("img2", "validation", "gt-2"), ("img3", "test", "gt-3")]
+    _training_instance(partial_root, roles, present={("img1", "train"), ("img3", "test")})
+    before_partial = _snapshot_tree(partial_root)
+    partial_out = tmp_path / "co"
+    partial = run_inventory_or_preflight(partial_root, partial_out, page_size=1)
+    assert partial.exit_code == EXIT_BLOCKED
+    partial_rows = read_jsonl(partial_out / "findings.jsonl")
+    partial_missing = [row for row in partial_rows if row["code"] == "TRAINING_USAGE_EXPECTED_ROW_MISSING"]
+    assert partial_missing
+    assert partial_missing[0]["details_redacted"]["missing_count"] == 1
+    assert partial_missing[0]["details_redacted"]["missing_samples"][0]["role"] == "validation"
+    partial_manifest = json.loads((partial_out / "manifest.json").read_text(encoding="utf-8"))
+    assert partial_manifest["completed"] is True
+    assert partial_manifest["audit_result"]["status"] == "BLOCKED"
+    assert _snapshot_tree(partial_root) == before_partial
+    assert not any(name.endswith(("-wal", "-shm", "-journal")) for name in _snapshot_tree(partial_root))
 
 
 def test_trace_nonexistent_model_material_task_never_pass(tmp_path):

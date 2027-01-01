@@ -93,6 +93,46 @@ def _inventory_healthy(tmp_path: Path, name: str) -> Path:
     return out
 
 
+def _inventory_missing_usage_table(tmp_path: Path, name: str) -> Path:
+    root = tmp_path / name
+    root.mkdir()
+    default_instance(root)
+    task_db = root / "task_runtime" / "tasks.sqlite3"
+    db = sqlite3.connect(task_db)
+    try:
+        db.execute('ALTER TABLE "training_material_usage" RENAME TO "legacy_projection"')
+        db.commit()
+    finally:
+        db.close()
+    finalize_sqlite(task_db)
+    out = tmp_path / f"{name}-out"
+    result = run_inventory_or_preflight(root, out)
+    assert result.exit_code == EXIT_BLOCKED, result
+    findings = read_jsonl(out / "findings.jsonl")
+    assert any(row["code"] == "TRAINING_USAGE_TABLE_MISSING" for row in findings)
+    return out
+
+
+def test_compare_identical_usage_table_missing_manifests_remain_blocked_MIG_T121(tmp_path):
+    missing_a = _inventory_missing_usage_table(tmp_path, "t121-missing-a")
+    missing_b = _inventory_missing_usage_table(tmp_path, "t121-missing-b")
+    compare_out = tmp_path / "t121-compare"
+    result = run_compare(missing_a, missing_b, compare_out)
+    assert result.exit_code == EXIT_BLOCKED, result
+    manifest = json.loads((compare_out / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["diff_count"] == 0
+    assert manifest["migration_assessment"] == "BLOCKED"
+    assert manifest["audit_result"]["status"] == "BLOCKED"
+    assert manifest["audit_result"]["exit_code"] == 1
+    assert manifest["source_audit"]["health"] == "BLOCKED"
+    assert manifest["target_audit"]["health"] == "BLOCKED"
+    compare_codes = {row["code"] for row in read_jsonl(compare_out / "findings.jsonl")}
+    assert {"SOURCE_AUDIT_BLOCKED", "TARGET_AUDIT_BLOCKED"} <= compare_codes
+    summary = (compare_out / "summary.md").read_text(encoding="utf-8")
+    assert "**BLOCKED**（exit=1）" in summary
+    assert "迁移验收结论：**BLOCKED**" in summary
+
+
 def test_compare_blocks_identical_missing_inventory_and_healthy_missing_MIG_T116(tmp_path):
     healthy_a = _inventory_healthy(tmp_path, "t116-healthy-a")
     healthy_b = _inventory_healthy(tmp_path, "t116-healthy-b")

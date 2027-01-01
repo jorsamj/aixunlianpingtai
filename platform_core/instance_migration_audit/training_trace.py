@@ -613,14 +613,16 @@ def _resolve_model_trace(root: Path, project_id: str, algorithm_id: str, version
                 try:
                     with open_readonly_sqlite(task_db_path, root) as tdb:
                         if sqlite_table_exists(tdb, "training_material_usage"):
-                            for start in range(0, len(allowed_tasks), 200):
-                                batch = sorted(allowed_tasks)[start:start + 200]
-                                placeholders = ",".join("?" for _ in batch)
-                                rows = tdb.execute(
-                                    f"SELECT DISTINCT image_id FROM training_material_usage WHERE task_id IN ({placeholders})",
-                                    batch,
-                                ).fetchall()
-                                usage_materials.update(str(row["image_id"]) for row in rows if row["image_id"])
+                            usage_cols = set(sqlite_table_columns(tdb, "training_material_usage"))
+                            if {"task_id", "image_id"} <= usage_cols:
+                                for start in range(0, len(allowed_tasks), 200):
+                                    batch = sorted(allowed_tasks)[start:start + 200]
+                                    placeholders = ",".join("?" for _ in batch)
+                                    rows = tdb.execute(
+                                        f"SELECT DISTINCT image_id FROM training_material_usage WHERE task_id IN ({placeholders})",
+                                        batch,
+                                    ).fetchall()
+                                    usage_materials.update(str(row["image_id"]) for row in rows if row["image_id"])
                 except AuditError:
                     pass
             frozen_snapshot_cache: dict[str, dict[str, Any]] = {}
@@ -886,13 +888,19 @@ def _resolve_material_trace(root: Path, project_id: str, image_id: str, *, page_
             usage_available = sqlite_table_exists(db, "training_material_usage")
             if usage_available:
                 cols = set(sqlite_table_columns(db, "training_material_usage"))
-                if not {"project_id", "algorithm_id", "task_id", "snapshot_id", "image_id", "role", "evidence", "generation"} <= cols:
+                required_usage_cols = {
+                    "project_id", "algorithm_id", "task_id", "snapshot_id",
+                    "image_id", "role", "evidence", "generation",
+                }
+                missing_usage_cols = sorted(required_usage_cols - cols)
+                if missing_usage_cols:
                     usage_available = False
                     findings.append(_trace_finding(
                         "TRACE_USAGE_SCHEMA_UNSUPPORTED", severity="UNKNOWN", project_id=pid,
                         asset_kind="material", asset_id=image_id,
-                        expected="supported training_material_usage schema", observed="missing required columns",
-                        evidence_source="task_runtime/tasks.sqlite3",
+                        expected="supported training_material_usage schema",
+                        observed=f"missing_columns={','.join(missing_usage_cols)}",
+                        evidence_source="task_runtime/tasks.sqlite3:training_material_usage",
                     ))
             if usage_available:
                 for row in db.execute(

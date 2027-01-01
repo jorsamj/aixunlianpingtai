@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
 import stat
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -89,6 +90,78 @@ _ORIGINAL_IO_HASH = audit_io.hash_file_with_budget
 USAGE_EXPECTED_TASK_SCAN_BUDGET = 5000
 USAGE_EXPECTED_SAMPLE_LIMIT = 10
 _USAGE_FROZEN_ROLES = ("train", "validation", "test")
+
+# Unified capability states for the training usage projection and its coverage
+# declaration. Consumers must check the needed columns before issuing SQL.
+USAGE_SCHEMA_REQUIRED = (
+    "project_id", "algorithm_id", "task_id", "snapshot_id", "image_id",
+    "role", "tokens_json", "annotation_hash", "evidence", "generation",
+)
+USAGE_COVERAGE_SCHEMA_REQUIRED = ("project_id", "algorithm_id", "complete")
+SCHEMA_STATUS_TABLE_MISSING = "TABLE_MISSING"
+SCHEMA_STATUS_TABLE_UNREADABLE = "TABLE_UNREADABLE"
+SCHEMA_STATUS_SCHEMA_UNSUPPORTED = "TABLE_PRESENT_SCHEMA_UNSUPPORTED"
+SCHEMA_STATUS_SCHEMA_SUPPORTED = "TABLE_PRESENT_SCHEMA_SUPPORTED"
+
+
+def _sqlite_schema_capability(connection, table: str, required_columns: Iterable[str]) -> dict[str, Any]:
+    """Describe one projection table using only read-only metadata queries.
+
+    Returns TABLE_MISSING / TABLE_UNREADABLE / TABLE_PRESENT_SCHEMA_UNSUPPORTED /
+    TABLE_PRESENT_SCHEMA_SUPPORTED. Only sqlite3.DatabaseError from metadata
+    access is converted into the structured unreadable state; other exceptions
+    remain real tool errors and are not swallowed.
+    """
+    required = tuple(str(column) for column in required_columns)
+    table_name = str(table)
+    try:
+        row = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table_name,),
+        ).fetchone()
+    except sqlite3.DatabaseError as error:
+        return {
+            "table": table_name, "status": SCHEMA_STATUS_TABLE_UNREADABLE,
+            "columns": [], "missing_columns": sorted(required),
+            "error": type(error).__name__,
+        }
+    if row is None:
+        return {
+            "table": table_name, "status": SCHEMA_STATUS_TABLE_MISSING,
+            "columns": [], "missing_columns": sorted(required), "error": "",
+        }
+    try:
+        rows = connection.execute(f'PRAGMA table_info("{table_name}")').fetchall()
+    except sqlite3.DatabaseError as error:
+        return {
+            "table": table_name, "status": SCHEMA_STATUS_TABLE_UNREADABLE,
+            "columns": [], "missing_columns": sorted(required),
+            "error": type(error).__name__,
+        }
+    columns = sorted({str(item[1]) for item in rows if len(item) > 1})
+    missing = sorted(set(required) - set(columns))
+    if missing:
+        return {
+            "table": table_name, "status": SCHEMA_STATUS_SCHEMA_UNSUPPORTED,
+            "columns": columns, "missing_columns": missing, "error": "",
+        }
+    return {
+        "table": table_name, "status": SCHEMA_STATUS_SCHEMA_SUPPORTED,
+        "columns": columns, "missing_columns": [], "error": "",
+    }
+
+
+def training_usage_schema_state(connection) -> dict[str, Any]:
+    return _sqlite_schema_capability(connection, "training_material_usage", USAGE_SCHEMA_REQUIRED)
+
+
+def training_usage_coverage_schema_state(connection) -> dict[str, Any]:
+    return _sqlite_schema_capability(connection, "training_usage_coverage", USAGE_COVERAGE_SCHEMA_REQUIRED)
+
+
+def training_usage_has_columns(connection, required_columns: Iterable[str]) -> tuple[bool, dict[str, Any]]:
+    """Check only the columns a specific read actually needs."""
+    state = _sqlite_schema_capability(connection, "training_material_usage", tuple(required_columns))
+    return state["status"] == SCHEMA_STATUS_SCHEMA_SUPPORTED, state
 
 
 @dataclass
@@ -2745,9 +2818,25 @@ class Collector:
                     self._collect_candidates_for_task(project_id, task_id)
                 if len(rows) < self.page_size:
                     break
-            if sqlite_table_exists(db, "training_material_usage"):
+            usage_state = training_usage_schema_state(db)
+            coverage_state = training_usage_coverage_schema_state(db)
+            if usage_state["status"] == SCHEMA_STATUS_SCHEMA_SUPPORTED:
                 self._collect_training_usage(db)
                 self._verify_expected_training_usage(db)
+            elif usage_state["status"] == SCHEMA_STATUS_SCHEMA_UNSUPPORTED:
+                self._collect_training_usage(db)
+            elif usage_state["status"] == SCHEMA_STATUS_TABLE_UNREADABLE:
+                self.unsupported_sections.add("training_usage")
+                self.emit_finding(finding(
+                    "TRAINING_USAGE_TABLE_UNREADABLE", severity="UNKNOWN",
+                    asset_kind="training_usage_projection",
+                    asset_id="task_runtime/tasks.sqlite3:training_material_usage",
+                    expected="readable training usage projection schema",
+                    observed=f"schema metadata error={usage_state.get('error') or 'unreadable'}",
+                    evidence_source="task_runtime/tasks.sqlite3:training_material_usage",
+                    impact="训练使用记录投影不可读取，不能推断完整或损坏",
+                ))
+            self._verify_training_usage_structure(db, usage_state, coverage_state)
             if sqlite_table_exists(db, "task_tombstones"):
                 self._collect_tombstones(db)
             if sqlite_table_exists(db, "worker_instances"):
@@ -2760,9 +2849,8 @@ class Collector:
 
     @staticmethod
     def _usage_coverage_complete(db, project_id: str, algorithm_id: str) -> bool:
-        if not sqlite_table_exists(db, "training_usage_coverage"):
-            return False
-        if not {"project_id", "algorithm_id", "complete"} <= set(sqlite_table_columns(db, "training_usage_coverage")):
+        coverage_state = training_usage_coverage_schema_state(db)
+        if coverage_state["status"] != SCHEMA_STATUS_SCHEMA_SUPPORTED:
             return False
         row = db.execute(
             "SELECT complete FROM training_usage_coverage WHERE project_id=? AND algorithm_id=? LIMIT 1",
@@ -3776,16 +3864,250 @@ class Collector:
                 )
         return material
 
+    def _usage_frozen_trust_state(self, project_id: str, ctx: Mapping[str, Any]) -> dict[str, Any]:
+        if ctx.get("tombstone"):
+            return {"state": "NOT_APPLICABLE", "reason": "tombstone"}
+        if ctx.get("payload_error") or not ctx.get("payload_loaded"):
+            return {"state": "UNVERIFIABLE", "reason": f"payload:{ctx.get('payload_error') or 'NOT_LOADED'}"}
+        declared = str(ctx.get("declared_snapshot_id") or "")
+        freeze = ctx.get("freeze")
+        freeze_error = str(ctx.get("freeze_error") or "")
+        freeze_ref_declared = bool(ctx.get("freeze_ref_declared"))
+        if not isinstance(freeze, Mapping):
+            if not declared and not freeze_ref_declared and not freeze_error:
+                return {"state": "NO_DECLARATION", "reason": "no_frozen_declaration"}
+            corrupt = freeze_error in {"INVALID_JSON", "PATH_LINK_REJECTED", "PATH_ESCAPE"} or freeze_error.startswith("INVALID_JSON:")
+            return {"state": "CONFLICT" if corrupt else "UNVERIFIABLE",
+                    "reason": f"freeze:{freeze_error or 'missing'}"}
+        freeze_snapshot = str(ctx.get("freeze_snapshot_id") or "")
+        if not freeze_snapshot:
+            return {"state": "UNVERIFIABLE", "reason": "freeze_snapshot_missing"}
+        if declared and declared != freeze_snapshot:
+            return {"state": "CONFLICT", "reason": "freeze_snapshot_mismatch",
+                    "snapshot_id": freeze_snapshot}
+        if not declared:
+            return {"state": "UNVERIFIABLE", "reason": "payload_snapshot_missing",
+                    "snapshot_id": freeze_snapshot}
+        snapshot = self._usage_snapshot_evidence(project_id, freeze_snapshot)
+        snapshot_status = str(snapshot.get("status") or "MISSING")
+        if snapshot_status == "IDENTITY_MISMATCH":
+            return {"state": "IDENTITY_MISMATCH", "reason": "snapshot_identity_mismatch",
+                    "snapshot_id": freeze_snapshot}
+        if snapshot_status != "OK":
+            return {"state": "UNVERIFIABLE", "reason": f"snapshot:{snapshot_status}",
+                    "snapshot_id": freeze_snapshot}
+        return {"state": "TRUSTED", "reason": "", "snapshot_id": freeze_snapshot}
+
+    def _verify_training_usage_structure(self, db, usage_state: Mapping[str, Any],
+                                         coverage_state: Mapping[str, Any]) -> None:
+        """Handle missing/incompatible projection and coverage declarations.
+
+        Applies the real Owner boundary: complete coverage + trusted frozen
+        training history + missing projection table is BLOCKED; historical tasks
+        whose coverage/frozen evidence cannot be confirmed are UNKNOWN/INCOMPLETE;
+        projects with no applicable training history remain compatible (no false
+        block); missing/incompatible coverage declarations never assert missing
+        rows or historical corruption.
+        """
+        usage_status = str(usage_state.get("status") or "")
+        coverage_status = str(coverage_state.get("status") or "")
+        if usage_status == SCHEMA_STATUS_TABLE_UNREADABLE:
+            return
+        need_usage_missing = usage_status == SCHEMA_STATUS_TABLE_MISSING
+        need_coverage_structural = coverage_status != SCHEMA_STATUS_SCHEMA_SUPPORTED
+        if not need_usage_missing and not need_coverage_structural:
+            return
+        if not sqlite_table_exists(db, "tasks"):
+            return
+        task_columns = set(sqlite_table_columns(db, "tasks"))
+        if not {"task_id", "project_id", "kind", "status", "payload_ref", "result_ref"} <= task_columns:
+            return
+        project_scope = set(
+            str(item) for item in self.filters.projects
+            if str(item) and str(item) != "__trace_no_match__"
+        ) if self.filters.projects else None
+        if self.filters.projects and not project_scope:
+            return
+        projects = sorted(project_scope) if project_scope is not None else list(self.project_ids)
+        if project_scope is None:
+            extra = [str(row[0]) for row in db.execute(
+                "SELECT DISTINCT project_id FROM tasks WHERE project_id<>'' ORDER BY project_id LIMIT 5000"
+            ) if str(row[0]) not in projects]
+            projects.extend(extra)
+        for pid in projects:
+            after = ""
+            scanned = 0
+            table_missing_error: dict[str, Any] | None = None
+            table_missing_unknown_reason = ""
+            table_missing_task_sample = ""
+            table_missing_snapshot = ""
+            coverage_history_found = False
+            scan_limit_hit = False
+            while True:
+                rows = db.execute(
+                    "SELECT task_id,project_id,kind,status,payload_ref,result_ref FROM tasks "
+                    "WHERE project_id=? AND kind='TRAINING' AND task_id>? ORDER BY task_id LIMIT ?",
+                    (pid, after, self.page_size),
+                ).fetchall()
+                if not rows:
+                    break
+                for raw_row in rows:
+                    row = dict(raw_row)
+                    after = str(row["task_id"] or "")
+                    task_id = after
+                    if scanned >= USAGE_EXPECTED_TASK_SCAN_BUDGET:
+                        scan_limit_hit = True
+                        break
+                    scanned += 1
+                    ctx = self._usage_task_context(db, task_id, pid)
+                    if ctx.get("tombstone"):
+                        continue
+                    if not self._task_usage_stage_reached(pid, task_id, row, ctx, False):
+                        continue
+                    trust = self._usage_frozen_trust_state(pid, ctx)
+                    if trust["state"] == "NO_DECLARATION":
+                        continue
+                    payload = ctx.get("payload") if ctx.get("payload_loaded") else {}
+                    algorithm_id = ""
+                    if isinstance(payload, Mapping):
+                        algorithm_id = str(payload.get("algorithm_asset_id") or payload.get("asset_algorithm_id") or "")
+                    coverage_complete = bool(
+                        algorithm_id and coverage_status == SCHEMA_STATUS_SCHEMA_SUPPORTED
+                        and self._usage_coverage_complete(db, pid, algorithm_id)
+                    )
+                    if need_coverage_structural:
+                        coverage_history_found = True
+                    if not need_usage_missing:
+                        continue
+                    if coverage_complete and trust["state"] == "TRUSTED":
+                        table_missing_error = {
+                            "task_id": task_id,
+                            "snapshot_id": str(trust.get("snapshot_id") or ""),
+                            "algorithm_id": algorithm_id,
+                            "coverage_status": coverage_status,
+                        }
+                        break
+                    if not table_missing_unknown_reason:
+                        if not algorithm_id:
+                            reason = "algorithm_identity_missing"
+                        elif coverage_status != SCHEMA_STATUS_SCHEMA_SUPPORTED:
+                            reason = f"coverage_schema_{coverage_status.lower()}"
+                        elif not coverage_complete:
+                            reason = "coverage_incomplete"
+                        else:
+                            reason = f"frozen_evidence_{trust['state'].lower()}:{trust.get('reason') or ''}"
+                        table_missing_unknown_reason = reason
+                        table_missing_task_sample = task_id
+                        table_missing_snapshot = str(trust.get("snapshot_id") or "")
+                if table_missing_error is not None or scan_limit_hit or len(rows) < self.page_size:
+                    break
+            if scan_limit_hit:
+                if need_usage_missing or need_coverage_structural:
+                    self.unsupported_sections.add("training_usage")
+                    self._emit_usage_finding_once(
+                        "TRAINING_USAGE_STRUCTURE_SCAN_INCOMPLETE", severity="UNKNOWN",
+                        project_id=pid, asset_kind="training_usage_projection", asset_id=pid,
+                        expected="bounded complete training usage structure verification",
+                        observed=f"task_scan_budget={USAGE_EXPECTED_TASK_SCAN_BUDGET} reached",
+                        evidence_source="task_runtime/tasks.sqlite3",
+                        impact="未能在安全预算内确认训练使用表/覆盖声明与历史任务的关系",
+                    )
+                continue
+            if table_missing_error is not None:
+                self.unsupported_sections.add("training_usage")
+                self._emit_usage_finding_once(
+                    "TRAINING_USAGE_TABLE_MISSING", severity="ERROR",
+                    project_id=pid, asset_kind="training_usage_projection", asset_id=pid,
+                    expected="training_material_usage projection table present for complete coverage training history",
+                    observed=(
+                        f"table_missing;task={table_missing_error['task_id']};"
+                        f"snapshot={table_missing_error['snapshot_id']};coverage=complete;frozen_evidence=trusted"
+                    ),
+                    evidence_source="task_runtime/tasks.sqlite3:training_material_usage",
+                    impact="完整覆盖声明与可信冻结训练历史存在，但训练使用记录投影表整体缺失，历史训练关联无法核验且不能视为通过",
+                    details={
+                        "project_id": pid,
+                        "table_status": usage_status,
+                        "coverage_status": coverage_status,
+                        **table_missing_error,
+                    },
+                )
+            elif need_usage_missing and table_missing_unknown_reason:
+                self.unsupported_sections.add("training_usage")
+                self._emit_usage_finding_once(
+                    "TRAINING_USAGE_TABLE_MISSING", severity="UNKNOWN",
+                    project_id=pid, asset_kind="training_usage_projection", asset_id=pid,
+                    expected="training_material_usage projection table for historical training verification",
+                    observed=(
+                        f"table_missing;verification_unconfirmed={table_missing_unknown_reason};"
+                        f"task={table_missing_task_sample}"
+                    ),
+                    evidence_source="task_runtime/tasks.sqlite3:training_material_usage",
+                    impact="存在需要核验的训练历史且训练使用记录投影表缺失，但覆盖声明或冻结证据不足以判定确定缺失或完整",
+                    details={
+                        "project_id": pid,
+                        "table_status": usage_status,
+                        "coverage_status": coverage_status,
+                        "task_id": table_missing_task_sample,
+                        "snapshot_id": table_missing_snapshot,
+                        "reason": table_missing_unknown_reason,
+                    },
+                )
+            if need_coverage_structural and coverage_history_found:
+                self.unsupported_sections.add("training_usage_coverage")
+                if coverage_status == SCHEMA_STATUS_TABLE_MISSING:
+                    code = "TRAINING_USAGE_COVERAGE_MISSING"
+                    observed = "training_usage_coverage table missing"
+                elif coverage_status == SCHEMA_STATUS_SCHEMA_UNSUPPORTED:
+                    code = "TRAINING_USAGE_COVERAGE_SCHEMA_UNSUPPORTED"
+                    observed = "missing_columns=" + ",".join(coverage_state.get("missing_columns") or [])
+                elif coverage_status == SCHEMA_STATUS_TABLE_UNREADABLE:
+                    code = "TRAINING_USAGE_COVERAGE_UNREADABLE"
+                    observed = f"schema metadata error={coverage_state.get('error') or 'unreadable'}"
+                else:
+                    code = "TRAINING_USAGE_COVERAGE_UNKNOWN"
+                    observed = f"status={coverage_status}"
+                self._emit_usage_finding_once(
+                    code, severity="UNKNOWN",
+                    project_id=pid, asset_kind="training_usage_coverage", asset_id=pid,
+                    expected="readable supported training_usage_coverage coverage declaration",
+                    observed=observed,
+                    evidence_source="task_runtime/tasks.sqlite3:training_usage_coverage",
+                    impact="历史训练任务存在但覆盖声明缺失、不兼容或不可读取，不能推断完整性，也不得错误认定确定丢失",
+                    details={
+                        "project_id": pid,
+                        "coverage_schema_status": coverage_status,
+                        "columns": coverage_state.get("columns") or [],
+                        "missing_columns": coverage_state.get("missing_columns") or [],
+                    },
+                )
+
     def _collect_training_usage(self, db) -> None:
-        columns = set(sqlite_table_columns(db, "training_material_usage"))
-        required = {"project_id", "algorithm_id", "task_id", "snapshot_id", "image_id", "role", "tokens_json", "annotation_hash", "evidence", "generation"}
-        if not required <= columns:
+        usage_state = training_usage_schema_state(db)
+        columns = set(usage_state.get("columns") or [])
+        if usage_state["status"] != SCHEMA_STATUS_SCHEMA_SUPPORTED:
             self.unsupported_sections.add("training_usage")
-            self.emit_finding(finding(
-                "TRAINING_USAGE_SCHEMA_UNSUPPORTED", severity="ERROR",
-                expected="training_material_usage projection schema", observed=f"columns={sorted(columns)[:12]}",
-                evidence_source="task_runtime/tasks.sqlite3",
-            ))
+            if usage_state["status"] == SCHEMA_STATUS_SCHEMA_UNSUPPORTED:
+                self.emit_finding(finding(
+                    "TRAINING_USAGE_SCHEMA_UNSUPPORTED", severity="ERROR",
+                    expected="training_material_usage projection schema",
+                    observed=(
+                        f"missing_columns={','.join(usage_state.get('missing_columns') or [])};"
+                        f"columns={sorted(columns)[:12]}"
+                    ),
+                    evidence_source="task_runtime/tasks.sqlite3:training_material_usage",
+                    details={
+                        "missing_columns": usage_state.get("missing_columns") or [],
+                        "table_status": usage_state["status"],
+                    },
+                ))
+            elif usage_state["status"] == SCHEMA_STATUS_TABLE_UNREADABLE:
+                self.emit_finding(finding(
+                    "TRAINING_USAGE_TABLE_UNREADABLE", severity="UNKNOWN",
+                    expected="readable training_material_usage projection schema",
+                    observed=f"schema metadata error={usage_state.get('error') or 'unreadable'}",
+                    evidence_source="task_runtime/tasks.sqlite3:training_material_usage",
+                ))
             return
         last_task, last_image, last_role = "", "", ""
         count = 0
@@ -3951,7 +4273,10 @@ class Collector:
         legal tombstones and tasks that never reached the usage-write stage are
         not reported as missing.
         """
-        if not sqlite_table_exists(db, "tasks") or not sqlite_table_exists(db, "training_material_usage"):
+        usage_state = training_usage_schema_state(db)
+        if usage_state["status"] != SCHEMA_STATUS_SCHEMA_SUPPORTED:
+            return
+        if not sqlite_table_exists(db, "tasks"):
             return
         task_columns = set(sqlite_table_columns(db, "tasks"))
         if not {"task_id", "project_id", "kind", "status", "payload_ref", "result_ref"} <= task_columns:
