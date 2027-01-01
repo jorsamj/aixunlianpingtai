@@ -288,27 +288,62 @@ export async function uploadZipMultipartJob(projectId,file,{onTransfer=()=>{},on
   if(control?.state&&control.state!=='active')throw new Error('ZIP 上传已暂停或取消');
   const plan=zipPartPlan(file.size,session.part_size,session.completed_parts);
   const pending=plan.filter(part=>!part.completed),inflight=new Map();
+  const guard=control||{state:'active',xhrs:new Set()};
   let committed=plan.filter(part=>part.completed).reduce((sum,part)=>sum+part.size,0),cursor=0,acknowledgedParts=plan.length-pending.length;
-  const emit=(extra={})=>{const loaded=Math.min(file.size,committed+[...inflight.values()].reduce((sum,value)=>sum+value,0));onTransfer({loaded,total:file.size,ratio:file.size?loaded/file.size:0,completedParts:acknowledgedParts,totalParts:plan.length,...extra})};
+  let failure=null;
+  const retryWaiters=new Set();
+  const canContinue=()=>!failure&&(!guard.state||guard.state==='active');
+  const pauseError=()=>new Error('ZIP 上传已暂停或取消');
+  const emit=(extra={})=>{if(failure)return;const loaded=Math.min(file.size,committed+[...inflight.values()].reduce((sum,value)=>sum+value,0));onTransfer({loaded,total:file.size,ratio:file.size?loaded/file.size:0,completedParts:acknowledgedParts,totalParts:plan.length,...extra})};
+  function wakeRetries(){for(const wake of [...retryWaiters])wake()}
+  function waitRetry(ms){
+    return new Promise(resolve=>{
+      let timer=null,settled=false;
+      const done=()=>{
+        if(settled)return;
+        settled=true;
+        if(timer!==null){const handle=timer;timer=null;clearTimeout(handle)}
+        retryWaiters.delete(done);
+        resolve();
+      };
+      retryWaiters.add(done);
+      timer=setTimeout(()=>{timer=null;done()},ms);
+    });
+  }
+  function fail(error){
+    if(!failure)failure=error;
+    wakeRetries();
+    for(const xhr of guard.xhrs||[]){try{xhr.abort?.()}catch(_){}}
+  }
   emit();
   async function uploadOne(part){
     let attempt=0;
     while(true){
-      if(control?.state&&control.state!=='active')throw new Error('ZIP 上传已暂停或取消');
+      if(!canContinue())throw failure||pauseError();
       try{
-        const result=await uploadZipPartXHR(projectId,uploadId,part,file,{xhrFactory,control,onTransfer:p=>{inflight.set(part.index,Math.min(part.size,Number(p.loaded)||0));emit()}});
+        const result=await uploadZipPartXHR(projectId,uploadId,part,file,{xhrFactory,control:guard,onTransfer:p=>{if(!canContinue())return;inflight.set(part.index,Math.min(part.size,Number(p.loaded)||0));emit()}});
+        if(!canContinue())throw failure||pauseError();
         inflight.delete(part.index);committed+=part.size;acknowledgedParts++;emit();return result;
       }catch(error){
-        inflight.delete(part.index);emit({retrying:true});
-        if((control?.state&&control.state!=='active')||attempt>=retries)throw error;
-        attempt+=1;await new Promise(resolve=>setTimeout(resolve,300*Math.pow(2,attempt-1)));
+        inflight.delete(part.index);
+        if(!canContinue())throw failure||error;
+        emit({retrying:true});
+        if(attempt>=retries)throw error;
+        attempt+=1;await waitRetry(300*Math.pow(2,attempt-1));
+        if(!canContinue())throw failure||pauseError();
       }
     }
   }
-  let failure=null;
-  async function worker(){while(!failure){if(control?.state&&control.state!=='active')return;const index=cursor++;if(index>=pending.length)return;try{await uploadOne(pending[index])}catch(error){failure=error;for(const xhr of control?.xhrs||[])xhr.abort?.();throw error}}}
-  await Promise.all(Array.from({length:Math.max(1,Math.min(Number(concurrency)||1,4,pending.length||1))},()=>worker()));
-  if(control?.state&&control.state!=='active')throw new Error('ZIP 上传已暂停或取消');
+  async function worker(){
+    while(canContinue()){
+      const index=cursor++;
+      if(index>=pending.length)return;
+      try{await uploadOne(pending[index])}catch(error){fail(error);return}
+    }
+  }
+  await Promise.allSettled(Array.from({length:Math.max(1,Math.min(Number(concurrency)||1,4,pending.length||1))},()=>worker()));
+  if(failure)throw failure;
+  if(!canContinue())throw pauseError();
   onPhase({stage:'正在合并与校验 ZIP',message:'所有分片上传完成，服务器正在合并并校验压缩包'});
   return completeZipUpload(projectId,uploadId,{fetchImpl});
 }

@@ -133,6 +133,86 @@ test('delegated prefetched session is returned read-only without PUT complete or
   assert.equal(sessions,0);
 });
 
+test('parallel part failure stops retries aborts siblings and eliminates late PUT and progress', async (t) => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const {uploadZipMultipartJob}=await import('../../static/modules/zip-import-runtime.js');
+  const file=new File([new Uint8Array(8)],'parallel.zip',{lastModified:1});
+  const xhrs=[],sent=[],events=[];let completeCalls=0;
+  const xhrFactory=()=>({
+    upload:{},status:200,responseText:'{}',aborted:false,
+    open(method,url){this.url=url;this.method=method},
+    setRequestHeader(){},
+    send(){sent.push(this.url);xhrs.push(this)},
+    abort(){if(this.aborted)return;this.aborted=true;this.onabort?.()},
+  });
+  const fetchImpl=async url=>{
+    if(url.endsWith('/complete')){completeCalls++;return Response.json({id:'parallel',status:'selecting'})}
+    return Response.json({upload_id:'parallel',part_size:4,completed_parts:[],total_parts:2});
+  };
+  const control={state:'active',xhrs:new Set()};
+  const task=uploadZipMultipartJob('p',file,{fetchImpl,xhrFactory,control,onTransfer:event=>events.push(event),concurrency:2,retries:2});
+  const outcome=task.then(()=>null,error=>error);
+  const flush=async()=>{for(let i=0;i<6;i++)await new Promise(resolve=>setImmediate(resolve))};
+  for(let i=0;i<20&&sent.length<2;i++)await flush();
+  assert.equal(sent.length,2);
+  const first=xhrs[0],sibling=xhrs[1];
+  first.onerror?.();
+  await flush();
+  t.mock.timers.tick(300);await flush();
+  assert.equal(sent.length,3);
+  xhrs[2].onerror?.();
+  await flush();
+  t.mock.timers.tick(600);await flush();
+  assert.equal(sent.length,4);
+  xhrs[3].onerror?.();
+  await flush();
+  const error=await outcome;
+  assert.match(String(error?.message||error),/分片 1 网络连接中断/);
+  assert.equal(sibling.aborted,true);
+  assert.equal(completeCalls,0);
+  assert.ok(events.every(event=>event.totalParts===2));
+  const eventCountAtFailure=events.length;
+  t.mock.timers.tick(10000);await flush();
+  assert.equal(sent.length,4,'no new PUT after overall failure');
+  assert.equal(events.length,eventCountAtFailure,'no progress callbacks after overall failure');
+  assert.equal(completeCalls,0);
+  assert.equal(sent.filter(url=>url.endsWith('/parts/0')).length,3,'two retries only');
+});
+
+test('transient part interruption still retries once and completes exactly once', async (t) => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const {uploadZipMultipartJob}=await import('../../static/modules/zip-import-runtime.js');
+  const file=new File([new Uint8Array(8)],'retry.zip',{lastModified:1});
+  const xhrs=[],sent=[];let completeCalls=0;
+  const xhrFactory=()=>({
+    upload:{},status:200,responseText:'{}',
+    open(method,url){this.url=url;this.method=method},
+    setRequestHeader(){},
+    send(){sent.push(this.url);xhrs.push(this)},
+    abort(){this.onabort?.()},
+  });
+  const fetchImpl=async url=>{
+    if(url.endsWith('/complete')){completeCalls++;return Response.json({id:'retry-job',status:'selecting'})}
+    return Response.json({upload_id:'retry',part_size:4,completed_parts:[],total_parts:2});
+  };
+  const task=uploadZipMultipartJob('p',file,{fetchImpl,xhrFactory,onTransfer:()=>{},concurrency:2,retries:2});
+  const flush=async()=>{for(let i=0;i<6;i++)await new Promise(resolve=>setImmediate(resolve))};
+  for(let i=0;i<20&&sent.length<2;i++)await flush();
+  assert.equal(sent.length,2);
+  xhrs[0].onerror?.();
+  await flush();
+  t.mock.timers.tick(300);await flush();
+  assert.equal(sent.length,3);
+  xhrs[1].onload?.();
+  xhrs[2].onload?.();
+  const result=await task;
+  assert.equal(result.id,'retry-job');
+  assert.equal(completeCalls,1);
+  assert.equal(sent.length,3,'only the failed part is re-sent once');
+  assert.equal(sent.filter(url=>url.endsWith('/parts/1')).length,1);
+  assert.equal(sent.filter(url=>url.endsWith('/parts/0')).length,2);
+});
+
 test('ZIP complete lost response recovers using the same durable job id without a second complete POST', async () => {
   const {completeZipUpload}=await import('../../static/modules/zip-import-runtime.js');
   const requests=[];
