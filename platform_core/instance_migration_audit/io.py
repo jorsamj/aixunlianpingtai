@@ -231,25 +231,70 @@ def read_text_bounded(path: Path, root: Path, *, max_bytes: int = _MAX_JSON_BYTE
     return data.decode("utf-8", errors="replace"), ""
 
 
-def safe_list_dir(directory: Path, root: Path, *, limit: int = 2000) -> list[Path]:
+@dataclass
+class DirListing:
+    items: list[Path]
+    truncated: bool = False
+    error: str = ""
+    links_skipped: int = 0
+    exists: bool = False
+
+
+def list_dir_bounded(directory: Path, root: Path, *, limit: int = 2000) -> DirListing:
+    """Bounded, deterministic directory listing with explicit truncation/error.
+
+    Uses ``os.scandir`` plus a bounded max-heap of ``limit+1`` names: memory is
+    O(limit) rather than sorting all entries. Exact N entries are not truncated;
+    N+1 entries are truncated with ``truncated=True``.
+    """
+    import heapq
+
+    limit = max(0, int(limit))
     try:
         resolved = directory.resolve(strict=False)
     except OSError:
-        return []
-    if resolved != root and root not in resolved.parents:
-        return []
-    if is_link_like(directory) or not directory.is_dir():
-        return []
+        return DirListing(items=[], error="PATH_UNRESOLVABLE", exists=False)
+    root_resolved = root.resolve()
+    if resolved != root_resolved and root_resolved not in resolved.parents:
+        return DirListing(items=[], error="PATH_ESCAPE", exists=False)
+    if is_link_like(directory):
+        return DirListing(items=[], error="LINK_REJECTED", exists=False)
+    if not directory.exists():
+        return DirListing(items=[], error="", exists=False)
+    if not directory.is_dir():
+        return DirListing(items=[], error="NOT_DIRECTORY", exists=True)
+    links = 0
+
+    def _entries():
+        nonlocal links
+        with os.scandir(directory) as iterator:
+            for entry in iterator:
+                entry_path = Path(entry.path)
+                if is_link_like(entry_path):
+                    links += 1
+                    continue
+                yield (entry.name, entry.path)
+
     try:
-        names = sorted(directory.iterdir(), key=lambda item: item.name)
-    except OSError:
-        return []
-    result: list[Path] = []
-    for item in names[:limit]:
-        if is_link_like(item):
-            continue
-        result.append(item)
-    return result
+        ordered = heapq.nsmallest(limit + 1, _entries())
+    except PermissionError:
+        return DirListing(items=[], error="PERMISSION_DENIED", links_skipped=links, exists=True)
+    except OSError as error:
+        return DirListing(items=[], error=f"UNREADABLE:{type(error).__name__}", links_skipped=links, exists=True)
+    truncated = len(ordered) > limit
+    selected = ordered[:limit]
+    return DirListing(
+        items=[Path(path) for _name, path in selected],
+        truncated=truncated,
+        error="",
+        links_skipped=links,
+        exists=True,
+    )
+
+
+def safe_list_dir(directory: Path, root: Path, *, limit: int = 2000) -> list[Path]:
+    """Backward-compatible item list; callers needing truncation use list_dir_bounded."""
+    return list_dir_bounded(directory, root, limit=limit).items
 
 
 def _file_header(path: Path) -> bytes:

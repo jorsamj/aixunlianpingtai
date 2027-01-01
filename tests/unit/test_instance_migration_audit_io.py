@@ -401,6 +401,208 @@ def test_interrupted_inventory_marks_manifest_incomplete(tmp_path, monkeypatch):
         validate_manifest(tmp_path / "out")
 
 
+def test_bounded_directory_listing_n_minus_one_n_n_plus_one(tmp_path):
+    from platform_core.instance_migration_audit.io import list_dir_bounded
+    root = tmp_path / "dir-root"
+    root.mkdir()
+    sub = root / "entries"
+    sub.mkdir()
+    for count in (2, 3, 4):
+        for item in list(sub.iterdir()):
+            item.unlink()
+        for index in range(count):
+            (sub / f"{index:02d}.txt").write_text("x", encoding="utf-8")
+        listing = list_dir_bounded(sub, root, limit=3)
+        assert listing.error == ""
+        assert listing.links_skipped == 0
+        if count <= 3:
+            assert listing.truncated is False
+            assert len(listing.items) == count
+        else:
+            assert listing.truncated is True
+            assert len(listing.items) == 3
+
+
+def test_directory_errors_and_links_are_not_silent_empty(tmp_path, monkeypatch):
+    from platform_core.instance_migration_audit import io as audit_io
+    root = tmp_path / "dir-root"
+    root.mkdir()
+    sub = root / "entries"
+    sub.mkdir()
+    (sub / "a.txt").write_text("a", encoding="utf-8")
+    original_is_link = audit_io.is_link_like
+
+    def fake_link(path):
+        if Path(path).name == "a.txt":
+            return True
+        return original_is_link(path)
+
+    monkeypatch.setattr(audit_io, "is_link_like", fake_link)
+    listing = audit_io.list_dir_bounded(sub, root, limit=10)
+    assert listing.links_skipped == 1
+    assert listing.items == []
+    # permission/read failure must be explicit error, not normal empty list
+    def denied(path):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(audit_io.os, "scandir", denied)
+    failed = audit_io.list_dir_bounded(sub, root, limit=10)
+    assert failed.error == "PERMISSION_DENIED"
+    assert failed.exists is True
+
+
+def test_inventory_directory_truncation_and_link_enters_coverage_and_findings(tmp_path, monkeypatch):
+    root = tmp_path / "trunc-root"
+    root.mkdir()
+    default_instance(root)
+    from platform_core.instance_migration_audit import inventory as inventory_module
+    original = inventory_module.list_dir_bounded
+
+    def capped(directory, root_arg, *, limit=2000):
+        if Path(directory).name == "projects":
+            return original(directory, root_arg, limit=0)
+        return original(directory, root_arg, limit=limit)
+
+    monkeypatch.setattr(inventory_module, "list_dir_bounded", capped)
+    out = tmp_path / "trunc-out"
+    result = run_inventory_or_preflight(root, out)
+    assert result.exit_code == EXIT_INCOMPLETE
+    found = read_jsonl(out / "findings.jsonl")
+    assert any(row["code"] == "DIRECTORY_TRUNCATED" for row in found)
+    assert any(row["code"] == "INVENTORY_TRUNCATED" for row in found)
+    manifest = validate_manifest(out)
+    assert manifest["coverage"]["truncated"] is True
+    assert "projects" in manifest["coverage"]["truncated_sections"]
+
+
+def test_inventory_directory_unreadable_and_link_rejected_enter_coverage(tmp_path, monkeypatch):
+    from platform_core.instance_migration_audit import inventory as inventory_module
+    from platform_core.instance_migration_audit.io import DirListing
+    root = tmp_path / "dir-error-root"
+    root.mkdir()
+    default_instance(root)
+    original = inventory_module.list_dir_bounded
+
+    for kind, error, links in (
+        ("unreadable", "PERMISSION_DENIED", 0),
+        ("link", "LINK_REJECTED", 1),
+    ):
+        def capped(directory, root_arg, *, limit=2000, _kind=kind, _error=error, _links=links):
+            if Path(directory).name == "projects":
+                return DirListing(items=[], error=_error, links_skipped=_links, exists=True)
+            return original(directory, root_arg, limit=limit)
+
+        monkeypatch.setattr(inventory_module, "list_dir_bounded", capped)
+        out = tmp_path / f"dir-error-out-{kind}"
+        result = run_inventory_or_preflight(root, out)
+        assert result.exit_code in {EXIT_BLOCKED, EXIT_INCOMPLETE}
+        found = read_jsonl(out / "findings.jsonl")
+        code = "DIRECTORY_UNREADABLE" if kind == "unreadable" else "DIRECTORY_LINK_REJECTED"
+        assert any(row["code"] == code for row in found), (kind, found)
+        manifest = validate_manifest(out)
+        assert manifest["coverage"]["complete"] is False
+        assert "projects" in manifest["coverage"]["unsupported_sections"]
+        monkeypatch.undo()
+
+
+def test_path_check_directory_truncation_and_unreadable_are_not_silent(tmp_path, monkeypatch):
+    from platform_core.instance_migration_audit import path_audit as path_audit_module
+    from platform_core.instance_migration_audit.io import DirListing
+    run_path_check = path_audit_module.run_path_check
+
+    def codes(out_dir: Path) -> set[str]:
+        return {row["code"] for row in read_jsonl(out_dir / "findings.jsonl")}
+
+    mapping = tmp_path / "dir-mapping.json"
+    mapping.write_text(json.dumps({"version": 1, "source_os": "linux", "target_os": "linux", "rules": []}), encoding="utf-8")
+    root = tmp_path / "path-dir-error"
+    root.mkdir()
+    default_instance(root)
+    original = path_audit_module.list_dir_bounded
+
+    def truncated_projects(directory, root_arg, *, limit=2000):
+        if Path(directory).name == "projects":
+            return DirListing(items=[], truncated=True, error="", links_skipped=0, exists=True)
+        return original(directory, root_arg, limit=limit)
+
+    monkeypatch.setattr(path_audit_module, "list_dir_bounded", truncated_projects)
+    out_trunc = tmp_path / "path-dir-trunc-out"
+    result_trunc = run_path_check(root, out_trunc, mapping_file=mapping)
+    assert result_trunc.exit_code == EXIT_INCOMPLETE
+    assert "PATH_SOURCE_TRUNCATED" in codes(out_trunc)
+    trunc_manifest = json.loads((out_trunc / "manifest.json").read_text(encoding="utf-8"))
+    assert trunc_manifest["coverage"]["truncated"] is True
+    assert trunc_manifest["coverage"]["complete"] is False
+
+    def unreadable_projects(directory, root_arg, *, limit=2000):
+        if Path(directory).name == "projects":
+            return DirListing(items=[], error="PERMISSION_DENIED", links_skipped=0, exists=True)
+        return original(directory, root_arg, limit=limit)
+
+    monkeypatch.setattr(path_audit_module, "list_dir_bounded", unreadable_projects)
+    out_err = tmp_path / "path-dir-error-out"
+    result_err = run_path_check(root, out_err, mapping_file=mapping)
+    assert result_err.exit_code in {EXIT_BLOCKED, EXIT_INCOMPLETE}
+    assert "PATH_SOURCE_DIRECTORY_UNREADABLE" in codes(out_err)
+    err_manifest = json.loads((out_err / "manifest.json").read_text(encoding="utf-8"))
+    assert err_manifest["coverage"]["complete"] is False
+
+
+def test_streaming_sorter_multipass_merge_and_bounded_collector_state(tmp_path):
+    from platform_core.instance_migration_audit.manifest import StreamingSorter
+    work = tmp_path / "sorter"
+    sorter = StreamingSorter(work, "demo", chunk_records=1, max_open=2)
+    try:
+        for index in (3, 1, 5, 2, 4):
+            sorter.add({"stable_key": f"k{index}", "v": index})
+        rows = list(sorter.sorted_records())
+        assert [row["stable_key"] for row in rows] == ["k1", "k2", "k3", "k4", "k5"]
+        assert [row["v"] for row in rows] == [1, 2, 3, 4, 5]
+    finally:
+        sorter.cleanup()
+    root = tmp_path / "bounded-root"
+    root.mkdir()
+    default_instance(root)
+    from platform_core.instance_migration_audit.inventory import Collector, Filters
+    from platform_core.instance_migration_audit.manifest import ManifestOutput
+    output = ManifestOutput(tmp_path / "bounded-out", source_root=root, command="inventory")
+    collector = Collector(root, output, command="inventory", filters=Filters(), page_size=1)
+    # Verify no unbounded full-record caches are retained on the collector.
+    for removed in (
+        "task_rows", "version_keys", "version_refs", "snapshot_ids_by_project",
+        "known_task_ids", "formal_commit_rows", "artifact_ids",
+        "candidate_task_ids", "external_weight_keys", "_path_findings_seen",
+        "version_ids_by_project", "version_exists_by_project",
+    ):
+        assert not hasattr(collector, removed), removed
+    result = collector.collect()
+    assert result.exit_code == 0
+    assert len(collector._version_exists_cache) <= 512
+    assert len(collector._artifact_exists_cache) <= 512
+    assert len(collector._path_findings_recent) <= 256
+
+
+def test_manifest_id_must_exist_nonempty_and_canonical_sha256(tmp_path):
+    root = tmp_path / "data"
+    root.mkdir()
+    default_instance(root)
+    out = tmp_path / "out"
+    assert run_inventory_or_preflight(root, out).exit_code == 0
+    original = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+    assert isinstance(original.get("manifest_id"), str) and len(original["manifest_id"]) == 64
+    for bad in ("", None, "   ", "0" * 63, "G" * 64, " " + "0" * 64, "0" * 65):
+        tampered = json.loads(json.dumps(original))
+        tampered["manifest_id"] = bad
+        (out / "manifest.json").write_text(json.dumps(tampered), encoding="utf-8")
+        with pytest.raises(ManifestValidationError):
+            validate_manifest(out)
+    missing = json.loads(json.dumps(original))
+    missing.pop("manifest_id", None)
+    (out / "manifest.json").write_text(json.dumps(missing), encoding="utf-8")
+    with pytest.raises(ManifestValidationError):
+        validate_manifest(out)
+
+
 def test_manifest_rejects_bad_paths_and_tampered_files(tmp_path):
     root = tmp_path / "data"
     root.mkdir()

@@ -47,6 +47,7 @@ from .io import (
     count_rows_bounded,
     file_stamp_and_sidecars,
     hash_file_with_budget,
+    list_dir_bounded,
     inspect_sqlite_safety,
     is_link_like,
     open_readonly_sqlite,
@@ -57,7 +58,6 @@ from .io import (
     require_root,
     safe_display_path,
     safe_join,
-    safe_list_dir,
     safe_lstat,
     sqlite_metadata,
     sqlite_required_schema,
@@ -123,7 +123,11 @@ class Collector:
         frozen_copy: bool = False,
         mapping: Mapping[str, Any] | None = None,
         preflight: bool = False,
+        extra_findings: Iterable[Mapping[str, Any]] | None = None,
+        extra_manifest: Mapping[str, Any] | None = None,
     ):
+        self.extra_findings = [dict(item) for item in (extra_findings or [])]
+        self.extra_manifest = dict(extra_manifest or {})
         self.root = root
         self.output = output
         self.command = command
@@ -156,22 +160,63 @@ class Collector:
         self.schema_problems: list[dict[str, Any]] = []
         self.content_check_metadata = self.content_budget.metadata()
         self.activity_risks: set[str] = set()
-        self.active_task_ids: set[str] = set()
         self.active_projects: set[str] = set()
-        self.task_rows: dict[str, dict[str, Any]] = {}
         self.storage_sources: dict[str, dict[str, Any]] = {}
         self.project_registry: dict[str, dict[str, Any]] = {}
         self.project_ids: list[str] = []
-        self.version_keys: set[str] = set()
-        self.version_ids_by_project: dict[str, set[str]] = {}
-        self.artifact_ids: set[str] = set()
-        self.external_weight_keys: set[str] = set()
-        self.candidate_task_ids: set[str] = set()
-        self.formal_commit_rows: dict[str, list[dict[str, Any]]] = {}
-        self.version_refs: list[dict[str, str]] = []
-        self.snapshot_ids_by_project: dict[str, set[str]] = {}
-        self.known_task_ids: set[str] = set()
-        self._path_findings_seen: set[str] = set()
+        self.trace_snapshot_ids: set[str] = set()
+        self.trace_dataset_revision_ids: set[str] = set()
+        self._version_exists_cache: dict[str, bool] = {}
+        self._artifact_exists_cache: dict[str, bool | None] = {}
+        self._path_findings_recent: dict[str, None] = {}
+        self.path_observation_count = 0
+
+    # -- bounded directory listing ----------------------------------------
+    def _bounded_list(
+        self,
+        directory: Path,
+        *,
+        limit: int,
+        section: str,
+        project_id: str = "",
+        asset_kind: str = "",
+        asset_id: str = "",
+        required: bool = False,
+    ):
+        listing = list_dir_bounded(directory, self.root, limit=limit)
+        if listing.error:
+            code = "DIRECTORY_LINK_REJECTED" if listing.error == "LINK_REJECTED" else "DIRECTORY_UNREADABLE"
+            severity = "UNKNOWN" if listing.error == "LINK_REJECTED" else "ERROR"
+            self.unsupported_sections.add(section)
+            self.emit_finding(finding(
+                code, severity=severity, project_id=project_id,
+                asset_kind=asset_kind, asset_id=asset_id,
+                expected="readable authorised directory", observed=listing.error,
+                evidence_source=safe_display_path(directory, self.root),
+                impact="目录内容无法完整核查，不能视为普通空目录",
+            ))
+        elif listing.links_skipped:
+            self.unsupported_sections.add(section)
+            self.emit_finding(finding(
+                "DIRECTORY_LINK_REJECTED", severity="UNKNOWN", project_id=project_id,
+                asset_kind=asset_kind or "directory", asset_id=asset_id,
+                expected="no symlink/reparse entries inside scanned directory",
+                observed=f"links_skipped={listing.links_skipped}",
+                evidence_source=safe_display_path(directory, self.root),
+                impact="链接条目未读取，扫描完整性未知",
+            ))
+        if listing.truncated:
+            self.truncated_sections[section] = True
+            self.emit_finding(finding(
+                "DIRECTORY_TRUNCATED", severity="UNKNOWN", project_id=project_id,
+                asset_kind=asset_kind or "directory", asset_id=asset_id,
+                expected="complete directory enumeration",
+                observed=f"limit={limit} entries reached with more entries remaining",
+                evidence_source=safe_display_path(directory, self.root),
+                impact="目录扫描被截断，不能宣称完整覆盖",
+                details={"section": section, "limit": limit},
+            ))
+        return listing
 
     # -- emission ---------------------------------------------------------
     def emit_finding(self, item: Mapping[str, Any]) -> None:
@@ -246,9 +291,12 @@ class Collector:
         kind = info.get("kind")
         if kind in {"windows_absolute", "posix_absolute", "unc", "url"}:
             observed_path = str(info.get("value") or "")
+            self.path_observation_count += 1
             key = canonical_json([source, asset_kind, asset_id, observed_path])
-            if key not in self._path_findings_seen:
-                self._path_findings_seen.add(key)
+            if key not in self._path_findings_recent:
+                if len(self._path_findings_recent) >= 256:
+                    self._path_findings_recent.pop(next(iter(self._path_findings_recent)))
+                self._path_findings_recent[key] = None
                 self.emit_finding(finding(
                     "PATH_ABSOLUTE_REFERENCE", severity="INFO",
                     project_id=project_id, asset_kind=asset_kind, asset_id=asset_id,
@@ -380,6 +428,8 @@ class Collector:
 
     # -- top-level collection ---------------------------------------------
     def collect(self) -> AuditResult:
+        for item in self.extra_findings:
+            self.emit_finding(item)
         if self.mapping is not None:
             for item in validate_mapping_rules(self.mapping):
                 self.emit_finding(item)
@@ -394,8 +444,9 @@ class Collector:
         self._collect_model_artifacts()
         self._collect_external_publications()
         self._collect_external_weight_cache_orphans()
-        self._collect_cache_classification()
-        self._collect_service_inventory()
+        if self.command != "trace":
+            self._collect_cache_classification()
+            self._collect_service_inventory()
         if self.preflight:
             self._collect_database_preflight()
         return self._finish()
@@ -581,7 +632,8 @@ class Collector:
         projects_dir = self.root / "projects"
         directory_ids: set[str] = set()
         if projects_dir.is_dir():
-            for item in safe_list_dir(projects_dir, self.root, limit=5000):
+            listing = self._bounded_list(projects_dir, limit=5000, section="projects", asset_kind="project", asset_id="projects")
+            for item in listing.items:
                 if item.is_dir() and not is_link_like(item):
                     directory_ids.add(item.name)
         all_ids = set(registry) | directory_ids
@@ -691,31 +743,29 @@ class Collector:
             self._collect_project_domain_assets(project_id, project_dir, meta if isinstance(meta, dict) else {})
 
     def _collect_project_domain_assets(self, project_id: str, project_dir: Path, meta: Mapping[str, Any]) -> None:
-        # Collect snapshots metadata early so model version references could be
-        # checked later; they are still discovered from the owner directory.
-        snapshot_ids = self._collect_snapshots_and_revisions(project_id, project_dir)
-        version_map = self._collect_algorithms(project_id, project_dir)
-        material_ids = self._collect_materials(project_id, project_dir)
-        self._collect_annotations(project_id, project_dir, material_ids)
-        self._collect_conversions(project_id, project_dir, version_map, snapshot_ids)
-        self._collect_import_workspace(project_id, project_dir)
+        # Algorithm versions are read first so trace snapshots can be limited
+        # to the versions in scope without reloading records later.
+        self._collect_algorithms(project_id, project_dir)
+        self._collect_snapshots_and_revisions(project_id, project_dir)
+        self._collect_materials(project_id, project_dir)
+        self._collect_annotations(project_id, project_dir)
+        self._collect_conversions(project_id, project_dir)
+        if self.command != "trace":
+            self._collect_import_workspace(project_id, project_dir)
 
     # -- project asset domains --------------------------------------------
-    def _collect_snapshots_and_revisions(self, project_id: str, project_dir: Path) -> set[str]:
-        snapshot_ids: set[str] = set()
-        self.snapshot_ids_by_project.setdefault(project_id, set())
+    def _collect_snapshots_and_revisions(self, project_id: str, project_dir: Path) -> None:
         for folder, kind, id_field in (("snapshots", "training_snapshot", "snapshot_id"), ("dataset_revisions", "dataset_revision", "dataset_revision_id")):
             directory = project_dir / folder
             if not directory.is_dir():
                 continue
-            for path in safe_list_dir(directory, self.root, limit=5000):
+            listing = self._bounded_list(directory, limit=5000, section=kind, project_id=project_id, asset_kind=kind, asset_id=folder)
+            for path in listing.items:
                 if not path.name.endswith(".json") or not path.is_file():
                     continue
                 value, error = read_json_if_exists(path, self.root)
                 if error:
                     asset_id = path.stem
-                    if kind == "training_snapshot":
-                        snapshot_ids.add(asset_id)
                     self.emit_asset(asset_record(
                         kind=kind, scope=f"project:{project_id}", project_id=project_id, asset_id=asset_id,
                         identity={"file": path.name, "error": error},
@@ -733,9 +783,11 @@ class Collector:
                 if not isinstance(value, dict):
                     continue
                 asset_id = str(value.get(id_field) or path.stem)
-                if kind == "training_snapshot":
-                    snapshot_ids.add(asset_id)
-                    self.snapshot_ids_by_project.setdefault(project_id, set()).add(asset_id)
+                if self.command == "trace" and self.filters.versions:
+                    if kind == "training_snapshot" and asset_id not in self.trace_snapshot_ids:
+                        continue
+                    if kind == "dataset_revision" and asset_id not in self.trace_dataset_revision_ids:
+                        continue
                 roles = {}
                 images = value.get("images")
                 if isinstance(images, list):
@@ -796,12 +848,9 @@ class Collector:
                     },
                     observed_path=safe_display_path(path, self.root),
                 ))
-        return snapshot_ids
 
-    def _collect_algorithms(self, project_id: str, project_dir: Path) -> dict[str, dict[str, Any]]:
-        version_map: dict[str, dict[str, Any]] = {}
+    def _collect_algorithms(self, project_id: str, project_dir: Path) -> None:
         algorithms_db = project_dir / "algorithms.sqlite3"
-        self.version_ids_by_project.setdefault(project_id, set())
         if not algorithms_db.is_file():
             self.emit_finding(finding(
                 "DB_MISSING", severity="ERROR", project_id=project_id,
@@ -838,7 +887,7 @@ class Collector:
                                 evidence_source=f"projects/{project_id}/algorithms.sqlite3",
                             ))
                         else:
-                            self._read_algorithms(db, project_id, project_dir, version_map)
+                            self._read_algorithms(db, project_id, project_dir)
                 finally:
                     db.close()
         # JSON legacy/backup presence and consistency summary; the SQLite
@@ -861,10 +910,10 @@ class Collector:
                     evidence_map={"record_exists": "PASS", "reference_resolved": "PASS", "metadata_consistent": "PASS"},
                     observed_path=f"projects/{project_id}/algorithms.json",
                 ))
-        return version_map
 
-    def _read_algorithms(self, db, project_id: str, project_dir: Path, version_map: dict[str, dict[str, Any]]) -> None:
+    def _read_algorithms(self, db, project_id: str, project_dir: Path) -> None:
         scope = f"project:{project_id}"
+        any_versions = False
         # coverage table lives in task DB; checked later through finding map
         after = ""
         algorithms_by_id: dict[str, dict[str, Any]] = {}
@@ -966,17 +1015,12 @@ class Collector:
                     "external_analysis_id": str(algorithms_by_id.get(algo_id, {}).get("external_analysis_id") or ""),
                     "lineage": sorted([(str(edge["algorithm_id"]), str(edge["version_id"]), str(edge["kind"])) for edge in lineage_edges]),
                 }
-                self.version_keys.add(f"{project_id}:{algo_id}:{version_id}")
-                self.version_refs.append({
-                    "project_id": project_id, "algorithm_id": algo_id, "version_id": version_id,
-                    "training_job_id": training_job_id, "snapshot_id": snapshot_id,
-                })
-                self.version_ids_by_project.setdefault(project_id, set()).add(version_id)
-                version_map[f"{project_id}:{version_id}"] = {
-                    "algorithm_id": algo_id, "version_id": version_id,
-                    "training_job_id": training_job_id, "snapshot_id": snapshot_id,
-                    "dataset_revision_id": dataset_revision_id,
-                }
+                any_versions = True
+                if self.command == "trace":
+                    if snapshot_id:
+                        self.trace_snapshot_ids.add(snapshot_id)
+                    if dataset_revision_id:
+                        self.trace_dataset_revision_ids.add(dataset_revision_id)
                 self.emit_asset(asset_record(
                     kind="algorithm_version", scope=scope, project_id=project_id, asset_id=f"{algo_id}:{version_id}",
                     identity=version_identity,
@@ -1034,8 +1078,8 @@ class Collector:
             if len(rows) < self.page_size:
                 break
         # Second pass: validate lineage references among collected versions
-        # (bounded by number of version ids in this project; no DB reopen).
-        if self.version_ids_by_project.get(project_id):
+        # (transient per-project graph; no cross-project retained cache).
+        if any_versions:
             self._validate_lineage(project_id, db)
 
     def _algorithm_in_scope(self, algo_id: str, row: Mapping[str, Any]) -> bool:
@@ -1044,78 +1088,153 @@ class Collector:
         return True
 
     def _validate_lineage(self, project_id: str, db) -> None:
-        # Read only payload_json/training_job fields for lineage cycle/break
-        # detection; this is a bounded per-project index of version edges.
-        try:
-            rows = db.execute("SELECT id,algorithm_id,training_job_id,payload_json FROM algorithm_versions ORDER BY algorithm_id,id").fetchall()
-        except Exception:
-            return
-        nodes: set[tuple[str, str]] = set()
-        edges: dict[tuple[str, str], list[tuple[str, str]]] = {}
-        for row in rows:
-            version_id = str(row["id"])
-            algorithm_id = str(row["algorithm_id"])
-            if self.filters.algorithms and algorithm_id not in self.filters.algorithms:
-                continue
-            if self.filters.versions and version_id not in self.filters.versions:
-                continue
-            nodes.add((algorithm_id, version_id))
+        """Stream versions and validate lineage references and cycles.
+
+        Only a bounded LRU-style cache of parsed edges is kept; the full
+        version graph is never loaded into memory.
+        """
+        edge_cache: dict[tuple[str, str], list[tuple[str, str]]] = {}
+
+        def remember(key: tuple[str, str], value: list[tuple[str, str]]) -> None:
+            if key not in edge_cache and len(edge_cache) >= 512:
+                edge_cache.pop(next(iter(edge_cache)))
+            edge_cache[key] = value
+
+        def children_for(algorithm_id: str, version_id: str) -> list[tuple[str, str]]:
+            key = (algorithm_id, version_id)
+            if key in edge_cache:
+                return edge_cache[key]
             try:
-                payload = json.loads(str(row["payload_json"] or "{}"))
-            except ValueError:
-                payload = {}
-            lineage = payload.get("training_lineage") if isinstance(payload, Mapping) else {}
-            if not isinstance(lineage, Mapping):
-                continue
-            children: list[tuple[str, str]] = []
-            base = lineage.get("base") if isinstance(lineage.get("base"), Mapping) else {}
-            if base.get("version_id"):
-                children.append((str(base.get("algorithm_id") or algorithm_id), str(base.get("version_id") or "")))
-            for item in lineage.get("model_ancestry") or []:
-                if isinstance(item, Mapping) and item.get("version_id"):
-                    children.append((str(item.get("algorithm_id") or algorithm_id), str(item.get("version_id") or "")))
-            edges[(algorithm_id, version_id)] = children
-        for (algo_id, version_id), children in sorted(edges.items()):
-            for parent_algo, parent_version in children:
-                if parent_algo != algo_id or parent_version not in {v for a, v in nodes if a == algo_id}:
-                    # A parent may exist in the full database but outside the
-                    # filtered collection; treat filtered-out as not verifiable
-                    # rather than falsely broken.
-                    exists = bool(db.execute(
-                        "SELECT 1 FROM algorithm_versions WHERE id=? AND algorithm_id=? LIMIT 1",
-                        (parent_version, parent_algo),
-                    ).fetchone())
-                    if not exists:
+                row = db.execute(
+                    "SELECT payload_json FROM algorithm_versions WHERE id=? AND algorithm_id=? LIMIT 1",
+                    (version_id, algorithm_id),
+                ).fetchone()
+            except Exception:
+                row = None
+            value: list[tuple[str, str]] = []
+            if row is not None:
+                try:
+                    payload = json.loads(str(row["payload_json"] or "{}"))
+                except ValueError:
+                    payload = {}
+                lineage = payload.get("training_lineage") if isinstance(payload, Mapping) else {}
+                if isinstance(lineage, Mapping):
+                    base = lineage.get("base") if isinstance(lineage.get("base"), Mapping) else {}
+                    if base.get("version_id"):
+                        value.append((str(base.get("algorithm_id") or algorithm_id), str(base.get("version_id") or "")))
+                    for item in lineage.get("model_ancestry") or []:
+                        if isinstance(item, Mapping) and item.get("version_id"):
+                            value.append((str(item.get("algorithm_id") or algorithm_id), str(item.get("version_id") or "")))
+            remember(key, value)
+            return value
+
+        def cycle_state(start_algo: str, start_version: str) -> str:
+            start = (start_algo, start_version)
+            path_set = {start}
+            stack: list[tuple[tuple[str, str], list[tuple[str, str]], int]] = [
+                (start, children_for(*start), 0)
+            ]
+            while stack:
+                node, children, index = stack[-1]
+                if index >= len(children):
+                    stack.pop()
+                    path_set.discard(node)
+                    continue
+                parent = children[index]
+                stack[-1] = (node, children, index + 1)
+                if parent in path_set:
+                    return "cycle"
+                if len(stack) >= 256:
+                    return "depth"
+                path_set.add(parent)
+                stack.append((parent, children_for(*parent), 0))
+            return ""
+
+        after_id = ""
+        while True:
+            try:
+                rows = db.execute(
+                    "SELECT id,algorithm_id,payload_json FROM algorithm_versions "
+                    "WHERE id>? ORDER BY id LIMIT ?",
+                    (after_id, self.page_size),
+                ).fetchall()
+            except Exception as error:
+                is_db_error = "DatabaseError" in type(error).__name__ or "OperationalError" in type(error).__name__
+                self.emit_finding(finding(
+                    "DB_CORRUPT" if is_db_error else "MODEL_LINEAGE_CHECK_FAILED",
+                    severity="BLOCKER" if is_db_error else "UNKNOWN",
+                    project_id=project_id, asset_kind="algorithm_version",
+                    asset_id="algorithms.sqlite3",
+                    expected="readable algorithm_versions for lineage validation",
+                    observed=type(error).__name__,
+                    evidence_source=f"projects/{project_id}/algorithms.sqlite3",
+                ))
+                return
+            if not rows:
+                break
+            for row in rows:
+                version_id = str(row["id"])
+                algorithm_id = str(row["algorithm_id"])
+                after_id = version_id
+                if self.filters.algorithms and algorithm_id not in self.filters.algorithms:
+                    continue
+                if self.filters.versions and version_id not in self.filters.versions:
+                    continue
+                try:
+                    payload = json.loads(str(row["payload_json"] or "{}"))
+                except ValueError:
+                    payload = {}
+                lineage = payload.get("training_lineage") if isinstance(payload, Mapping) else {}
+                children: list[tuple[str, str]] = []
+                if isinstance(lineage, Mapping):
+                    base = lineage.get("base") if isinstance(lineage.get("base"), Mapping) else {}
+                    if base.get("version_id"):
+                        children.append((str(base.get("algorithm_id") or algorithm_id), str(base.get("version_id") or "")))
+                    for item in lineage.get("model_ancestry") or []:
+                        if isinstance(item, Mapping) and item.get("version_id"):
+                            children.append((str(item.get("algorithm_id") or algorithm_id), str(item.get("version_id") or "")))
+                remember((algorithm_id, version_id), children)
+                for parent_algo, parent_version in children:
+                    if not parent_version:
+                        continue
+                    try:
+                        exists_row = db.execute(
+                            "SELECT 1 FROM algorithm_versions WHERE id=? AND algorithm_id=? LIMIT 1",
+                            (parent_version, parent_algo),
+                        ).fetchone()
+                    except Exception:
+                        exists_row = None
+                    if exists_row is None:
                         self.emit_finding(finding(
                             "MODEL_LINEAGE_PARENT_MISSING", severity="UNKNOWN",
-                            project_id=project_id, asset_kind="algorithm_version", asset_id=f"{algo_id}:{version_id}",
-                            expected="existing parent model version", observed=f"{parent_algo}:{parent_version}",
+                            project_id=project_id, asset_kind="algorithm_version",
+                            asset_id=f"{algorithm_id}:{version_id}",
+                            expected="existing parent model version",
+                            observed=f"{parent_algo}:{parent_version}",
                             evidence_source="algorithms.sqlite3",
                         ))
-        # cycle detection across collected graph
-        visiting: set[tuple[str, str]] = set()
-        visited: set[tuple[str, str]] = set()
-        cycles: set[tuple[str, str]] = set()
-        def visit(node: tuple[str, str], path: list[tuple[str, str]]) -> None:
-            if node in visiting:
-                cycles.add(node)
-                return
-            if node in visited:
-                return
-            visiting.add(node)
-            for child in edges.get(node, []):
-                visit(child, path + [child])
-            visiting.discard(node)
-            visited.add(node)
-        for node in sorted(nodes):
-            visit(node, [])
-        for algo_id, version_id in sorted(cycles):
-            self.emit_finding(finding(
-                "MODEL_LINEAGE_CYCLE", severity="UNKNOWN",
-                project_id=project_id, asset_kind="algorithm_version", asset_id=f"{algo_id}:{version_id}",
-                expected="acyclic model ancestry", observed="cycle detected",
-                evidence_source="algorithms.sqlite3", impact="血缘追溯安全停止该分支",
-            ))
+                state = cycle_state(algorithm_id, version_id)
+                if state == "cycle":
+                    self.emit_finding(finding(
+                        "MODEL_LINEAGE_CYCLE", severity="UNKNOWN",
+                        project_id=project_id, asset_kind="algorithm_version",
+                        asset_id=f"{algorithm_id}:{version_id}",
+                        expected="acyclic model ancestry", observed="cycle detected",
+                        evidence_source="algorithms.sqlite3",
+                        impact="血缘追溯安全停止该分支",
+                    ))
+                elif state == "depth":
+                    self.emit_finding(finding(
+                        "MODEL_LINEAGE_DEPTH_LIMIT", severity="UNKNOWN",
+                        project_id=project_id, asset_kind="algorithm_version",
+                        asset_id=f"{algorithm_id}:{version_id}",
+                        expected="bounded acyclic lineage depth <= 256",
+                        observed="lineage depth limit reached",
+                        evidence_source="algorithms.sqlite3",
+                        impact="血缘深度超限，追溯安全停止该分支",
+                    ))
+            if len(rows) < self.page_size:
+                break
 
     def _collect_model_files(self, project_id: str, algo_id: str, version_id: str, payload: Mapping[str, Any], stored_path: str, scope: str) -> None:
         refs: list[tuple[str, str, Mapping[str, Any]]] = []
@@ -1263,8 +1382,8 @@ class Collector:
                     for part in parts:
                         base = safe_join(base, part)
                     if base.is_dir():
-                        files = safe_list_dir(base, self.root, limit=20)
-                        for item in files:
+                        listing = self._bounded_list(base, limit=20, section="external_weight_files", project_id=project_id, asset_kind="external_weight", asset_id=asset_id)
+                        for item in listing.items:
                             if item.is_file() and item.name.startswith("weight"):
                                 candidate = item
                                 break
@@ -1322,15 +1441,6 @@ class Collector:
                 evidence_source="algorithms.sqlite3.external_weights",
             ))
         self.note_path(local_path_raw, source="external_weights.local_path", project_id=project_id, asset_kind="external_weight", asset_id=asset_id)
-        key = stable_asset_key("external_weight", project_id, asset_id)
-        if key in self.external_weight_keys:
-            self.emit_finding(finding(
-                "DUPLICATE_EXTERNAL_WEIGHT_RECORD", severity="WARNING" if False else "WARN",
-                project_id=project_id, asset_kind="external_weight", asset_id=asset_id,
-                expected="unique external weight record", observed="duplicate",
-                evidence_source="algorithms.sqlite3.external_weights",
-            ))
-        self.external_weight_keys.add(key)
         self.emit_asset(asset_record(
             kind="external_weight", scope=scope, project_id=project_id, asset_id=asset_id,
             identity={
@@ -1358,8 +1468,7 @@ class Collector:
         ))
         self.relation("version_uses_external_weight", "algorithm_version", f"{project_id}:{algo_id}:{version_id}", "external_weight", asset_id, scope=scope, via="algorithm_versions.external_weights", qualifier=weight_id)
 
-    def _collect_materials(self, project_id: str, project_dir: Path) -> set[str]:
-        material_ids: set[str] = set()
+    def _collect_materials(self, project_id: str, project_dir: Path) -> None:
         db_path = project_dir / "materials.sqlite3"
         if not db_path.is_file():
             self.emit_finding(finding(
@@ -1368,10 +1477,10 @@ class Collector:
                 expected="materials.sqlite3", observed="missing",
                 evidence_source=f"projects/{project_id}/materials.sqlite3",
             ))
-            return material_ids
+            return
         db = self._open_db(db_path, project_id=project_id, asset_kind="material", asset_id="materials.sqlite3")
         if db is None:
-            return material_ids
+            return
         try:
             version_row = db.execute("PRAGMA user_version").fetchone()
             user_version = int(version_row[0]) if version_row and version_row[0] is not None else 0
@@ -1383,14 +1492,14 @@ class Collector:
                     evidence_source=f"projects/{project_id}/materials.sqlite3",
                     impact="不自动升级旧/新 schema",
                 ))
-                return material_ids
+                return
             if not self._check_schema(
                 db, tables=("materials",),
                 columns={"materials": ("id", "storage_source_id", "object_key", "content_sha256", "size_bytes", "processing_status", "payload_json")},
                 project_id=project_id, asset_kind="material", asset_id="materials.sqlite3",
                 source=f"projects/{project_id}/materials.sqlite3",
             ):
-                return material_ids
+                return
             self._deep_check(db, str(db_path), project_id=project_id, asset_kind="material", asset_id="materials.sqlite3", source=f"projects/{project_id}/materials.sqlite3")
             after = ""
             while True:
@@ -1406,7 +1515,6 @@ class Collector:
                     image_id = str(row["id"])
                     if self.filters.materials and image_id not in self.filters.materials:
                         continue
-                    material_ids.add(image_id)
                     try:
                         payload = json.loads(str(row["payload_json"] or "{}"))
                     except ValueError:
@@ -1544,7 +1652,6 @@ class Collector:
                 self._collect_material_retirements(project_id, db)
         finally:
             db.close()
-        return material_ids
 
     def _collect_material_retirements(self, project_id: str, db) -> None:
         scope = f"project:{project_id}"
@@ -1571,6 +1678,8 @@ class Collector:
                 break
             for row in rows:
                 after_task, after_image = str(row["task_id"]), str(row["image_id"])
+                if self.filters.materials and str(row["image_id"]) not in self.filters.materials:
+                    continue
                 asset_id = f"{row['task_id']}:{row['image_id']}"
                 self.emit_asset(asset_record(
                     kind="retired_material", scope=scope, project_id=project_id, asset_id=asset_id,
@@ -1588,7 +1697,7 @@ class Collector:
             if len(rows) < self.page_size:
                 break
 
-    def _collect_annotations(self, project_id: str, project_dir: Path, material_ids: set[str]) -> None:
+    def _collect_annotations(self, project_id: str, project_dir: Path) -> None:
         scope = f"project:{project_id}"
         db_path = project_dir / "annotations.sqlite3"
         if not db_path.is_file():
@@ -1655,58 +1764,57 @@ class Collector:
                     self.relation("material_has_formal_gt", "material", f"{project_id}:{image_id}", "annotation", f"{project_id}:{image_id}", scope=scope, via="annotations.image_id", qualifier={"content_digest": str(row["content_digest"] or ""), "version": int(row["version"] or 0)})
                 if len(rows) < self.page_size:
                     break
-            # Formal candidate commit receipts in annotations DB.
+            # Formal candidate commit receipts in annotations DB (keyset paged).
             if sqlite_table_exists(db, "annotation_candidate_commits"):
                 cols = set(sqlite_table_columns(db, "annotation_candidate_commits"))
                 if {"task_id", "image_id"} <= cols:
-                    rows = db.execute(
-                        "SELECT task_id,operation_id,image_id,receipt_json FROM annotation_candidate_commits ORDER BY task_id,image_id LIMIT ?",
-                        (max(self.page_size, 500),),
-                    ).fetchall()
-                    for row in rows:
-                        task_id, image_id = str(row["task_id"]), str(row["image_id"])
-                        self.formal_commit_rows.setdefault(image_id, []).append({
-                            "task_id": task_id, "image_id": image_id,
-                            "operation_id": str(row["operation_id"] or ""),
-                        })
-                        self.emit_asset(asset_record(
-                            kind="formal_candidate_commit", scope=scope, project_id=project_id,
-                            asset_id=f"{task_id}:{image_id}",
-                            identity={"project_id": project_id, "task_id": task_id, "operation_id": str(row["operation_id"] or ""), "image_id": image_id},
-                            state={"receipt_digest": sha256_text(str(row["receipt_json"] or ""))},
-                            classification="historical_evidence_dependency",
-                            evidence_map={"record_exists": "PASS", "reference_resolved": "PASS", "metadata_consistent": "PASS", "historical_evidence_complete": "UNKNOWN"},
-                            observed_path=f"projects/{project_id}/annotations.sqlite3:annotation_candidate_commits",
-                        ))
-                        self.relation("candidate_operation_committed_to_gt", "annotation_candidate", f"{project_id}:{task_id}:{image_id}", "annotation", f"{project_id}:{image_id}", scope=scope, via="annotation_candidate_commits", qualifier=str(row["operation_id"] or ""))
-                        # Candidate store must exist for a committed candidate operation.
-                        candidate_db = self.root / "task_runtime" / "artifacts" / task_id / "candidates" / "items.sqlite3"
-                        if not candidate_db.is_file():
-                            self.emit_finding(finding(
-                                "FORMAL_GT_CANDIDATE_AUDIT_MISSING", severity="ERROR",
-                                project_id=project_id, asset_kind="annotation", asset_id=image_id,
-                                expected="candidate store/receipt for formal candidate commit",
-                                observed=f"task={task_id} candidate store missing",
-                                evidence_source="annotations.sqlite3.annotation_candidate_commits",
-                                impact="正式 GT 的回执关联任务存在，但候选审核记录缺失",
+                    after_task, after_image = "", ""
+                    while True:
+                        rows = db.execute(
+                            "SELECT task_id,operation_id,image_id,receipt_json FROM annotation_candidate_commits "
+                            "WHERE task_id>? OR (task_id=? AND image_id>?) "
+                            "ORDER BY task_id,image_id LIMIT ?",
+                            (after_task, after_task, after_image, self.page_size),
+                        ).fetchall()
+                        if not rows:
+                            break
+                        for row in rows:
+                            after_task, after_image = str(row["task_id"]), str(row["image_id"])
+                            task_id, image_id = after_task, after_image
+                            self.emit_asset(asset_record(
+                                kind="formal_candidate_commit", scope=scope, project_id=project_id,
+                                asset_id=f"{task_id}:{image_id}",
+                                identity={"project_id": project_id, "task_id": task_id, "operation_id": str(row["operation_id"] or ""), "image_id": image_id},
+                                state={"receipt_digest": sha256_text(str(row["receipt_json"] or ""))},
+                                classification="historical_evidence_dependency",
+                                evidence_map={"record_exists": "PASS", "reference_resolved": "PASS", "metadata_consistent": "PASS", "historical_evidence_complete": "UNKNOWN"},
+                                observed_path=f"projects/{project_id}/annotations.sqlite3:annotation_candidate_commits",
                             ))
-                    if len(rows) >= max(self.page_size, 500):
-                        self.truncated_sections["formal_candidate_commits"] = True
-                        self.emit_finding(finding(
-                            "TRUNCATED_READ", severity="UNKNOWN", project_id=project_id,
-                            asset_kind="formal_candidate_commit", observed="row limit reached",
-                            evidence_source="annotations.sqlite3.annotation_candidate_commits",
-                        ))
+                            self.relation("candidate_operation_committed_to_gt", "annotation_candidate", f"{project_id}:{task_id}:{image_id}", "annotation", f"{project_id}:{image_id}", scope=scope, via="annotation_candidate_commits", qualifier=str(row["operation_id"] or ""))
+                            # Candidate store must exist for a committed candidate operation.
+                            candidate_db = self.root / "task_runtime" / "artifacts" / task_id / "candidates" / "items.sqlite3"
+                            if not candidate_db.is_file():
+                                self.emit_finding(finding(
+                                    "FORMAL_GT_CANDIDATE_AUDIT_MISSING", severity="ERROR",
+                                    project_id=project_id, asset_kind="annotation", asset_id=image_id,
+                                    expected="candidate store/receipt for formal candidate commit",
+                                    observed=f"task={task_id} candidate store missing",
+                                    evidence_source="annotations.sqlite3.annotation_candidate_commits",
+                                    impact="正式 GT 的回执关联任务存在，但候选审核记录缺失",
+                                ))
+                        if len(rows) < self.page_size:
+                            break
         finally:
             db.close()
 
-    def _collect_conversions(self, project_id: str, project_dir: Path, version_map: Mapping[str, dict[str, Any]], snapshot_ids: set[str]) -> None:
+    def _collect_conversions(self, project_id: str, project_dir: Path) -> None:
         scope = f"project:{project_id}"
         for sub in ("deployment/jobs", "deploy/jobs"):
             jobs_dir = project_dir / sub
             if not jobs_dir.is_dir():
                 continue
-            for job_dir in safe_list_dir(jobs_dir, self.root, limit=5000):
+            jobs_listing = self._bounded_list(jobs_dir, limit=5000, section="conversion_jobs", project_id=project_id, asset_kind="conversion_job", asset_id=sub)
+            for job_dir in jobs_listing.items:
                 if not job_dir.is_dir() or is_link_like(job_dir):
                     continue
                 job_path = job_dir / "job.json"
@@ -1735,6 +1843,10 @@ class Collector:
                     parts = source_id.split("::")
                     if len(parts) >= 3 and parts[0] == "version":
                         source_algorithm, source_version = parts[1], parts[2]
+                if self.filters.versions and source_version not in self.filters.versions:
+                    continue
+                if self.filters.algorithms and source_algorithm not in self.filters.algorithms:
+                    continue
                 status = str(value.get("status") or "").lower()
                 self.emit_asset(asset_record(
                     kind="conversion_job", scope=scope, project_id=project_id, asset_id=job_id,
@@ -1766,7 +1878,7 @@ class Collector:
                 if source_id:
                     self.relation("conversion_reads_source", "conversion_job", f"{project_id}:{job_id}", "algorithm_version", f"{project_id}:{source_algorithm}:{source_version}", scope=scope, via="deployment/jobs/job.json", qualifier={"source_id": source_id})
                 if source_version and source_algorithm:
-                    if not self._version_exists_in_project(project_id, source_algorithm, source_version):
+                    if not self._version_exists(project_id, source_algorithm, source_version):
                         self.emit_finding(finding(
                             "CONVERSION_SOURCE_MISSING", severity="ERROR",
                             project_id=project_id, asset_kind="conversion_job", asset_id=job_id,
@@ -1859,63 +1971,495 @@ class Collector:
                         impact="无法核对产物来源与验证证据",
                     ))
 
-    def _version_exists_in_project(self, project_id: str, algorithm_id: str, version_id: str) -> bool:
-        if f"{project_id}:{algorithm_id}:{version_id}" in self.version_keys:
-            return True
-        # The version may be filtered out of the asset scope; do not treat
-        # filtered scope as a broken reference. Check owner DB presence only
-        # when a version lookup was requested and files exist.
-        if not self.version_keys and (self.filters.algorithms or self.filters.versions):
-            return True
-        return False
+    def _version_exists(self, project_id: str, algorithm_id: str, version_id: str) -> bool:
+        """Bounded read-only version lookup; cache never grows without limit."""
+        key = f"{project_id}:{algorithm_id}:{version_id}"
+        if key in self._version_exists_cache:
+            return self._version_exists_cache[key]
+        result = False
+        try:
+            project_dir = safe_join(self.root / "projects", project_id)
+            db_path = project_dir / "algorithms.sqlite3"
+            if db_path.is_file():
+                with open_readonly_sqlite(db_path, self.root, frozen_copy=self.frozen_copy) as adb:
+                    if sqlite_table_exists(adb, "algorithm_versions"):
+                        result = adb.execute(
+                            "SELECT 1 FROM algorithm_versions WHERE id=? AND algorithm_id=? LIMIT 1",
+                            (version_id, algorithm_id),
+                        ).fetchone() is not None
+        except (AuditError, OSError):
+            result = False
+        if len(self._version_exists_cache) >= 512:
+            self._version_exists_cache.pop(next(iter(self._version_exists_cache)))
+        self._version_exists_cache[key] = result
+        return result
+
+    def _artifact_exists(self, artifact_id: str) -> bool | None:
+        """Bounded read-only model artifact lookup; None means unverifiable."""
+        if not artifact_id:
+            return None
+        if artifact_id in self._artifact_exists_cache:
+            return self._artifact_exists_cache[artifact_id]
+        result: bool | None = None
+        try:
+            db_path = self.root / "model_artifacts" / "artifacts.sqlite3"
+            if db_path.is_file():
+                with open_readonly_sqlite(db_path, self.root, frozen_copy=self.frozen_copy) as adb:
+                    if sqlite_table_exists(adb, "model_artifacts"):
+                        result = adb.execute(
+                            "SELECT 1 FROM model_artifacts WHERE artifact_id=? LIMIT 1",
+                            (artifact_id,),
+                        ).fetchone() is not None
+        except (AuditError, OSError):
+            result = None
+        if len(self._artifact_exists_cache) >= 512:
+            self._artifact_exists_cache.pop(next(iter(self._artifact_exists_cache)))
+        self._artifact_exists_cache[artifact_id] = result
+        return result
 
     def _collect_import_workspace(self, project_id: str, project_dir: Path) -> None:
-        # ZIP import jobs are project-scoped JSON documents; never mutate them.
+        """Check ZIP upload sessions and import jobs against their real lifecycle.
+
+        Reads only metadata JSON (never part contents) and never mutates,
+        recovers, cancels, completes or redispatches ZIP work.
+        """
+        scope = f"project:{project_id}"
         jobs_dir = project_dir / "import_jobs"
+        terminal_zip = {"done", "failed", "cancelled", "canceled"}
+        active_zip = {"uploading", "paused", "merging", "validating", "selecting", "queued", "waiting", "running"}
+        upload_statuses = {"uploading", "paused", "completed", "cancelled", "canceled", "failed"}
+
+        def read_job_file(job_json: Path) -> tuple[dict[str, Any] | None, str]:
+            if not job_json.is_file():
+                return None, "NOT_FOUND"
+            value, error = read_json_if_exists(job_json, self.root)
+            if error:
+                return None, error
+            if not isinstance(value, dict):
+                return None, "NOT_OBJECT"
+            return value, ""
+
+        def find_job_path(job_id: str) -> tuple[Path | None, bool]:
+            if not job_id or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", job_id):
+                return None, False
+            try:
+                active = safe_join(jobs_dir, f"{job_id}/job.json")
+            except PathSafetyError:
+                active = None
+            if active is not None and active.is_file():
+                return active, False
+            try:
+                archived = safe_join(jobs_dir, f".history/{job_id}/job.json")
+            except PathSafetyError:
+                archived = None
+            if archived is not None and archived.is_file():
+                return archived, True
+            return None, False
+
+        def process_job(job_dir: Path, directory_name: str, *, archived: bool) -> None:
+            job_json = job_dir / "job.json"
+            source = safe_display_path(job_json if job_json.exists() else job_dir, self.root)
+            if not job_json.is_file():
+                self.emit_finding(finding(
+                    "ZIP_ARCHIVED_JOB_MISSING" if archived else "ZIP_JOB_METADATA_MISSING",
+                    severity="UNKNOWN" if archived else "ERROR",
+                    project_id=project_id, asset_kind="zip_import_job", asset_id=directory_name,
+                    expected="job.json in ZIP job directory", observed="missing",
+                    evidence_source=source, impact="ZIP 任务记录无法核验",
+                ))
+                return
+            value, error = read_job_file(job_json)
+            if value is None:
+                self.emit_finding(finding(
+                    "ZIP_ARCHIVED_JOB_CORRUPT" if archived else "ZIP_JOB_CORRUPT",
+                    severity="UNKNOWN" if archived else "ERROR",
+                    project_id=project_id, asset_kind="zip_import_job", asset_id=directory_name,
+                    expected="valid ZIP job JSON object", observed=error or "invalid",
+                    evidence_source=source, impact="ZIP 任务元数据损坏，不能判断其真实阶段",
+                ))
+                self.emit_asset(asset_record(
+                    kind="zip_import_job", scope=scope, project_id=project_id, asset_id=directory_name,
+                    identity={"project_id": project_id, "job_id": directory_name, "archived": archived, "parse_error": error or "invalid"},
+                    state={"readable": False, "error": error or "invalid"},
+                    classification="unknown_retain",
+                    evidence_map={"record_exists": "PASS", "reference_resolved": "FAIL", "metadata_consistent": "UNKNOWN"},
+                    observed_path=source,
+                ))
+                if not archived:
+                    self.activity_risks.add("INSUFFICIENT_EVIDENCE")
+                return
+            job_id = str(value.get("id") or directory_name)
+            if job_id != directory_name:
+                self.emit_finding(finding(
+                    "ZIP_JOB_IDENTITY_MISMATCH", severity="ERROR",
+                    project_id=project_id, asset_kind="zip_import_job", asset_id=directory_name,
+                    expected=f"directory job id {directory_name}", observed=job_id,
+                    evidence_source=source, impact="ZIP 任务目录与任务身份不一致",
+                ))
+            if value.get("project_id") is not None and str(value.get("project_id")) != project_id:
+                self.emit_finding(finding(
+                    "ZIP_JOB_PROJECT_MISMATCH", severity="ERROR",
+                    project_id=project_id, asset_kind="zip_import_job", asset_id=job_id,
+                    expected=f"project {project_id}", observed=str(value.get("project_id")),
+                    evidence_source=source, impact="ZIP 任务项目归属不一致",
+                ))
+            status = str(value.get("status") or "").strip().lower()
+            cancel_requested = bool(value.get("cancel_requested"))
+            if archived:
+                active = False
+            elif status in terminal_zip:
+                active = False
+            elif status in active_zip:
+                active = True
+            elif status == "":
+                active = True
+                self.emit_finding(finding(
+                    "ZIP_JOB_STATUS_UNKNOWN", severity="UNKNOWN",
+                    project_id=project_id, asset_kind="zip_import_job", asset_id=job_id,
+                    expected="known ZIP task status", observed="empty", evidence_source=source,
+                    impact="未知任务状态按可能仍会执行处理",
+                ))
+            else:
+                active = True
+                self.emit_finding(finding(
+                    "ZIP_JOB_STATUS_UNKNOWN", severity="UNKNOWN",
+                    project_id=project_id, asset_kind="zip_import_job", asset_id=job_id,
+                    expected="known ZIP task status", observed=status, evidence_source=source,
+                    impact="未知任务状态按可能仍会执行处理",
+                ))
+            # cancel_requested takes precedence for non-terminal/cancelling jobs.
+            if cancel_requested and status not in {"cancelled", "canceled"}:
+                active = True
+                self.emit_finding(finding(
+                    "ZIP_CANCEL_REQUESTED_ACTIVE", severity="UNKNOWN" if archived else "BLOCKER",
+                    project_id=project_id, asset_kind="zip_import_job", asset_id=job_id,
+                    expected="finished cancellation or no pending cancel intent",
+                    observed=f"cancel_requested=true;status={status or 'empty'}",
+                    evidence_source=source,
+                    impact="取消意图未完成，任务可能仍会清理/写入分片或收敛状态",
+                ))
+            if archived and (active or cancel_requested):
+                self.emit_finding(finding(
+                    "ZIP_ARCHIVED_JOB_NONTERMINAL", severity="UNKNOWN",
+                    project_id=project_id, asset_kind="zip_import_job", asset_id=job_id,
+                    expected="archived history job in terminal state",
+                    observed=f"status={status};cancel_requested={cancel_requested}",
+                    evidence_source=source, impact="历史归档中仍存在非终态/取消意图信息",
+                ))
+            # Cross-check the referenced upload session only for active jobs;
+            # terminal history legitimately may have cleaned temporary sessions.
+            session_id = str(value.get("upload_session_id") or "")
+            if not session_id and not archived and status in {"uploading", "paused"}:
+                self.emit_finding(finding(
+                    "ZIP_UPLOAD_SESSION_MISSING", severity="ERROR",
+                    project_id=project_id, asset_kind="zip_import_job", asset_id=job_id,
+                    expected="upload_session_id for active upload task",
+                    observed="upload_session_id missing", evidence_source=source,
+                    impact="业务任务缺少必要上传会话引用，无法安全继续或核对上传",
+                ))
+            elif not session_id and not archived and status in {"merging", "validating", "selecting", "queued", "waiting", "running"}:
+                self.emit_finding(finding(
+                    "ZIP_FINALIZING_UPLOAD_SESSION_MISSING", severity="UNKNOWN",
+                    project_id=project_id, asset_kind="zip_import_job", asset_id=job_id,
+                    expected="upload_session_id or confirmed cleanup evidence",
+                    observed="upload_session_id missing during finalization", evidence_source=source,
+                    impact="合并/校验/导入阶段缺少会话引用，需按生命周期核实",
+                ))
+            if session_id:
+                try:
+                    upload_json_for_job = safe_join(project_dir / "import_uploads" / session_id, "upload.json")
+                except PathSafetyError:
+                    upload_json_for_job = None
+                upload_exists = bool(upload_json_for_job and upload_json_for_job.is_file())
+                if not upload_exists and not archived and status in {"uploading", "paused"}:
+                    self.emit_finding(finding(
+                        "ZIP_UPLOAD_SESSION_MISSING", severity="ERROR",
+                        project_id=project_id, asset_kind="zip_import_job", asset_id=job_id,
+                        expected=f"upload session {session_id} for active upload task",
+                        observed="upload.json missing", evidence_source=source,
+                        impact="业务任务引用必要上传会话但会话缺失，无法安全继续上传",
+                    ))
+                elif not upload_exists and not archived and status in {"merging", "validating", "selecting", "queued", "waiting", "running"}:
+                    self.emit_finding(finding(
+                        "ZIP_FINALIZING_UPLOAD_SESSION_MISSING", severity="UNKNOWN",
+                        project_id=project_id, asset_kind="zip_import_job", asset_id=job_id,
+                        expected=f"upload session evidence {session_id} or confirmed cleanup",
+                        observed="upload.json missing during finalization", evidence_source=source,
+                        impact="合并/校验/导入阶段缺少会话证据，需按生命周期核实",
+                    ))
+                if upload_exists and session_id:
+                    self.relation(
+                        "zip_job_uses_upload_session", "zip_import_job", job_id,
+                        "zip_upload_session", session_id, scope=scope,
+                        via="import_jobs/job.json.upload_session_id", qualifier=job_id,
+                    )
+            self.emit_asset(asset_record(
+                kind="zip_import_job",
+                scope=scope, project_id=project_id,
+                asset_id=f"{job_id}:history" if archived else job_id,
+                identity={
+                    "project_id": project_id, "job_id": job_id,
+                    "status": status, "archived": archived,
+                    "file_name": str(value.get("file_name") or ""),
+                    "upload_session_id": session_id,
+                },
+                state={
+                    "status": status, "cancel_requested": cancel_requested,
+                    "progress": value.get("progress"),
+                    "history_hidden": bool(value.get("history_hidden")),
+                    "finalize_execution_owner": str(value.get("finalize_execution_owner") or ""),
+                },
+                classification="active_dependency" if active else "historical_evidence_dependency",
+                evidence_map={
+                    "record_exists": "PASS", "reference_resolved": "PASS" if (not active or archived or not session_id or upload_exists) else "FAIL",
+                    "metadata_consistent": "PASS" if job_id == directory_name else "FAIL",
+                    "historical_evidence_complete": "UNKNOWN",
+                },
+                observed_path=source,
+            ))
+            if active and not archived:
+                self.activity_risks.add("ACTIVE_EXECUTION")
+                self.active_projects.add(project_id)
+                self.emit_finding(finding(
+                    "ZIP_TASK_INCOMPLETE", severity="BLOCKER",
+                    project_id=project_id, asset_kind="zip_import_job", asset_id=job_id,
+                    expected="terminal ZIP job before migration",
+                    observed=f"status={status};cancel_requested={cancel_requested}",
+                    evidence_source=source,
+                    impact="ZIP 上传/合并/校验任务未完成，切换后可能丢失或重复",
+                ))
+
         if jobs_dir.is_dir():
-            for item in safe_list_dir(jobs_dir, self.root, limit=5000):
+            jobs_listing = self._bounded_list(
+                jobs_dir, limit=5000, section="zip_import_jobs", project_id=project_id,
+                asset_kind="zip_import_job", asset_id="import_jobs",
+            )
+            for item in jobs_listing.items:
+                if item.name.startswith("."):
+                    continue
                 if not item.is_dir() or is_link_like(item):
                     continue
-                job_json = item / "job.json"
-                if not job_json.is_file():
+                process_job(item, item.name, archived=False)
+            history_dir = jobs_dir / ".history"
+            if history_dir.is_dir():
+                history_listing = self._bounded_list(
+                    history_dir, limit=5000, section="zip_import_history", project_id=project_id,
+                    asset_kind="zip_import_job", asset_id="import_jobs/.history",
+                )
+                for item in history_listing.items:
+                    if item.name.startswith("."):
+                        continue
+                    if not item.is_dir() or is_link_like(item):
+                        continue
+                    process_job(item, item.name, archived=True)
+            # .diagnostics is internal diagnostic storage, never a job or
+            # migration blocker; only record its existence in coverage/finding
+            # boundary when relevant.
+            diagnostics = jobs_dir / ".diagnostics"
+            if diagnostics.exists() or is_link_like(diagnostics):
+                if is_link_like(diagnostics):
+                    self.unsupported_sections.add("zip_diagnostics")
+                    self.emit_finding(finding(
+                        "DIRECTORY_LINK_REJECTED", severity="UNKNOWN", project_id=project_id,
+                        asset_kind="zip_diagnostic", asset_id=".diagnostics",
+                        expected="authorised non-link diagnostics directory", observed="LINK_REJECTED",
+                        evidence_source=safe_display_path(diagnostics, self.root),
+                    ))
+                else:
+                    diagnostics_listing = list_dir_bounded(diagnostics, self.root, limit=200)
+                    if diagnostics_listing.error:
+                        self.unsupported_sections.add("zip_diagnostics")
+                        self.emit_finding(finding(
+                            "DIRECTORY_UNREADABLE", severity="UNKNOWN", project_id=project_id,
+                            asset_kind="zip_diagnostic", asset_id=".diagnostics",
+                            expected="readable diagnostics directory", observed=diagnostics_listing.error,
+                            evidence_source=safe_display_path(diagnostics, self.root),
+                        ))
+                    if diagnostics_listing.links_skipped:
+                        self.unsupported_sections.add("zip_diagnostics")
+                        self.emit_finding(finding(
+                            "DIRECTORY_LINK_REJECTED", severity="UNKNOWN", project_id=project_id,
+                            asset_kind="zip_diagnostic", asset_id=".diagnostics",
+                            expected="no link entries in diagnostics directory",
+                            observed=f"links_skipped={diagnostics_listing.links_skipped}",
+                            evidence_source=safe_display_path(diagnostics, self.root),
+                        ))
+                    if diagnostics_listing.truncated:
+                        self.truncated_sections["zip_diagnostics"] = True
+                        self.emit_finding(finding(
+                            "DIRECTORY_TRUNCATED", severity="UNKNOWN", project_id=project_id,
+                            asset_kind="zip_diagnostic", asset_id=".diagnostics",
+                            observed="limit=200 diagnostic files", evidence_source=safe_display_path(diagnostics, self.root),
+                        ))
+
+        uploads_dir = project_dir / "import_uploads"
+        if uploads_dir.is_dir():
+            upload_listing = self._bounded_list(
+                uploads_dir, limit=5000, section="zip_upload_sessions", project_id=project_id,
+                asset_kind="zip_upload_session", asset_id="import_uploads",
+            )
+            session_count = 0
+            for entry in upload_listing.items:
+                if entry.name.startswith(".") or not entry.is_dir() or is_link_like(entry):
                     continue
-                value, error = read_json_if_exists(job_json, self.root)
+                session_count += 1
+                upload_json = entry / "upload.json"
+                source = safe_display_path(upload_json if upload_json.exists() else entry, self.root)
+                if not upload_json.is_file():
+                    self.emit_finding(finding(
+                        "ZIP_UPLOAD_METADATA_MISSING", severity="ERROR",
+                        project_id=project_id, asset_kind="zip_upload_session", asset_id=entry.name,
+                        expected="upload.json for upload session directory", observed="missing",
+                        evidence_source=source, impact="上传会话目录无法确认状态/任务归属",
+                    ))
+                    self.emit_asset(asset_record(
+                        kind="zip_upload_session", scope=scope, project_id=project_id, asset_id=entry.name,
+                        identity={"project_id": project_id, "upload_id": entry.name, "metadata_present": False},
+                        state={"readable": False},
+                        classification="unknown_retain",
+                        evidence_map={"record_exists": "PASS", "reference_resolved": "FAIL", "metadata_consistent": "UNKNOWN"},
+                        observed_path=source,
+                    ))
+                    continue
+                value, error = read_json_if_exists(upload_json, self.root)
                 if error or not isinstance(value, dict):
+                    self.emit_finding(finding(
+                        "ZIP_UPLOAD_METADATA_CORRUPT", severity="ERROR",
+                        project_id=project_id, asset_kind="zip_upload_session", asset_id=entry.name,
+                        expected="valid upload.json object", observed=error or "not an object",
+                        evidence_source=source, impact="上传会话元数据损坏，不能判断是否会继续执行",
+                    ))
+                    self.emit_asset(asset_record(
+                        kind="zip_upload_session", scope=scope, project_id=project_id, asset_id=entry.name,
+                        identity={"project_id": project_id, "upload_id": entry.name, "parse_error": error or "invalid"},
+                        state={"readable": False, "error": error or "invalid"},
+                        classification="unknown_retain",
+                        evidence_map={"record_exists": "PASS", "reference_resolved": "FAIL", "metadata_consistent": "UNKNOWN"},
+                        observed_path=source,
+                    ))
+                    self.activity_risks.add("INSUFFICIENT_EVIDENCE")
                     continue
-                job_id = str(value.get("id") or item.name)
-                status = str(value.get("status") or "").lower()
-                cancel_requested = bool(value.get("cancel_requested"))
-                self.emit_asset(asset_record(
-                    kind="zip_import_job", scope=f"project:{project_id}", project_id=project_id, asset_id=job_id,
-                    identity={"project_id": project_id, "job_id": job_id, "status": status, "file_name": str(value.get("file_name") or "")},
-                    state={"status": status, "cancel_requested": cancel_requested, "progress": value.get("progress")},
-                    classification="active_dependency" if status in ACTIVE_ZIP_STATUSES or cancel_requested else "historical_evidence_dependency",
-                    evidence_map={"record_exists": "PASS", "reference_resolved": "PASS", "metadata_consistent": "PASS", "historical_evidence_complete": "UNKNOWN"},
-                    observed_path=safe_display_path(job_json, self.root),
-                ))
-                if status in ACTIVE_ZIP_STATUSES or cancel_requested:
+                upload_id = str(value.get("upload_id") or entry.name)
+                if upload_id != entry.name:
+                    self.emit_finding(finding(
+                        "ZIP_UPLOAD_IDENTITY_MISMATCH", severity="ERROR",
+                        project_id=project_id, asset_kind="zip_upload_session", asset_id=entry.name,
+                        expected=f"directory upload id {entry.name}", observed=upload_id,
+                        evidence_source=source, impact="上传会话目录与 upload_id 不一致",
+                    ))
+                if value.get("project_id") is not None and str(value.get("project_id")) != project_id:
+                    self.emit_finding(finding(
+                        "ZIP_UPLOAD_PROJECT_MISMATCH", severity="ERROR",
+                        project_id=project_id, asset_kind="zip_upload_session", asset_id=upload_id,
+                        expected=f"project {project_id}", observed=str(value.get("project_id")),
+                        evidence_source=source, impact="上传会话项目归属不一致",
+                    ))
+                status = str(value.get("status") or "").strip().lower()
+                if status not in upload_statuses:
+                    self.emit_finding(finding(
+                        "ZIP_UPLOAD_STATUS_UNKNOWN", severity="UNKNOWN",
+                        project_id=project_id, asset_kind="zip_upload_session", asset_id=upload_id,
+                        expected="known upload status", observed=status or "empty",
+                        evidence_source=source, impact="未知上传状态按可能仍需风险核查",
+                    ))
+                upload_cancel_requested = bool(value.get("cancel_requested"))
+                if upload_cancel_requested and status not in {"cancelled", "canceled"}:
                     self.activity_risks.add("ACTIVE_EXECUTION")
                     self.active_projects.add(project_id)
                     self.emit_finding(finding(
-                        "ZIP_TASK_INCOMPLETE", severity="BLOCKER",
-                        project_id=project_id, asset_kind="zip_import_job", asset_id=job_id,
-                        expected="terminal ZIP job before migration", observed=f"status={status};cancel_requested={cancel_requested}",
-                        evidence_source=safe_display_path(job_json, self.root),
-                        impact="ZIP 上传/合并/校验任务未完成，切换后可能丢失或重复",
+                        "ZIP_UPLOAD_CANCEL_REQUESTED_ACTIVE", severity="BLOCKER",
+                        project_id=project_id, asset_kind="zip_upload_session", asset_id=upload_id,
+                        expected="finished cancellation or no pending cancel intent",
+                        observed=f"cancel_requested=true;status={status or 'empty'}",
+                        evidence_source=source,
+                        impact="上传取消意图未完成，会话可能继续写入或清理分片",
                     ))
-        uploads_dir = project_dir / "import_uploads"
-        if uploads_dir.is_dir():
-            # Do not recursively inspect every part; report directory-level
-            # migration classification with a bounded shallow listing.
-            entries = safe_list_dir(uploads_dir, self.root, limit=200)
-            self.emit_asset(asset_record(
-                kind="zip_upload_parts", scope=f"project:{project_id}", project_id=project_id, asset_id="import_uploads",
-                identity={"project_id": project_id, "directory": "import_uploads", "entry_count": len(entries)},
-                state={"entries_bounded": len(entries), "truncated_listing": len(entries) >= 200},
-                classification="active_dependency" if project_id in self.active_projects else "unknown_retain",
-                evidence_map={"record_exists": "PASS", "reference_resolved": "PASS", "metadata_consistent": "UNKNOWN", "historical_evidence_complete": "UNKNOWN"},
-                observed_path=f"projects/{project_id}/import_uploads",
-            ))
+                job_id = str(value.get("job_id") or upload_id)
+                job_path, is_archived = find_job_path(job_id)
+                job_record, job_error = (read_job_file(job_path) if job_path else (None, "NOT_FOUND"))
+                active_upload = status in {"uploading", "paused"} or status == ""
+                if status in {"completed", "cancelled", "canceled"}:
+                    active_upload = False
+                if job_path is None or job_record is None:
+                    if active_upload:
+                        self.emit_finding(finding(
+                            "ZIP_UPLOAD_SESSION_ORPHAN", severity="ERROR",
+                            project_id=project_id, asset_kind="zip_upload_session", asset_id=upload_id,
+                            expected=f"matching ZIP job {job_id}",
+                            observed="job.json missing" if job_path is None else f"job.json invalid: {job_error}",
+                            evidence_source=source,
+                            impact="孤立的上传会话没有可核对的业务任务，可能继续写入或占用资产",
+                        ))
+                        self.activity_risks.add("ACTIVE_EXECUTION")
+                        self.active_projects.add(project_id)
+                    elif not is_archived and status == "completed":
+                        # Completed legacy sessions without current job are
+                        # historical evidence, not an active execution blocker.
+                        pass
+                else:
+                    job_status = str(job_record.get("status") or "").lower()
+                    job_cancel = bool(job_record.get("cancel_requested"))
+                    if job_status in terminal_zip and job_status not in {"cancelled", "canceled"} and active_upload:
+                        self.emit_finding(finding(
+                            "ZIP_TERMINAL_JOB_ACTIVE_SESSION", severity="UNKNOWN",
+                            project_id=project_id, asset_kind="zip_upload_session", asset_id=upload_id,
+                            expected="terminal upload session for terminal job",
+                            observed=f"job_status={job_status};upload_status={status}",
+                            evidence_source=source, impact="已完成业务任务仍存在可继续上传的会话元数据",
+                        ))
+                    if job_cancel and job_status not in terminal_zip:
+                        self.activity_risks.add("ACTIVE_EXECUTION")
+                        self.active_projects.add(project_id)
+                    elif job_status in terminal_zip and job_status in {"cancelled", "canceled"} and status in {"uploading", "paused"}:
+                        # Cancellation intent finished on job, session may be stale cleanup.
+                        self.emit_finding(finding(
+                            "ZIP_CANCELLED_JOB_ACTIVE_SESSION", severity="UNKNOWN",
+                            project_id=project_id, asset_kind="zip_upload_session", asset_id=upload_id,
+                            expected="cancelled upload session or cleaned session",
+                            observed=f"job_status={job_status};upload_status={status}",
+                            evidence_source=source, impact="取消后的会话元数据仍显示可上传状态，需核对清理",
+                        ))
+                    self.relation(
+                        "zip_upload_session_for_job", "zip_upload_session", upload_id,
+                        "zip_import_job", f"{job_id}:history" if is_archived else job_id,
+                        scope=scope, via="import_uploads/upload.json", qualifier=job_id,
+                    )
+                classification = "active_dependency" if (active_upload or status == "") else "historical_evidence_dependency"
+                self.emit_asset(asset_record(
+                    kind="zip_upload_session", scope=scope, project_id=project_id, asset_id=upload_id,
+                    identity={
+                        "project_id": project_id, "upload_id": upload_id, "job_id": job_id,
+                        "dataset_id": str(value.get("dataset_id") or "default"),
+                        "file_name": str(value.get("file_name") or ""),
+                        "file_size": int(value.get("file_size") or 0),
+                        "part_size": int(value.get("part_size") or 0),
+                        "total_parts": int(value.get("total_parts") or 0),
+                    },
+                    state={
+                        "status": status, "cancel_requested": bool(value.get("cancel_requested")),
+                        "job_exists": job_path is not None and job_record is not None,
+                        "job_archived": is_archived,
+                    },
+                    classification=classification,
+                    evidence_map={
+                        "record_exists": "PASS",
+                        "reference_resolved": "PASS" if job_path is not None and job_record is not None else ("UNKNOWN" if not active_upload else "FAIL"),
+                        "metadata_consistent": "PASS" if upload_id == entry.name else "FAIL",
+                        "historical_evidence_complete": "UNKNOWN",
+                    },
+                    observed_path=source,
+                ))
+            if session_count == 0:
+                # Empty uploads directory is legitimate after cleanup; still
+                # record its presence without claiming active risk.
+                self.emit_asset(asset_record(
+                    kind="zip_upload_directory", scope=scope, project_id=project_id, asset_id="import_uploads",
+                    identity={"project_id": project_id, "directory": "import_uploads", "session_count": 0},
+                    state={"session_count": 0},
+                    classification="unknown_retain",
+                    evidence_map={"record_exists": "PASS", "reference_resolved": "PASS", "metadata_consistent": "PASS"},
+                    observed_path=f"projects/{project_id}/import_uploads",
+                ))
 
     # -- task runtime, usage, candidates, activity ------------------------
     def _collect_task_database(self) -> None:
@@ -1951,7 +2495,6 @@ class Collector:
             ):
                 return
             self._deep_check(db, str(path), project_id="", asset_kind="task", asset_id="task_runtime/tasks.sqlite3", source="task_runtime/tasks.sqlite3")
-            self._collect_usage_coverage(db)
             after = ""
             while True:
                 rows = db.execute(
@@ -1966,15 +2509,12 @@ class Collector:
                     after = str(row["task_id"])
                     project_id = str(row["project_id"] or "")
                     task_id = str(row["task_id"])
-                    self.known_task_ids.add(task_id)
                     if self.filters.projects and project_id not in self.filters.projects:
                         continue
                     if self.filters.tasks and task_id not in self.filters.tasks:
                         continue
                     status = str(row["status"] or "").upper()
-                    self.task_rows[task_id] = dict(row)
                     if status in ACTIVE_TASK_STATUSES:
-                        self.active_task_ids.add(task_id)
                         self.active_projects.add(project_id)
                         self.activity_risks.add("ACTIVE_EXECUTION")
                     lease_present = bool(str(row["lease_token"] or "").strip())
@@ -2041,62 +2581,125 @@ class Collector:
         finally:
             db.close()
 
-    def _collect_usage_coverage(self, db) -> None:
-        self.usage_coverage: dict[tuple[str, str], bool] = {}
+    @staticmethod
+    def _usage_coverage_complete(db, project_id: str, algorithm_id: str) -> bool:
         if not sqlite_table_exists(db, "training_usage_coverage"):
-            return
-        for row in db.execute("SELECT project_id,algorithm_id,complete FROM training_usage_coverage ORDER BY project_id,algorithm_id LIMIT 5000"):
-            self.usage_coverage[(str(row[0]), str(row[1]))] = bool(row[2])
+            return False
+        if not {"project_id", "algorithm_id", "complete"} <= set(sqlite_table_columns(db, "training_usage_coverage")):
+            return False
+        row = db.execute(
+            "SELECT complete FROM training_usage_coverage WHERE project_id=? AND algorithm_id=? LIMIT 1",
+            (project_id, algorithm_id),
+        ).fetchone()
+        return bool(row and row[0])
 
-    def _check_lineage_tasks(self, db) -> None:
-        coverage = getattr(self, "usage_coverage", {})
-        pairs: dict[tuple[str, str], int] = {}
-        for ref in self.version_refs:
-            pid, aid = ref["project_id"], ref["algorithm_id"]
-            if self.filters.projects and pid not in self.filters.projects:
-                continue
-            if self.filters.algorithms and aid not in self.filters.algorithms:
-                continue
-            pairs[(pid, aid)] = pairs.get((pid, aid), 0) + 1
-        for (pid, aid) in sorted(pairs):
-            if coverage.get((pid, aid)) is not True:
-                self.emit_finding(finding(
-                    "TRAINING_USAGE_COVERAGE_UNKNOWN", severity="UNKNOWN",
-                    project_id=pid, asset_kind="algorithm", asset_id=aid,
-                    expected="complete historical training usage reconciliation",
-                    observed="coverage row missing or complete=0",
-                    evidence_source="task_runtime/tasks.sqlite3:training_usage_coverage",
-                    impact="缺失记录不能证明素材从未被使用，不自动重建投影",
-                ))
-        for ref in self.version_refs:
-            project_id = ref["project_id"]
+    def _check_lineage_tasks(self, task_db) -> None:
+        """Stream algorithm versions and batch-check task/snapshot references.
+
+        No all-version/all-task in-memory index is retained across projects.
+        """
+        for project_id in self.project_ids:
             if self.filters.projects and project_id not in self.filters.projects:
                 continue
-            if self.filters.algorithms and ref["algorithm_id"] not in self.filters.algorithms:
+            try:
+                project_dir = safe_join(self.root / "projects", project_id)
+            except PathSafetyError:
                 continue
-            if self.filters.versions and ref["version_id"] not in self.filters.versions:
+            algorithms_db = project_dir / "algorithms.sqlite3"
+            if not algorithms_db.is_file():
                 continue
-            task_id = ref["training_job_id"]
-            if task_id and task_id not in self.known_task_ids:
-                self.emit_finding(finding(
-                    "TRAINING_TASK_MISSING", severity="UNKNOWN",
-                    project_id=project_id, asset_kind="algorithm_version",
-                    asset_id=f"{ref['algorithm_id']}:{ref['version_id']}",
-                    expected=f"training task {task_id}", observed="task not found in task database/tombstones",
-                    evidence_source="algorithms.sqlite3/training_job_id",
-                    impact="模型版本与训练任务的历史关联无法解析",
-                ))
-            snapshot_id = ref["snapshot_id"]
-            snapshots = self.snapshot_ids_by_project.get(project_id)
-            if snapshot_id and snapshots is not None and snapshot_id not in snapshots:
-                self.emit_finding(finding(
-                    "TRAINING_SNAPSHOT_MISSING", severity="UNKNOWN",
-                    project_id=project_id, asset_kind="algorithm_version",
-                    asset_id=f"{ref['algorithm_id']}:{ref['version_id']}",
-                    expected=f"frozen training snapshot {snapshot_id}", observed="snapshot file not found",
-                    evidence_source=f"projects/{project_id}/snapshots",
-                    impact="模型版本与历史训练素材/GT 的关联证据不完整",
-                ))
+            checked_algorithms: set[str] = set()
+            try:
+                with open_readonly_sqlite(algorithms_db, self.root, frozen_copy=self.frozen_copy) as adb:
+                    if not sqlite_table_exists(adb, "algorithm_versions"):
+                        continue
+                    cols = set(sqlite_table_columns(adb, "algorithm_versions"))
+                    if not {"id", "algorithm_id", "training_job_id", "payload_json"} <= cols:
+                        continue
+                    after_id = ""
+                    while True:
+                        rows = adb.execute(
+                            "SELECT id,algorithm_id,training_job_id,payload_json FROM algorithm_versions "
+                            "WHERE id>? ORDER BY id LIMIT ?",
+                            (after_id, self.page_size),
+                        ).fetchall()
+                        if not rows:
+                            break
+                        page_tasks: dict[str, str] = {}
+                        page_snapshots: list[tuple[str, str, str]] = []
+                        for row in rows:
+                            after_id = str(row["id"])
+                            aid = str(row["algorithm_id"] or "")
+                            vid = str(row["id"] or "")
+                            if self.filters.algorithms and aid not in self.filters.algorithms:
+                                continue
+                            if self.filters.versions and vid not in self.filters.versions:
+                                continue
+                            if aid not in checked_algorithms:
+                                checked_algorithms.add(aid)
+                                if not self._usage_coverage_complete(task_db, project_id, aid):
+                                    self.emit_finding(finding(
+                                        "TRAINING_USAGE_COVERAGE_UNKNOWN", severity="UNKNOWN",
+                                        project_id=project_id, asset_kind="algorithm", asset_id=aid,
+                                        expected="complete historical training usage reconciliation",
+                                        observed="coverage row missing or complete=0",
+                                        evidence_source="task_runtime/tasks.sqlite3:training_usage_coverage",
+                                        impact="缺失记录不能证明素材从未被使用，不自动重建投影",
+                                    ))
+                            try:
+                                payload = json.loads(str(row["payload_json"] or "{}"))
+                            except ValueError:
+                                payload = {}
+                            if not isinstance(payload, dict):
+                                payload = {}
+                            lineage = payload.get("training_lineage") if isinstance(payload.get("training_lineage"), Mapping) else {}
+                            task_id = str(row["training_job_id"] or lineage.get("task_id") or "")
+                            snapshot_id = str(payload.get("snapshot_id") or lineage.get("snapshot_id") or "")
+                            if task_id:
+                                page_tasks[f"{aid}:{vid}"] = task_id
+                            if snapshot_id:
+                                page_snapshots.append((aid, vid, snapshot_id))
+                        if page_tasks:
+                            unique_ids = sorted(set(page_tasks.values()))
+                            found_tasks: set[str] = set()
+                            for start in range(0, len(unique_ids), 200):
+                                batch = unique_ids[start:start + 200]
+                                placeholders = ",".join("?" for _ in batch)
+                                found_tasks.update(str(row[0]) for row in task_db.execute(
+                                    f"SELECT task_id FROM tasks WHERE task_id IN ({placeholders})", batch,
+                                ))
+                                if sqlite_table_exists(task_db, "task_tombstones") and {"task_id"} <= set(sqlite_table_columns(task_db, "task_tombstones")):
+                                    found_tasks.update(str(row[0]) for row in task_db.execute(
+                                        f"SELECT task_id FROM task_tombstones WHERE task_id IN ({placeholders})", batch,
+                                    ))
+                            for asset_id, task_id in page_tasks.items():
+                                if task_id not in found_tasks:
+                                    self.emit_finding(finding(
+                                        "TRAINING_TASK_MISSING", severity="UNKNOWN",
+                                        project_id=project_id, asset_kind="algorithm_version",
+                                        asset_id=asset_id, expected=f"training task {task_id}",
+                                        observed="task not found in task database/tombstones",
+                                        evidence_source="algorithms.sqlite3/training_job_id",
+                                        impact="模型版本与训练任务的历史关联无法解析",
+                                    ))
+                        for aid, vid, snapshot_id in page_snapshots:
+                            try:
+                                snapshot_path = safe_join(project_dir / "snapshots", f"{snapshot_id}.json")
+                            except PathSafetyError:
+                                snapshot_path = None
+                            if snapshot_path is None or not snapshot_path.is_file():
+                                self.emit_finding(finding(
+                                    "TRAINING_SNAPSHOT_MISSING", severity="UNKNOWN",
+                                    project_id=project_id, asset_kind="algorithm_version",
+                                    asset_id=f"{aid}:{vid}", expected=f"frozen training snapshot {snapshot_id}",
+                                    observed="snapshot file not found",
+                                    evidence_source=f"projects/{project_id}/snapshots",
+                                    impact="模型版本与历史训练素材/GT 的关联证据不完整",
+                                ))
+                        if len(rows) < self.page_size:
+                            break
+            except AuditError:
+                continue
 
     def _collect_task_artifacts(self, project_id: str, task_id: str, row: Mapping[str, Any]) -> None:
         scope = f"project:{project_id}" if project_id else "platform:tasks"
@@ -2173,17 +2776,18 @@ class Collector:
         items_path = candidates_dir / "items.sqlite3"
         legacy_files = []
         if candidates_dir.is_dir() and not is_link_like(candidates_dir):
-            for item in safe_list_dir(candidates_dir, self.root, limit=200):
+            candidate_listing = self._bounded_list(
+                candidates_dir, limit=200, section="candidate_files", project_id=project_id,
+                asset_kind="annotation_candidate_store", asset_id=f"{task_id}:candidates",
+            )
+            for item in candidate_listing.items:
                 if item.name.startswith("page-") and item.name.endswith(".json"):
                     legacy_files.append(item)
         if not items_path.is_file() and not manifest_path.is_file() and not legacy_files:
             # If a committed formal candidate operation references a missing
             # store, the annotation collector already emitted a finding.
             return
-        self.candidate_task_ids.add(task_id)
         scope = f"project:{project_id}" if project_id else "platform:tasks"
-        self.candidates_task_scope = getattr(self, "candidates_task_scope", {})
-        self.candidates_task_scope[task_id] = project_id
         if not items_path.is_file():
             layout = "legacy_manifest_or_pages" if (manifest_path.is_file() or legacy_files) else "unrecognized"
             self.emit_asset(asset_record(
@@ -2274,7 +2878,6 @@ class Collector:
                 if optional in columns:
                     select_cols.append(optional)
             last_ordinal = 0
-            pending_for_formal_gt: list[str] = []
             while True:
                 rows = db.execute(
                     f"SELECT {','.join(select_cols)} FROM candidates WHERE ordinal>? ORDER BY ordinal LIMIT ?",
@@ -2282,6 +2885,7 @@ class Collector:
                 ).fetchall()
                 if not rows:
                     break
+                page_pending_for_formal_gt: list[str] = []
                 for row in rows:
                     last_ordinal = int(row["ordinal"])
                     image_id = str(row["image_id"])
@@ -2298,7 +2902,7 @@ class Collector:
                         draft_sha = sha256_text(str(draft_json))
                     candidate_sha = sha256_text(str(row["item_json"] or ""))
                     if review_state == "active" and accepted is None and status in {"success", "empty"} and draft_revision > 0:
-                        pending_for_formal_gt.append(image_id)
+                        page_pending_for_formal_gt.append(image_id)
                     self.emit_asset(asset_record(
                         kind="annotation_candidate", scope=scope, project_id=project_id,
                         asset_id=f"{task_id}:{image_id}",
@@ -2328,6 +2932,8 @@ class Collector:
                         observed_path=f"task_runtime/artifacts/{task_id}/candidates/items.sqlite3",
                     ))
                     self.relation("candidate_targets_material", "annotation_candidate", f"{project_id}:{task_id}:{image_id}", "material", f"{project_id}:{image_id}", scope=scope, via="candidates.items.sqlite3", qualifier={"status": status, "review_state": review_state})
+                if page_pending_for_formal_gt:
+                    self._check_candidate_formal_conflict(project_id, task_id, page_pending_for_formal_gt)
                 if len(rows) < self.page_size:
                     break
             # commits rows
@@ -2385,9 +2991,6 @@ class Collector:
                             self.relation("review_receipt_for_candidate", "annotation_review_receipt", f"{project_id}:{task_id}:{op}:{image_id}", "annotation_candidate", f"{project_id}:{task_id}:{image_id}", scope=scope, via="review_transfer_receipts", qualifier=op)
                         if len(rows) < self.page_size:
                             break
-            # pending review + formal GT conflict check (uses annotations DB on demand for this task only)
-            if pending_for_formal_gt:
-                self._check_candidate_formal_conflict(project_id, task_id, pending_for_formal_gt)
         finally:
             db.close()
 
@@ -2486,7 +3089,6 @@ class Collector:
             for row in rows:
                 after = str(row["task_id"])
                 project_id = str(row["project_id"] or "")
-                self.known_task_ids.add(str(row["task_id"]))
                 if self.filters.projects and project_id not in self.filters.projects:
                     continue
                 self.emit_asset(asset_record(
@@ -2505,48 +3107,66 @@ class Collector:
         columns = set(sqlite_table_columns(db, "worker_instances"))
         if not {"worker_id", "owner_token", "expires_at"} <= columns:
             return
-        rows = db.execute("SELECT worker_id,owner_token,node_id,pid,hostname,build_id,roles,task_kinds,started_at,heartbeat_at,expires_at FROM worker_instances ORDER BY worker_id LIMIT ?", (self.page_size,)).fetchall()
-        for row in rows:
-            active = bool(row["expires_at"] and str(row["expires_at"]) > utc_now()) if False else True
-            # Even expired rows are evidence of a previous execution owner;
-            # report without claiming expiration semantics.
-            self.emit_asset(asset_record(
-                kind="worker_instance", scope="platform:workers", project_id="", asset_id=str(row["worker_id"]),
-                identity={"worker_id": str(row["worker_id"]), "node_id": str(row["node_id"] or ""), "pid": row["pid"], "build_id": str(row["build_id"] or "")},
-                state={"hostname": str(row["hostname"] or ""), "roles": str(row["roles"] or ""), "task_kinds": str(row["task_kinds"] or ""), "started_at": str(row["started_at"] or ""), "heartbeat_at": str(row["heartbeat_at"] or ""), "expires_at": str(row["expires_at"] or ""), "owner_token_stored": bool(row["owner_token"])},
-                classification="active_dependency",
-                evidence_map={"record_exists": "PASS", "reference_resolved": "UNKNOWN", "metadata_consistent": "PASS", "historical_evidence_complete": "UNKNOWN"},
-                observed_path="task_runtime/tasks.sqlite3:worker_instances",
-            ))
-            self.emit_finding(finding(
-                "WORKER_INSTANCE_PRESENT", severity="WARN", asset_kind="worker_instance", asset_id=str(row["worker_id"]),
-                expected="no active worker before migration switch", observed="worker instance row present",
-                evidence_source="task_runtime/tasks.sqlite3:worker_instances",
-                impact="迁移前需独立确认旧 Worker 已排空停止",
-            ))
+        after = ""
+        while True:
+            rows = db.execute(
+                "SELECT worker_id,owner_token,node_id,pid,hostname,build_id,roles,task_kinds,started_at,heartbeat_at,expires_at "
+                "FROM worker_instances WHERE worker_id>? ORDER BY worker_id LIMIT ?",
+                (after, self.page_size),
+            ).fetchall()
+            if not rows:
+                break
+            for row in rows:
+                after = str(row["worker_id"])
+                self.emit_asset(asset_record(
+                    kind="worker_instance", scope="platform:workers", project_id="", asset_id=after,
+                    identity={"worker_id": after, "node_id": str(row["node_id"] or ""), "pid": row["pid"], "build_id": str(row["build_id"] or "")},
+                    state={"hostname": str(row["hostname"] or ""), "roles": str(row["roles"] or ""), "task_kinds": str(row["task_kinds"] or ""), "started_at": str(row["started_at"] or ""), "heartbeat_at": str(row["heartbeat_at"] or ""), "expires_at": str(row["expires_at"] or ""), "owner_token_stored": bool(row["owner_token"])},
+                    classification="active_dependency",
+                    evidence_map={"record_exists": "PASS", "reference_resolved": "UNKNOWN", "metadata_consistent": "PASS", "historical_evidence_complete": "UNKNOWN"},
+                    observed_path="task_runtime/tasks.sqlite3:worker_instances",
+                ))
+                self.emit_finding(finding(
+                    "WORKER_INSTANCE_PRESENT", severity="WARN", asset_kind="worker_instance", asset_id=after,
+                    expected="no active worker before migration switch", observed="worker instance row present",
+                    evidence_source="task_runtime/tasks.sqlite3:worker_instances",
+                    impact="迁移前需独立确认旧 Worker 已排空停止",
+                ))
+            if len(rows) < self.page_size:
+                break
 
     def _collect_resource_holds(self, db) -> None:
         columns = set(sqlite_table_columns(db, "execution_resource_holds"))
         if not {"task_id", "node_id", "state"} <= columns:
             return
-        rows = db.execute("SELECT task_id,node_id,assignment_generation,execution_attempt,gpu_uuid,state,updated_at FROM execution_resource_holds ORDER BY task_id LIMIT ?", (self.page_size,)).fetchall()
-        for row in rows:
-            asset_id = str(row["task_id"])
-            self.emit_asset(asset_record(
-                kind="execution_resource_hold", scope="platform:tasks", project_id="", asset_id=asset_id,
-                identity={"task_id": asset_id, "node_id": str(row["node_id"] or ""), "assignment_generation": row["assignment_generation"], "execution_attempt": row["execution_attempt"], "gpu_uuid": str(row["gpu_uuid"] or "")},
-                state={"state": str(row["state"] or ""), "updated_at": str(row["updated_at"] or "")},
-                classification="active_dependency",
-                evidence_map={"record_exists": "PASS", "reference_resolved": "UNKNOWN", "metadata_consistent": "PASS", "historical_evidence_complete": "UNKNOWN"},
-                observed_path="task_runtime/tasks.sqlite3:execution_resource_holds",
-            ))
-            self.emit_finding(finding(
-                "EXECUTION_RESOURCE_HOLD_PRESENT", severity="BLOCKER",
-                asset_kind="execution_resource_hold", asset_id=asset_id,
-                expected="no unresolved GPU/resource hold before migration", observed=str(row["state"] or ""),
-                evidence_source="task_runtime/tasks.sqlite3:execution_resource_holds",
-                impact="存在未释放的执行资源归属",
-            ))
+        after = ""
+        while True:
+            rows = db.execute(
+                "SELECT task_id,node_id,assignment_generation,execution_attempt,gpu_uuid,state,updated_at "
+                "FROM execution_resource_holds WHERE task_id>? ORDER BY task_id LIMIT ?",
+                (after, self.page_size),
+            ).fetchall()
+            if not rows:
+                break
+            for row in rows:
+                after = str(row["task_id"])
+                self.emit_asset(asset_record(
+                    kind="execution_resource_hold", scope="platform:tasks", project_id="", asset_id=after,
+                    identity={"task_id": after, "node_id": str(row["node_id"] or ""), "assignment_generation": row["assignment_generation"], "execution_attempt": row["execution_attempt"], "gpu_uuid": str(row["gpu_uuid"] or "")},
+                    state={"state": str(row["state"] or ""), "updated_at": str(row["updated_at"] or "")},
+                    classification="active_dependency",
+                    evidence_map={"record_exists": "PASS", "reference_resolved": "UNKNOWN", "metadata_consistent": "PASS", "historical_evidence_complete": "UNKNOWN"},
+                    observed_path="task_runtime/tasks.sqlite3:execution_resource_holds",
+                ))
+                self.emit_finding(finding(
+                    "EXECUTION_RESOURCE_HOLD_PRESENT", severity="BLOCKER",
+                    asset_kind="execution_resource_hold", asset_id=after,
+                    expected="no unresolved GPU/resource hold before migration", observed=str(row["state"] or ""),
+                    evidence_source="task_runtime/tasks.sqlite3:execution_resource_holds",
+                    impact="存在未释放的执行资源归属",
+                ))
+            if len(rows) < self.page_size:
+                break
 
     def _collect_service_inventory(self) -> None:
         path = self.root / "task_runtime" / "tasks.sqlite3"
@@ -2557,19 +3177,29 @@ class Collector:
                 if sqlite_table_exists(db, "service_nodes"):
                     cols = set(sqlite_table_columns(db, "service_nodes"))
                     if {"node_id"} <= cols:
-                        rows = db.execute("SELECT * FROM service_nodes ORDER BY node_id LIMIT ?", (self.page_size,)).fetchall()
-                        for row in rows:
-                            record = dict(row)
-                            token_present = bool(record.get("token_hash"))
-                            public = {k: redact_value(v) for k, v in record.items() if k not in {"token_hash"}}
-                            self.emit_asset(asset_record(
-                                kind="service_node", scope="platform:nodes", project_id="", asset_id=str(record.get("node_id")),
-                                identity={"node_id": str(record.get("node_id")), "enabled": bool(record.get("enabled"))},
-                                state={"public": public, "token_configured": token_present, "hostname": str(record.get("hostname") or "")},
-                                classification="must_copy",
-                                evidence_map={"record_exists": "PASS", "reference_resolved": "PASS", "metadata_consistent": "PASS"},
-                                observed_path="task_runtime/tasks.sqlite3:service_nodes",
-                            ))
+                        after = ""
+                        while True:
+                            rows = db.execute(
+                                "SELECT * FROM service_nodes WHERE node_id>? ORDER BY node_id LIMIT ?",
+                                (after, self.page_size),
+                            ).fetchall()
+                            if not rows:
+                                break
+                            for row in rows:
+                                record = dict(row)
+                                after = str(record.get("node_id"))
+                                token_present = bool(record.get("token_hash"))
+                                public = {k: redact_value(v) for k, v in record.items() if k not in {"token_hash"}}
+                                self.emit_asset(asset_record(
+                                    kind="service_node", scope="platform:nodes", project_id="", asset_id=after,
+                                    identity={"node_id": after, "enabled": bool(record.get("enabled"))},
+                                    state={"public": public, "token_configured": token_present, "hostname": str(record.get("hostname") or "")},
+                                    classification="must_copy",
+                                    evidence_map={"record_exists": "PASS", "reference_resolved": "PASS", "metadata_consistent": "PASS"},
+                                    observed_path="task_runtime/tasks.sqlite3:service_nodes",
+                                ))
+                            if len(rows) < self.page_size:
+                                break
         except AuditError:
             return
 
@@ -2579,10 +3209,13 @@ class Collector:
             return
         material_cache = cache_root / "materials"
         if material_cache.is_dir():
+            material_cache_listing = self._bounded_list(
+                material_cache, limit=200, section="cache_materials", asset_kind="cache_item", asset_id="cache/materials",
+            )
             self.emit_asset(asset_record(
                 kind="cache_item", scope="platform:cache", project_id="", asset_id="cache/materials",
                 identity={"path": "cache/materials"},
-                state={"entries_bounded": len(safe_list_dir(material_cache, self.root, limit=200))},
+                state={"entries_bounded": len(material_cache_listing.items), "truncated_listing": material_cache_listing.truncated},
                 classification="unknown_retain",
                 evidence_map={"record_exists": "PASS", "reference_resolved": "UNKNOWN", "metadata_consistent": "UNKNOWN", "historical_evidence_complete": "UNKNOWN"},
                 observed_path="cache/materials",
@@ -2595,13 +3228,21 @@ class Collector:
             ))
         bundles = cache_root / "training-bundles"
         if bundles.is_dir():
-            for project_dir in safe_list_dir(bundles, self.root, limit=1000):
+            bundle_projects_listing = self._bounded_list(
+                bundles, limit=1000, section="training_bundle_projects",
+                asset_kind="cache_item", asset_id="cache/training-bundles",
+            )
+            for project_dir in bundle_projects_listing.items:
                 if not project_dir.is_dir() or is_link_like(project_dir):
                     continue
                 pid = project_dir.name
                 if self.filters.projects and pid not in self.filters.projects:
                     continue
-                for snapshot_dir in safe_list_dir(project_dir, self.root, limit=5000):
+                snapshot_listing = self._bounded_list(
+                    project_dir, limit=5000, section="training_bundles",
+                    project_id=pid, asset_kind="cache_item", asset_id=f"training-bundles/{pid}",
+                )
+                for snapshot_dir in snapshot_listing.items:
                     if not snapshot_dir.is_dir() or is_link_like(snapshot_dir):
                         continue
                     snapshot_id = snapshot_dir.name
@@ -2636,8 +3277,7 @@ class Collector:
                             expected="snapshot metadata and cache manifest present", observed="incomplete evidence",
                             evidence_source="cache/training-bundles", impact="默认保留，不估算可回收空间",
                         ))
-                    if len(safe_list_dir(project_dir, self.root, limit=5000)) >= 5000:
-                        self.truncated_sections["training_bundles"] = True
+
 
     def _collect_model_artifacts(self) -> None:
         path = self.root / "model_artifacts" / "artifacts.sqlite3"
@@ -2669,8 +3309,11 @@ class Collector:
                     project_id = str(row["project_id"] or "")
                     if self.filters.projects and project_id not in self.filters.projects:
                         continue
+                    if self.filters.versions and str(row["version_id"] or "") not in self.filters.versions:
+                        continue
+                    if self.filters.algorithms and str(row["algorithm_id"] or "") not in self.filters.algorithms:
+                        continue
                     artifact_id = str(row["artifact_id"])
-                    self.artifact_ids.add(artifact_id)
                     source_path = str(row["source_path"] or "")
                     source_exists: bool | str = "UNKNOWN"
                     if source_path:
@@ -2741,11 +3384,6 @@ class Collector:
                     if row["storage_source_id"]:
                         self.relation("model_artifact_stored_at", "model_artifact", artifact_id, "storage_source", str(row["storage_source_id"]), scope=f"project:{project_id}", via="model_artifacts.storage_source_id")
                     version_key = f"{project_id}:{row['algorithm_id']}:{row['version_id']}"
-                    if version_key not in self.version_keys and project_id in self.project_ids:
-                        # Version may exist but be filtered out; report only if
-                        # algorithm DB exists and version truly absent? Avoid
-                        # per-row reopen; mark reference resolved UNKNOWN below.
-                        pass
                     self.relation("version_has_model_artifact", "algorithm_version", version_key, "model_artifact", artifact_id, scope=f"project:{project_id}", via="model_artifacts", qualifier={"artifact_kind": str(row["artifact_kind"] or ""), "target": str(row["target"] or "")})
                 if len(rows) < self.page_size:
                     break
@@ -2764,70 +3402,80 @@ class Collector:
             if sqlite_table_exists(db, "external_version_publications"):
                 cols = set(sqlite_table_columns(db, "external_version_publications"))
                 if {"publication_key", "project_id", "algorithm_id", "version_id"} <= cols:
-                    rows = db.execute(
-                        "SELECT publication_key,provider,project_id,algorithm_id,version_id,external_product_id,external_analysis_id,version_name,version_no,external_algo_version_id,status,attempts,last_operation_id,created_at,updated_at,published_at "
-                        "FROM external_version_publications ORDER BY publication_key LIMIT ?",
-                        (max(self.page_size, 1000),),
-                    ).fetchall()
-                    for row in rows:
-                        project_id = str(row["project_id"] or "")
-                        if self.filters.projects and project_id not in self.filters.projects:
-                            continue
-                        key = str(row["publication_key"])
-                        status = str(row["status"] or "").upper()
-                        version_id = str(row["version_id"] or "")
-                        algorithm_id = str(row["algorithm_id"] or "")
-                        self.emit_asset(asset_record(
-                            kind="publication", scope=f"project:{project_id}", project_id=project_id, asset_id=key,
-                            identity={
-                                "publication_key": key, "provider": str(row["provider"] or ""),
-                                "project_id": project_id, "algorithm_id": algorithm_id, "version_id": version_id,
-                                "external_product_id": str(row["external_product_id"] or ""),
-                                "external_analysis_id": str(row["external_analysis_id"] or ""),
-                                "external_algo_version_id": str(row["external_algo_version_id"] or ""),
-                            },
-                            state={
-                                "status": status, "attempts": int(row["attempts"] or 0),
-                                "external_algo_version_id": str(row["external_algo_version_id"] or ""),
-                                "last_operation_id": str(row["last_operation_id"] or ""),
-                                "published_at": row["published_at"],
-                            },
-                            classification="historical_evidence_dependency",
-                            evidence_map={
-                                "record_exists": "PASS",
-                                "reference_resolved": "PASS" if f"{project_id}:{algorithm_id}:{version_id}" in self.version_keys or not self.version_keys else "UNKNOWN",
-                                "metadata_consistent": "PASS",
-                                "historical_evidence_complete": "UNKNOWN",
-                            },
-                            observed_path="external_algorithm_publish/publications.sqlite3:external_version_publications",
-                        ))
-                        self.relation("publication_of_version", "publication", key, "algorithm_version", f"{project_id}:{algorithm_id}:{version_id}", scope=f"project:{project_id}", via="external_version_publications")
-                        if status in {"UNKNOWN", "PENDING", "PARTIAL"}:
-                            self.activity_risks.add("EXTERNAL_SIDE_EFFECT_UNKNOWN")
-                            self.emit_finding(finding(
-                                "PUBLICATION_RECEIPT_UNKNOWN", severity="UNKNOWN" if status != "PENDING" else "WARN",
-                                project_id=project_id, asset_kind="publication", asset_id=key,
-                                expected="confirmed terminal publication receipt", observed=status,
-                                evidence_source="external_algorithm_publish/publications.sqlite3",
-                                impact="外部发送结果未确认，禁止自动重试或重新发送",
-                                next_step="通过原请求身份独立核验外部状态",
+                    after = ""
+                    while True:
+                        rows = db.execute(
+                            "SELECT publication_key,provider,project_id,algorithm_id,version_id,external_product_id,external_analysis_id,version_name,version_no,external_algo_version_id,status,attempts,last_operation_id,created_at,updated_at,published_at "
+                            "FROM external_version_publications WHERE publication_key>? ORDER BY publication_key LIMIT ?",
+                            (after, self.page_size),
+                        ).fetchall()
+                        if not rows:
+                            break
+                        for row in rows:
+                            after = str(row["publication_key"])
+                            project_id = str(row["project_id"] or "")
+                            if self.filters.projects and project_id not in self.filters.projects:
+                                continue
+                            if self.filters.versions and str(row["version_id"] or "") not in self.filters.versions:
+                                continue
+                            if self.filters.algorithms and str(row["algorithm_id"] or "") not in self.filters.algorithms:
+                                continue
+                            key = str(row["publication_key"])
+                            status = str(row["status"] or "").upper()
+                            version_id = str(row["version_id"] or "")
+                            algorithm_id = str(row["algorithm_id"] or "")
+                            publication_version_exists = self._version_exists(project_id, algorithm_id, version_id)
+                            self.emit_asset(asset_record(
+                                kind="publication", scope=f"project:{project_id}", project_id=project_id, asset_id=key,
+                                identity={
+                                    "publication_key": key, "provider": str(row["provider"] or ""),
+                                    "project_id": project_id, "algorithm_id": algorithm_id, "version_id": version_id,
+                                    "external_product_id": str(row["external_product_id"] or ""),
+                                    "external_analysis_id": str(row["external_analysis_id"] or ""),
+                                    "external_algo_version_id": str(row["external_algo_version_id"] or ""),
+                                },
+                                state={
+                                    "status": status, "attempts": int(row["attempts"] or 0),
+                                    "external_algo_version_id": str(row["external_algo_version_id"] or ""),
+                                    "last_operation_id": str(row["last_operation_id"] or ""),
+                                    "published_at": row["published_at"],
+                                },
+                                classification="historical_evidence_dependency",
+                                evidence_map={
+                                    "record_exists": "PASS",
+                                    "reference_resolved": "PASS" if publication_version_exists else "UNKNOWN",
+                                    "metadata_consistent": "PASS",
+                                    "historical_evidence_complete": "UNKNOWN",
+                                },
+                                observed_path="external_algorithm_publish/publications.sqlite3:external_version_publications",
                             ))
-                            if status == "UNKNOWN":
+                            self.relation("publication_of_version", "publication", key, "algorithm_version", f"{project_id}:{algorithm_id}:{version_id}", scope=f"project:{project_id}", via="external_version_publications")
+                            if status in {"UNKNOWN", "PENDING", "PARTIAL"}:
+                                self.activity_risks.add("EXTERNAL_SIDE_EFFECT_UNKNOWN")
                                 self.emit_finding(finding(
-                                    "EXTERNAL_SIDE_EFFECT_UNKNOWN", severity="BLOCKER",
+                                    "PUBLICATION_RECEIPT_UNKNOWN", severity="UNKNOWN" if status != "PENDING" else "WARN",
                                     project_id=project_id, asset_kind="publication", asset_id=key,
-                                    observed="UNKNOWN publication", evidence_source="external_algorithm_publish/publications.sqlite3",
-                                    impact="存在外部副作用未知，必须先核验原发布请求",
+                                    expected="confirmed terminal publication receipt", observed=status,
+                                    evidence_source="external_algorithm_publish/publications.sqlite3",
+                                    impact="外部发送结果未确认，禁止自动重试或重新发送",
+                                    next_step="通过原请求身份独立核验外部状态",
                                 ))
-                        if f"{project_id}:{algorithm_id}:{version_id}" not in self.version_keys and not self.filters.algorithms and not self.filters.versions:
-                            # Only report if not caused by filtering and project has algorithms DB.
-                            if (self.root / "projects" / project_id / "algorithms.sqlite3").is_file():
+                                if status == "UNKNOWN":
+                                    self.emit_finding(finding(
+                                        "EXTERNAL_SIDE_EFFECT_UNKNOWN", severity="BLOCKER",
+                                        project_id=project_id, asset_kind="publication", asset_id=key,
+                                        observed="UNKNOWN publication", evidence_source="external_algorithm_publish/publications.sqlite3",
+                                        impact="存在外部副作用未知，必须先核验原发布请求",
+                                    ))
+                            if not publication_version_exists and (self.root / "projects" / project_id / "algorithms.sqlite3").is_file():
                                 self.emit_finding(finding(
                                     "PUBLICATION_VERSION_MISSING", severity="ERROR",
                                     project_id=project_id, asset_kind="publication", asset_id=key,
-                                    expected=f"algorithm version {algorithm_id}:{version_id}", observed="not in inventory",
+                                    expected=f"algorithm version {algorithm_id}:{version_id}", observed="version missing",
                                     evidence_source="external_algorithm_publish/publications.sqlite3",
                                 ))
+                        if len(rows) < self.page_size:
+                            break
             if sqlite_table_exists(db, "external_artifact_publications"):
                 cols = set(sqlite_table_columns(db, "external_artifact_publications"))
                 if {"mapping_id", "artifact_id", "publication_key", "provider"} <= cols:
@@ -2845,6 +3493,7 @@ class Collector:
                             mapping_id = after
                             sync_status = str(row["sync_status"] or "").upper()
                             artifact_id = str(row["artifact_id"] or "")
+                            artifact_exists = self._artifact_exists(artifact_id)
                             # Project scope comes from publication row or is empty.
                             proj_row = db.execute("SELECT project_id FROM external_version_publications WHERE publication_key=?", (str(row["publication_key"] or ""),)).fetchone() if sqlite_table_exists(db, "external_version_publications") else None
                             project_id = str(proj_row[0] or "") if proj_row else ""
@@ -2856,10 +3505,10 @@ class Collector:
                                 identity={"mapping_id": mapping_id, "provider": str(row["provider"] or ""), "artifact_id": artifact_id, "publication_key": str(row["publication_key"] or ""), "external_weight_id": str(row["external_weight_id"] or ""), "compute_platform_id": str(row["compute_platform_id"] or ""), "remote_chip_code": str(row["remote_chip_code"] or ""), "active": bool(row["active"])},
                                 state={"sync_status": sync_status, "attempts": int(row["attempts"] or 0), "superseded_by_artifact_id": str(row["superseded_by_artifact_id"] or "")},
                                 classification="historical_evidence_dependency",
-                                evidence_map={"record_exists": "PASS", "reference_resolved": "PASS" if artifact_id in self.artifact_ids or not self.artifact_ids else "UNKNOWN", "metadata_consistent": "PASS", "historical_evidence_complete": "UNKNOWN"},
+                                evidence_map={"record_exists": "PASS", "reference_resolved": "PASS" if artifact_exists is True else ("UNKNOWN" if artifact_exists is None else "FAIL"), "metadata_consistent": "PASS", "historical_evidence_complete": "UNKNOWN"},
                                 observed_path="external_algorithm_publish/publications.sqlite3:external_artifact_publications",
                             ))
-                            if artifact_id and artifact_id not in self.artifact_ids and self.artifact_ids:
+                            if artifact_id and artifact_exists is False:
                                 self.emit_finding(finding(
                                     "PUBLICATION_ARTIFACT_MISSING", severity="ERROR",
                                     project_id=project_id, asset_kind="publication_artifact", asset_id=mapping_id,
@@ -2881,23 +3530,31 @@ class Collector:
             if sqlite_table_exists(db, "external_model_artifacts"):
                 cols = set(sqlite_table_columns(db, "external_model_artifacts"))
                 if {"artifact_id", "publication_key"} <= cols:
-                    count = 0
-                    for row in db.execute("SELECT artifact_id,publication_key,project_id,algorithm_id,version_id,source_sha256,upload_status,sync_status FROM external_model_artifacts ORDER BY artifact_id LIMIT 1000"):
-                        count += 1
-                        project_id = str(row["project_id"] or "")
-                        if self.filters.projects and project_id not in self.filters.projects:
-                            continue
-                        self.emit_asset(asset_record(
-                            kind="legacy_publication_artifact", scope=f"project:{project_id}", project_id=project_id,
-                            asset_id=str(row["artifact_id"]),
-                            identity={"artifact_id": str(row["artifact_id"]), "publication_key": str(row["publication_key"] or ""), "sha256": str(row["source_sha256"] or ""), "algorithm_id": str(row["algorithm_id"] or ""), "version_id": str(row["version_id"] or "")},
-                            state={"upload_status": str(row["upload_status"] or ""), "sync_status": str(row["sync_status"] or "")},
-                            classification="historical_evidence_dependency",
-                            evidence_map={"record_exists": "PASS", "reference_resolved": "UNKNOWN", "metadata_consistent": "PASS", "historical_evidence_complete": "UNKNOWN"},
-                            observed_path="external_algorithm_publish/publications.sqlite3:external_model_artifacts",
-                        ))
-                    if count >= 1000:
-                        self.truncated_sections["external_model_artifacts"] = True
+                    after = ""
+                    while True:
+                        legacy_rows = db.execute(
+                            "SELECT artifact_id,publication_key,project_id,algorithm_id,version_id,source_sha256,upload_status,sync_status "
+                            "FROM external_model_artifacts WHERE artifact_id>? ORDER BY artifact_id LIMIT ?",
+                            (after, self.page_size),
+                        ).fetchall()
+                        if not legacy_rows:
+                            break
+                        for row in legacy_rows:
+                            after = str(row["artifact_id"])
+                            project_id = str(row["project_id"] or "")
+                            if self.filters.projects and project_id not in self.filters.projects:
+                                continue
+                            self.emit_asset(asset_record(
+                                kind="legacy_publication_artifact", scope=f"project:{project_id}", project_id=project_id,
+                                asset_id=str(row["artifact_id"]),
+                                identity={"artifact_id": str(row["artifact_id"]), "publication_key": str(row["publication_key"] or ""), "sha256": str(row["source_sha256"] or ""), "algorithm_id": str(row["algorithm_id"] or ""), "version_id": str(row["version_id"] or "")},
+                                state={"upload_status": str(row["upload_status"] or ""), "sync_status": str(row["sync_status"] or "")},
+                                classification="historical_evidence_dependency",
+                                evidence_map={"record_exists": "PASS", "reference_resolved": "UNKNOWN", "metadata_consistent": "PASS", "historical_evidence_complete": "UNKNOWN"},
+                                observed_path="external_algorithm_publish/publications.sqlite3:external_model_artifacts",
+                            ))
+                        if len(legacy_rows) < self.page_size:
+                            break
         finally:
             db.close()
 
@@ -2906,22 +3563,34 @@ class Collector:
         if not base.is_dir() or is_link_like(base):
             return
         # Bounded shallow discovery only; no recursive hashing and no deletion.
-        entries = safe_list_dir(base, self.root, limit=500)
-        if len(entries) >= 500:
-            self.truncated_sections["external_weight_downloads"] = True
-        seen_scopes = set()
+        base_listing = self._bounded_list(
+            base, limit=500, section="external_weight_downloads",
+            asset_kind="external_weight_cache", asset_id="external_weight_downloads",
+        )
+        entries = base_listing.items
         for scope_dir in entries:
             if scope_dir.name.startswith("_") or not scope_dir.is_dir():
                 continue
-            seen_scopes.add(scope_dir.name)
-            for weight_dir in safe_list_dir(scope_dir, self.root, limit=500):
+            scope_listing = self._bounded_list(
+                scope_dir, limit=500, section="external_weight_scope",
+                asset_kind="external_weight_cache", asset_id=scope_dir.name,
+            )
+            for weight_dir in scope_listing.items:
                 if not weight_dir.is_dir() or is_link_like(weight_dir):
                     continue
                 weight_id = weight_dir.name
-                for content_dir in safe_list_dir(weight_dir, self.root, limit=200):
+                weight_listing = self._bounded_list(
+                    weight_dir, limit=200, section="external_weight_content",
+                    asset_kind="external_weight_cache", asset_id=weight_id,
+                )
+                for content_dir in weight_listing.items:
                     if not content_dir.is_dir():
                         continue
-                    weight_files = [p for p in safe_list_dir(content_dir, self.root, limit=20) if p.is_file() and p.name.startswith("weight")]
+                    content_listing = self._bounded_list(
+                        content_dir, limit=20, section="external_weight_files",
+                        asset_kind="external_weight_cache", asset_id=f"{weight_id}:{content_dir.name}",
+                    )
+                    weight_files = [p for p in content_listing.items if p.is_file() and p.name.startswith("weight")]
                     if not weight_files:
                         continue
                     asset_id = f"{scope_dir.name}:{weight_id}:{content_dir.name}"
@@ -2983,9 +3652,7 @@ class Collector:
         self._verify_source_stability()
         # Finalize sorted streams. Duplicate keys are recorded as findings and
         # still remain in JSONL so compare rejects duplicates.
-        duplicate_codes: list[str] = []
         def asset_duplicate(key: str, record: Mapping[str, Any]) -> None:
-            duplicate_codes.append("DUPLICATE_ASSET_KEY")
             self.emit_finding(finding(
                 "DUPLICATE_ASSET_KEY", severity="ERROR",
                 project_id=str(record.get("project_id") or ""),
@@ -2994,7 +3661,6 @@ class Collector:
                 evidence_source="inventory", impact="重复身份不得静默覆盖",
             ))
         def relationship_duplicate(key: str, record: Mapping[str, Any]) -> None:
-            duplicate_codes.append("DUPLICATE_RELATIONSHIP_KEY")
             self.emit_finding(finding(
                 "DUPLICATE_RELATIONSHIP_KEY", severity="ERROR",
                 project_id=str(record.get("scope") or ""),
@@ -3101,7 +3767,7 @@ class Collector:
             "",
             "## 四、外部存储及原服务器依赖",
             "- 外部存储、UNC/URL、绝对路径及挂载依赖仅记录为引用或未验证，不主动连接外部服务。",
-            f"- 路径相关观察：{len(self._path_findings_seen)} 条已知字段路径记录。",
+            f"- 路径相关观察：{self.path_observation_count} 条已知字段路径记录。",
             "",
             "## 五、素材与正式GT关联",
             f"- 素材/标注/候选相关关系：{relation_summary}",
@@ -3168,6 +3834,16 @@ class Collector:
                 "content_check": self.content_budget.metadata(),
                 "deep_check_requested": self.deep_check,
                 "frozen_copy_declared": self.frozen_copy,
+                "audit_result": {
+                    "status": status,
+                    "exit_code": exit_code,
+                    "findings_by_severity": severity_counts,
+                    "blocking_count": sum(severity_counts.get(key, 0) for key in ("BLOCKER", "ERROR", "FAIL")),
+                    "unknown_count": int(severity_counts.get("UNKNOWN", 0)),
+                    "coverage_complete": coverage["complete"],
+                    "truncated": truncated,
+                },
+                **self.extra_manifest,
             },
         )
         return AuditResult(
@@ -3202,6 +3878,8 @@ def run_inventory_or_preflight(
     frozen_copy: bool = False,
     mapping_file: str | Path | None = None,
     preflight: bool = False,
+    extra_findings: Iterable[Mapping[str, Any]] | None = None,
+    extra_manifest: Mapping[str, Any] | None = None,
 ) -> AuditResult:
     root = require_root(data_dir)
     mapping = None
@@ -3226,6 +3904,7 @@ def run_inventory_or_preflight(
         root, output, command=command, filters=filters, page_size=page_size,
         max_items=max_items, content_check=content_check, content_budget=budget,
         deep_check=deep_check, frozen_copy=frozen_copy, mapping=mapping, preflight=preflight,
+        extra_findings=extra_findings, extra_manifest=extra_manifest,
     )
     try:
         return collector.collect()

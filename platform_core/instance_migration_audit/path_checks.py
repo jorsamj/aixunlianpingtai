@@ -104,10 +104,10 @@ def validate_mapping_rules(mapping: Mapping[str, Any]) -> list[dict[str, Any]]:
     for rule in rules:
         source, target = str(rule["from"]), str(rule["to"])
         source_kind = classify_path(source, source_os=source_os)["kind"]
-        if source_kind not in {"windows_absolute", "posix_absolute", "unc"}:
+        if source_kind not in {"windows_absolute", "posix_absolute", "unc", "relative"}:
             findings.append(finding(
                 "PATH_MAPPING_INVALID_SOURCE", severity="ERROR",
-                expected="absolute source root", observed=source_kind,
+                expected="absolute or portable relative source root", observed=source_kind,
                 evidence_source="mapping.rules", details={"index": rule.get("index"), "from": source},
             ))
         if ".." in PurePosixPath(target.replace("\\", "/")).parts:
@@ -172,15 +172,11 @@ def preview_path(
     if kind in {"url", "unc"}:
         result["status"] = "EXTERNAL_REFERENCE"
         findings.append(finding(
-            "PATH_EXTERNAL_REFERENCE", severity="WARN",
+            "PATH_EXTERNAL_REFERENCE", severity="UNKNOWN",
             expected="local mapped path or explicit external dependency",
             observed=kind, evidence_source="path-check",
             details={"value": redact_value(source_text), "mapping": redact_value(mapping)},
         ))
-        return result, findings
-    if kind == "relative":
-        result["target"] = source_text.replace("\\", "/") if target_os in {"linux", "posix"} else source_text
-        result["status"] = "PORTABLE_RELATIVE"
         return result, findings
     if kind == "unsafe_relative":
         result["status"] = "ILLEGAL_RELATIVE"
@@ -190,22 +186,32 @@ def preview_path(
             evidence_source="path-check",
         ))
         return result, findings
-    source_norm = _strip_trailing(source_text, "windows" if kind == "windows_absolute" else "linux")
+    source_norm = _strip_trailing(source_text.replace("\\", "/") if kind == "relative" else source_text, "windows" if kind == "windows_absolute" else "linux")
     matches = []
     for rule in mapping.get("rules") or []:
-        base = _strip_trailing(str(rule["from"]), "windows" if _WIN_DRIVE_RE.match(str(rule["from"])) else "linux")
+        rule_from = str(rule["from"])
+        rule_kind = classify_path(rule_from, source_os=source_os)["kind"]
+        if kind == "relative" and rule_kind != "relative":
+            continue
+        if kind != "relative" and rule_kind == "relative":
+            continue
+        base = _strip_trailing(rule_from.replace("\\", "/") if rule_kind == "relative" else rule_from, "windows" if _WIN_DRIVE_RE.match(rule_from) else "linux")
         if kind == "windows_absolute":
             equal = source_norm.lower() == base.lower()
             prefix = source_norm.lower().startswith(base.lower() + "/")
         else:
             equal = source_norm == base
-            prefix = source_norm.startswith(base + "/")
+            prefix = source_norm.startswith(base.rstrip("/") + "/") if base != "/" else True
         if equal or prefix:
             matches.append((len(base), rule))
     if not matches:
+        if kind == "relative":
+            result["target"] = source_text.replace("\\", "/") if target_os in {"linux", "posix"} else source_text
+            result["status"] = "PORTABLE_RELATIVE"
+            return result, findings
         result["status"] = "UNMAPPED_ABSOLUTE"
         findings.append(finding(
-            "PATH_UNMAPPED_ABSOLUTE", severity="WARN",
+            "PATH_UNMAPPED_ABSOLUTE", severity="UNKNOWN",
             expected="explicit mapping or external dependency declaration",
             observed=source_text, evidence_source="path-check",
             details={"source_kind": kind},
@@ -224,7 +230,9 @@ def preview_path(
         ))
         return result, findings
     rule = top[0]
-    base = _strip_trailing(str(rule["from"]), "windows" if _WIN_DRIVE_RE.match(str(rule["from"])) else "linux")
+    rule_from = str(rule["from"])
+    rule_kind = classify_path(rule_from, source_os=source_os)["kind"]
+    base = _strip_trailing(rule_from.replace("\\", "/") if rule_kind == "relative" else rule_from, "windows" if _WIN_DRIVE_RE.match(rule_from) else "linux")
     suffix = source_norm[len(base):].lstrip("/")
     target_base = str(rule["to"]).rstrip("/\\")
     if not suffix:

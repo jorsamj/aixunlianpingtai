@@ -477,6 +477,417 @@ def test_repeat_run_deterministic_and_file_bytes_with_missing_business_link(tmp_
     assert any(row["code"] == "TRAINING_TASK_MISSING" for row in findings)
 
 
+def test_trace_nonexistent_model_material_task_never_pass(tmp_path):
+    root = tmp_path / "trace-missing"
+    root.mkdir()
+    default_instance(root)
+    checks = [
+        ({"model_version": "p1:a:missing"}, "TRACE_MODEL_VERSION_NOT_FOUND"),
+        ({"material": "p1:missing"}, "TRACE_MATERIAL_NOT_FOUND"),
+        ({"task": "missing-task"}, "TRACE_TASK_NOT_FOUND"),
+    ]
+    for index, (kwargs, expected_code) in enumerate(checks):
+        out = tmp_path / f"trace-missing-{index}"
+        result = run_trace(root, out, **kwargs)
+        assert result.exit_code == EXIT_BLOCKED, (kwargs, result)
+        assert expected_code in codes(out), (kwargs, codes(out))
+        manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+        assert manifest["audit_result"]["status"] == "BLOCKED"
+    # nonexistent project/algorithm
+    out_project = tmp_path / "trace-missing-project"
+    result_project = run_trace(root, out_project, model_version="p-missing:a:v1")
+    assert result_project.exit_code == EXIT_BLOCKED
+    assert "TRACE_PROJECT_NOT_FOUND" in codes(out_project)
+    out_algo = tmp_path / "trace-missing-algo"
+    result_algo = run_trace(root, out_algo, model_version="p1:no-algo:v1")
+    assert result_algo.exit_code == EXIT_BLOCKED
+    assert "TRACE_ALGORITHM_NOT_FOUND" in codes(out_algo)
+
+
+def test_trace_model_and_material_scopes_isolate_other_versions(tmp_path):
+    root = tmp_path / "trace-scope"
+    root.mkdir()
+    p = create_project(root, "p1")
+    write_meta(p)
+    seed_storage(root)
+    for name, content in (("img1.jpg", b"first"), ("img2.jpg", b"second")):
+        path = p / "materials" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+    seed_materials(p, materials=[
+        {"id": "img1", "filename": "img1.jpg", "object_key": "materials/img1.jpg",
+         "sha256": hashlib.sha256(b"first").hexdigest(), "size_bytes": 5, "annotated": True},
+        {"id": "img2", "filename": "img2.jpg", "object_key": "materials/img2.jpg",
+         "sha256": hashlib.sha256(b"second").hexdigest(), "size_bytes": 6, "annotated": True},
+    ])
+    seed_annotations(p, annotations=[
+        {"image_id": "img1", "digest": "gt1", "version": 1},
+        {"image_id": "img2", "digest": "gt2", "version": 1},
+    ])
+    seed_algorithms(p, algorithms=[{
+        "id": "a", "name": "算法甲", "source_type": "LOCAL",
+        "versions": [
+            {"id": "v1", "training_job_id": "task-1", "training_status": "SUCCEEDED",
+             "payload": {"training_lineage": {"base": {"algorithm_id": "a", "version_id": "v0"}}}},
+            {"id": "v2", "training_job_id": "task-2", "training_status": "SUCCEEDED",
+             "payload": {"training_lineage": {"base": {"algorithm_id": "a", "version_id": "v1"}}}},
+            {"id": "v0", "training_job_id": "task-0", "training_status": "SUCCEEDED"},
+        ],
+    }])
+    seed_tasks(root, tasks=[
+        {"task_id": "task-1", "project_id": "p1", "kind": "TRAINING", "status": "SUCCEEDED", "payload_ref": "payloads/t1.json"},
+        {"task_id": "task-2", "project_id": "p1", "kind": "TRAINING", "status": "SUCCEEDED", "payload_ref": "payloads/t2.json"},
+        {"task_id": "task-0", "project_id": "p1", "kind": "TRAINING", "status": "SUCCEEDED", "payload_ref": "payloads/t0.json"},
+    ], usage=[
+        {"project_id": "p1", "algorithm_id": "a", "task_id": "task-0", "snapshot_id": "snap-0",
+         "image_id": "img1", "role": "train", "annotation_hash": "gt1", "evidence": 2, "generation": 1},
+        {"project_id": "p1", "algorithm_id": "a", "task_id": "task-1", "snapshot_id": "snap-1",
+         "image_id": "img1", "role": "train", "annotation_hash": "gt1", "evidence": 2, "generation": 1},
+        {"project_id": "p1", "algorithm_id": "a", "task_id": "task-2", "snapshot_id": "snap-2",
+         "image_id": "img2", "role": "test", "annotation_hash": "gt2", "evidence": 2, "generation": 1},
+    ], coverage=[("p1", "a", True)])
+    # model v1 inherits v0; must include v1/v0/task-1/task-0/img1, not v2/task-2/img2
+    out_model = tmp_path / "trace-model-scope"
+    result = run_trace(root, out_model, model_version="p1:a:v1")
+    assert result.exit_code == 0, result
+    assets = read_jsonl(out_model / "assets.jsonl")
+    version_ids = {row["identity"]["version_id"] for row in assets if row["kind"] == "algorithm_version"}
+    assert version_ids == {"v0", "v1"}
+    material_ids = {row["id"] for row in assets if row["kind"] == "material"}
+    assert material_ids == {"img1"}
+    rels = read_jsonl(out_model / "relationships.jsonl")
+    usage_rels = [row for row in rels if row["relation"] == "task_uses_material"]
+    assert {row["from_id"] for row in usage_rels} <= {"task-0", "task-1"}
+    assert {row["to_id"] for row in usage_rels} == {"p1:img1"}
+    lineage = [row for row in rels if row["relation"] == "version_inherits_version"]
+    assert lineage
+    manifest = json.loads((out_model / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["trace_scope"]["direct_tasks"] == ["task-1"]
+    assert set(manifest["trace_scope"]["all_tasks"]) == {"task-0", "task-1"}
+    # reverse material img2 -> only v2/task-2/img2, not v1/v0/img1
+    out_material = tmp_path / "trace-material-scope"
+    result_material = run_trace(root, out_material, material="p1:img2")
+    assert result_material.exit_code == 0, result_material
+    assets_m = read_jsonl(out_material / "assets.jsonl")
+    assert {row["identity"]["version_id"] for row in assets_m if row["kind"] == "algorithm_version"} == {"v2"}
+    assert {row["id"] for row in assets_m if row["kind"] == "material"} == {"img2"}
+    rels_m = read_jsonl(out_material / "relationships.jsonl")
+    usage_m = [row for row in rels_m if row["relation"] == "task_uses_material"]
+    assert [row["from_id"] for row in usage_m] == ["task-2"]
+    assert usage_m[0]["qualifier"]["role"] == "test"
+    manifest_m = json.loads((out_material / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest_m["trace_scope"]["materials_in_scope"] == ["img2"]
+    assert manifest_m["trace_scope"]["tasks_in_scope"] == ["task-2"]
+
+
+def test_trace_material_history_gt_and_coverage_boundaries(tmp_path):
+    root = tmp_path / "trace-coverage"
+    root.mkdir()
+    default_instance(root)
+    p = root / "projects" / "p1"
+    # coverage unknown: no usage rows for img2 and coverage false
+    img2 = p / "materials" / "img2.jpg"
+    img2.write_bytes(b"second")
+    seed_materials(p, materials=[{
+        "id": "img2", "filename": "img2.jpg", "object_key": "materials/img2.jpg",
+        "sha256": hashlib.sha256(b"second").hexdigest(), "size_bytes": 6,
+    }])
+    seed_tasks(root, tasks=[
+        {"task_id": "task-done", "project_id": "p1", "kind": "TRAINING", "status": "SUCCEEDED",
+         "payload_ref": "payloads/task.json", "result_ref": "result.json"},
+    ], usage=[{
+        "project_id": "p1", "algorithm_id": "a", "task_id": "task-done", "snapshot_id": "snap-1",
+        "image_id": "img1", "role": "train", "annotation_hash": "gt-1", "evidence": 2, "generation": 1,
+    }], coverage=[("p1", "a", False)])
+    out = tmp_path / "trace-coverage-out"
+    result = run_trace(root, out, material="p1:img2")
+    assert result.exit_code == EXIT_INCOMPLETE, result
+    assert "TRACE_USAGE_COVERAGE_UNKNOWN" in codes(out)
+    # complete coverage + no usage => exists, no usage history (not "never used" error)
+    seed_tasks(root, tasks=[
+        {"task_id": "task-done", "project_id": "p1", "kind": "TRAINING", "status": "SUCCEEDED",
+         "payload_ref": "payloads/task.json", "result_ref": "result.json"},
+    ], usage=[{
+        "project_id": "p1", "algorithm_id": "a", "task_id": "task-done", "snapshot_id": "snap-1",
+        "image_id": "img1", "role": "train", "annotation_hash": "gt-1", "evidence": 2, "generation": 1,
+    }], coverage=[("p1", "a", True)])
+    out2 = tmp_path / "trace-coverage-out2"
+    result2 = run_trace(root, out2, material="p1:img2")
+    assert result2.exit_code == 0
+    findings2 = read_jsonl(out2 / "findings.jsonl")
+    assert any(row["code"] == "TRACE_NO_USAGE_HISTORY" for row in findings2)
+    # missing frozen snapshot on target model version -> UNKNOWN and not PASS
+    update_sql(p / "algorithms.sqlite3",
+               "UPDATE algorithm_versions SET payload_json=? WHERE id='v1'",
+               (json.dumps({"snapshot_id": "missing-snap", "training_lineage": {
+                   "parameters": {"actual": {}}}}, ensure_ascii=False),))
+    out3 = tmp_path / "trace-snapshot-missing"
+    result3 = run_trace(root, out3, model_version="p1:a:v1")
+    assert result3.exit_code == EXIT_INCOMPLETE
+    assert "TRACE_FROZEN_SNAPSHOT_MISSING" in codes(out3)
+    # historical GT differs from current GT is legal; frozen hash remains recorded in relationship
+    assert "GT_CORRUPT" not in codes(out3)
+
+
+def test_trace_ancestor_snapshot_missing_and_task_scope(tmp_path):
+    root = tmp_path / "trace-ancestor"
+    root.mkdir()
+    default_instance(root)
+    p = root / "projects" / "p1"
+    seed_algorithms(p, algorithms=[{
+        "id": "a", "name": "算法甲", "source_type": "LOCAL",
+        "versions": [
+            {"id": "v0", "training_job_id": "task-done", "training_status": "SUCCEEDED",
+             "payload": {"snapshot_id": "missing-ancestor-snapshot"}},
+            {"id": "v1", "training_job_id": "task-done", "training_status": "SUCCEEDED",
+             "payload": {"training_lineage": {"base": {"algorithm_id": "a", "version_id": "v0"}}}},
+        ],
+    }])
+    out = tmp_path / "trace-ancestor-out"
+    result = run_trace(root, out, model_version="p1:a:v1")
+    assert result.exit_code == EXIT_INCOMPLETE
+    assert "TRACE_FROZEN_SNAPSHOT_MISSING" in codes(out)
+    manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+    assert set(manifest["trace_scope"]["versions_in_scope"]) == {"v0", "v1"}
+    # A task owned by another project must not pass trace scope validation.
+    tasks_db = root / "task_runtime" / "tasks.sqlite3"
+    db = sqlite3.connect(tasks_db)
+    db.execute("UPDATE tasks SET project_id='p-other' WHERE task_id='task-done'")
+    db.commit()
+    db.close()
+    finalize_sqlite(tasks_db)
+    out2 = tmp_path / "trace-task-scope-out"
+    result2 = run_trace(root, out2, model_version="p1:a:v1")
+    assert result2.exit_code == EXIT_BLOCKED
+    assert "TRACE_TRAINING_TASK_PROJECT_MISMATCH" in codes(out2)
+
+
+def _write_json(path: Path, value) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
+
+
+def test_zip_orphan_uploading_paused_and_cancel_requested_sessions(tmp_path):
+    for status in ("uploading", "paused"):
+        root = tmp_path / f"zip-orphan-{status}"
+        root.mkdir()
+        default_instance(root)
+        _write_json(root / "projects" / "p1" / "import_uploads" / "up1" / "upload.json", {
+            "upload_id": "up1", "job_id": "j1", "status": status,
+            "file_name": "a.zip", "file_size": 10, "part_size": 8, "total_parts": 2,
+        })
+        out = tmp_path / f"zip-orphan-{status}-out"
+        result = run_inventory_or_preflight(root, out, preflight=True)
+        assert result.exit_code == EXIT_BLOCKED
+        found = codes(out)
+        assert "ZIP_UPLOAD_SESSION_ORPHAN" in found
+        assets = read_jsonl(out / "assets.jsonl")
+        assert any(row["kind"] == "zip_upload_session" and row["id"] == "up1" for row in assets)
+    root = tmp_path / "zip-cancel"
+    root.mkdir()
+    default_instance(root)
+    _write_json(root / "projects" / "p1" / "import_uploads" / "up1" / "upload.json", {
+        "upload_id": "up1", "status": "uploading", "file_name": "a.zip", "file_size": 10, "part_size": 8, "total_parts": 2,
+    })
+    _write_json(root / "projects" / "p1" / "import_jobs" / "up1" / "job.json", {
+        "id": "up1", "project_id": "p1", "status": "uploading", "cancel_requested": True,
+        "upload_session_id": "up1", "file_name": "a.zip",
+    })
+    out = tmp_path / "zip-cancel-out"
+    result = run_inventory_or_preflight(root, out, preflight=True)
+    assert result.exit_code == EXIT_BLOCKED
+    found = codes(out)
+    assert "ZIP_TASK_INCOMPLETE" in found
+    assert "ZIP_CANCEL_REQUESTED_ACTIVE" in found
+
+
+def test_zip_corrupt_upload_and_job_are_reported(tmp_path):
+    root = tmp_path / "zip-corrupt"
+    root.mkdir()
+    default_instance(root)
+    upload = root / "projects" / "p1" / "import_uploads" / "bad-up" / "upload.json"
+    upload.parent.mkdir(parents=True)
+    upload.write_text("{broken upload", encoding="utf-8")
+    out = tmp_path / "zip-corrupt-upload-out"
+    result = run_inventory_or_preflight(root, out, preflight=True)
+    assert result.exit_code == EXIT_BLOCKED
+    assert "ZIP_UPLOAD_METADATA_CORRUPT" in codes(out)
+    # Scenario B: corrupt job.json with a referenced upload session
+    root2 = tmp_path / "zip-corrupt-job"
+    root2.mkdir()
+    default_instance(root2)
+    _write_json(root2 / "projects" / "p1" / "import_uploads" / "j1" / "upload.json", {
+        "upload_id": "j1", "status": "completed", "file_name": "a.zip", "file_size": 10, "part_size": 8, "total_parts": 2,
+    })
+    job_dir = root2 / "projects" / "p1" / "import_jobs" / "j1"
+    job_dir.mkdir(parents=True)
+    (job_dir / "job.json").write_text("{broken job", encoding="utf-8")
+    out2 = tmp_path / "zip-corrupt-job-out"
+    result2 = run_inventory_or_preflight(root2, out2, preflight=True)
+    assert result2.exit_code == EXIT_BLOCKED
+    assert "ZIP_JOB_CORRUPT" in codes(out2)
+
+
+def test_zip_identity_mismatch_and_missing_session_for_active_job(tmp_path):
+    root = tmp_path / "zip-id"
+    root.mkdir()
+    default_instance(root)
+    _write_json(root / "projects" / "p1" / "import_jobs" / "dir-job" / "job.json", {
+        "id": "other-job", "project_id": "p1", "status": "uploading",
+        "upload_session_id": "missing-session",
+    })
+    out = tmp_path / "zip-id-out"
+    result = run_inventory_or_preflight(root, out, preflight=True)
+    assert result.exit_code == EXIT_BLOCKED
+    found = codes(out)
+    assert "ZIP_JOB_IDENTITY_MISMATCH" in found
+    assert "ZIP_UPLOAD_SESSION_MISSING" in found
+    _write_json(root / "projects" / "p1" / "import_uploads" / "up-dir" / "upload.json", {
+        "upload_id": "different-id", "status": "paused", "file_name": "a.zip", "file_size": 10,
+    })
+    out2 = tmp_path / "zip-id-out2"
+    run_inventory_or_preflight(root, out2, preflight=True)
+    assert "ZIP_UPLOAD_IDENTITY_MISMATCH" in codes(out2)
+
+
+def test_zip_upload_cancel_requested_and_job_missing_session_id(tmp_path):
+    root = tmp_path / "zip-cancel-upload"
+    root.mkdir()
+    default_instance(root)
+    _write_json(root / "projects" / "p1" / "import_uploads" / "up-cancel" / "upload.json", {
+        "upload_id": "up-cancel", "status": "uploading", "cancel_requested": True,
+        "file_name": "a.zip", "file_size": 10, "part_size": 8, "total_parts": 2,
+    })
+    _write_json(root / "projects" / "p1" / "import_jobs" / "up-cancel" / "job.json", {
+        "id": "up-cancel", "project_id": "p1", "status": "uploading",
+        "upload_session_id": "up-cancel", "file_name": "a.zip",
+    })
+    out = tmp_path / "zip-cancel-upload-out"
+    result = run_inventory_or_preflight(root, out, preflight=True)
+    assert result.exit_code == EXIT_BLOCKED
+    assert "ZIP_UPLOAD_CANCEL_REQUESTED_ACTIVE" in codes(out)
+    root2 = tmp_path / "zip-job-no-session"
+    root2.mkdir()
+    default_instance(root2)
+    _write_json(root2 / "projects" / "p1" / "import_jobs" / "job-no-session" / "job.json", {
+        "id": "job-no-session", "project_id": "p1", "status": "uploading", "file_name": "a.zip",
+    })
+    out2 = tmp_path / "zip-job-no-session-out"
+    result2 = run_inventory_or_preflight(root2, out2, preflight=True)
+    assert result2.exit_code == EXIT_BLOCKED
+    assert "ZIP_UPLOAD_SESSION_MISSING" in codes(out2)
+
+
+def test_zip_completed_history_and_archive_do_not_false_positive(tmp_path):
+    root = tmp_path / "zip-history"
+    root.mkdir()
+    default_instance(root)
+    _write_json(root / "projects" / "p1" / "import_jobs" / "j-done" / "job.json", {
+        "id": "j-done", "project_id": "p1", "status": "done", "history_hidden": True,
+        "upload_session_id": "j-done", "file_name": "a.zip",
+    })
+    _write_json(root / "projects" / "p1" / "import_uploads" / "j-done" / "upload.json", {
+        "upload_id": "j-done", "status": "completed", "file_name": "a.zip", "file_size": 10,
+        "part_size": 8, "total_parts": 2,
+    })
+    _write_json(root / "projects" / "p1" / "import_jobs" / ".history" / "old-1" / "job.json", {
+        "id": "old-1", "project_id": "p1", "status": "done", "history_hidden": True,
+    })
+    _write_json(root / "projects" / "p1" / "import_jobs" / ".diagnostics" / "old-1.json", {"error": "diagnostic"})
+    out = tmp_path / "zip-history-out"
+    result = run_inventory_or_preflight(root, out, preflight=True)
+    assert result.exit_code == 0, result
+    found = codes(out)
+    assert not any(code.startswith("ZIP_") for code in found), found
+    assets = read_jsonl(out / "assets.jsonl")
+    assert any(row["kind"] == "zip_import_job" and row["id"] == "old-1:history" for row in assets)
+    assert any(row["kind"] == "zip_upload_session" and row["id"] == "j-done" for row in assets)
+
+
+def test_path_check_reports_corrupt_wal_schema_config_and_truncation(tmp_path):
+    mapping = tmp_path / "mapping.json"
+    mapping.write_text(json.dumps({"version": 1, "source_os": "linux", "target_os": "linux", "rules": []}), encoding="utf-8")
+    # normal no paths -> explicit sources scanned and PASS
+    normal_root = tmp_path / "path-normal"
+    normal_root.mkdir()
+    default_instance(normal_root)
+    normal_out = tmp_path / "path-normal-out"
+    normal = run_path_check(normal_root, normal_out, mapping_file=mapping)
+    assert normal.exit_code == 0, normal
+    normal_manifest = json.loads((normal_out / "manifest.json").read_text(encoding="utf-8"))
+    assert normal_manifest["coverage"]["complete"] is True
+    assert any(row["source"] == "storage/storage_sources.sqlite3" and row["status"] == "OK" for row in normal_manifest["source_reports"])
+    # corrupt storage db
+    corrupt_root = tmp_path / "path-corrupt"
+    corrupt_root.mkdir()
+    default_instance(corrupt_root)
+    storage_db = corrupt_root / "storage" / "storage_sources.sqlite3"
+    storage_db.write_bytes(b"not a sqlite database")
+    before = storage_db.read_bytes()
+    out = tmp_path / "path-corrupt-out"
+    result = run_path_check(corrupt_root, out, mapping_file=mapping)
+    assert result.exit_code == EXIT_BLOCKED
+    assert storage_db.read_bytes() == before
+    found = codes(out)
+    assert "PATH_SOURCE_DB_CORRUPT" in found
+    manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["coverage"]["complete"] is False
+    # missing table / unsupported schema
+    schema_root = tmp_path / "path-schema"
+    schema_root.mkdir()
+    default_instance(schema_root)
+    schema_db = schema_root / "storage" / "storage_sources.sqlite3"
+    schema_db.unlink()
+    db = sqlite3.connect(schema_db)
+    db.execute("CREATE TABLE other(x)")
+    db.commit()
+    db.close()
+    out_schema = tmp_path / "path-schema-out"
+    result_schema = run_path_check(schema_root, out_schema, mapping_file=mapping)
+    assert result_schema.exit_code == EXIT_BLOCKED
+    assert "PATH_SOURCE_DB_SCHEMA_UNSUPPORTED" in codes(out_schema)
+    # active WAL storage db
+    wal_root = tmp_path / "path-wal"
+    wal_root.mkdir()
+    default_instance(wal_root)
+    wal_db = wal_root / "storage" / "storage_sources.sqlite3"
+    wal_db.unlink()
+    writer = sqlite3.connect(wal_db)
+    writer.execute("PRAGMA journal_mode=WAL")
+    writer.execute("CREATE TABLE storage_sources(id TEXT PRIMARY KEY, config_json TEXT NOT NULL)")
+    writer.execute("INSERT INTO storage_sources VALUES('default_local','{}')")
+    writer.commit()
+    try:
+        out_wal = tmp_path / "path-wal-out"
+        result_wal = run_path_check(wal_root, out_wal, mapping_file=mapping)
+    finally:
+        writer.close()
+    assert result_wal.exit_code == EXIT_BLOCKED
+    assert "PATH_SOURCE_DB_UNSAFE" in codes(out_wal)
+    # corrupt config JSON
+    config_root = tmp_path / "path-config"
+    config_root.mkdir()
+    default_instance(config_root)
+    (config_root / "deploy_resources.json").write_text("{broken config", encoding="utf-8")
+    out_config = tmp_path / "path-config-out"
+    result_config = run_path_check(config_root, out_config, mapping_file=mapping)
+    assert result_config.exit_code == EXIT_BLOCKED
+    assert "PATH_SOURCE_CONFIG_CORRUPT" in codes(out_config)
+    # truncation via injected small limit on config entries
+    trunc_root = tmp_path / "path-trunc"
+    trunc_root.mkdir()
+    default_instance(trunc_root)
+    (trunc_root / "deploy_resources.json").write_text(json.dumps([
+        {"id": f"r{i}", "root": f"/data/old/r{i}"} for i in range(3)
+    ]), encoding="utf-8")
+    out_trunc = tmp_path / "path-trunc-out"
+    result_trunc = run_path_check(trunc_root, out_trunc, mapping_file=mapping, max_items=2)
+    assert result_trunc.exit_code in {EXIT_BLOCKED, EXIT_INCOMPLETE}
+    assert "PATH_SOURCE_TRUNCATED" in codes(out_trunc)
+    trunc_manifest = json.loads((out_trunc / "manifest.json").read_text(encoding="utf-8"))
+    assert trunc_manifest["coverage"]["truncated"] is True
+
+
 def test_same_filename_different_material_identity_within_project(tmp_path):
     root = tmp_path / "data"
     root.mkdir()

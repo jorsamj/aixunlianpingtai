@@ -67,6 +67,7 @@ def build_parser() -> argparse.ArgumentParser:
     compare.add_argument("--source", required=True, help="源清单目录")
     compare.add_argument("--target", required=True, help="目标清单目录")
     compare.add_argument("--output", required=True, help="独立对账报告目录")
+    compare.add_argument("--mapping", default="", help="可选路径映射文件；只有可靠映射证明一致时才认定合法路径变化")
 
     trace = sub.add_parser("trace", help="模型/素材/任务正向与反向追溯")
     trace.add_argument("--data-dir", required=True, help="被检查数据根目录（必须显式提供）")
@@ -84,6 +85,7 @@ def build_parser() -> argparse.ArgumentParser:
     path_check.add_argument("--data-dir", required=True)
     path_check.add_argument("--output", required=True)
     path_check.add_argument("--mapping", required=True, help="路径映射 JSON 文件")
+    path_check.add_argument("--max-items", type=int, default=None, help="每个来源受控最大条数；达到上限报告截断/不完整")
     return parser
 
 
@@ -124,7 +126,7 @@ def main(argv: list[str] | None = None) -> int:
                 mapping_file=args.mapping or None, preflight=args.command == "preflight",
             )
         elif args.command == "compare":
-            result = run_compare(args.source, args.target, args.output)
+            result = run_compare(args.source, args.target, args.output, mapping_file=args.mapping or None)
         elif args.command == "trace":
             result = run_trace(
                 args.data_dir, args.output,
@@ -136,7 +138,7 @@ def main(argv: list[str] | None = None) -> int:
                 deep_check=args.deep_check, frozen_copy=args.frozen_copy,
             )
         elif args.command == "path-check":
-            result = run_path_check(args.data_dir, args.output, mapping_file=args.mapping)
+            result = run_path_check(args.data_dir, args.output, mapping_file=args.mapping, max_items=args.max_items)
         else:
             parser.error("unknown command")
             return EXIT_TOOL_ERROR

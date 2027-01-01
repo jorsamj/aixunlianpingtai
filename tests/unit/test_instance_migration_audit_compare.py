@@ -171,8 +171,25 @@ def test_legal_path_change_is_not_identity_conflict(tmp_path):
     new_root = tmp_path / "new-root"
     build(old_root, "storage_old", tmp_path / "old-out")
     build(new_root, "storage_new", tmp_path / "new-out")
+    # Without an explicit mapping basis a path change must stay pending, not PASS.
+    cmp_unproven = tmp_path / "cmp-path-unproven"
+    result_unproven = run_compare(tmp_path / "old-out", tmp_path / "new-out", cmp_unproven)
+    assert result_unproven.exit_code == EXIT_INCOMPLETE
+    diffs_unproven = read_jsonl(cmp_unproven / "diff.jsonl")
+    assert any(row["difference_type"] == "PATH_CHANGE_UNVERIFIED" for row in diffs_unproven)
+    assert not any(row["difference_type"] == "LEGAL_PATH_CHANGE" for row in diffs_unproven)
+    # With a valid mapping that maps old observed paths to the target paths,
+    # the same change is acknowledged as legal path change.
+    mapping = tmp_path / "compare-mapping.json"
+    mapping.write_text(json.dumps({
+        "version": 1, "source_os": "linux", "target_os": "linux",
+        "rules": [
+            {"from": "storage_old", "to": "storage_new"},
+            {"from": "storage_old/materials", "to": "storage_new/materials"},
+        ],
+    }), encoding="utf-8")
     cmp_out = tmp_path / "cmp-path"
-    result = run_compare(tmp_path / "old-out", tmp_path / "new-out", cmp_out)
+    result = run_compare(tmp_path / "old-out", tmp_path / "new-out", cmp_out, mapping_file=mapping)
     assert result.exit_code == 0, result
     diffs = read_jsonl(cmp_out / "diff.jsonl")
     assert any(row["difference_type"] == "LEGAL_PATH_CHANGE" for row in diffs)
@@ -334,6 +351,137 @@ def test_duplicate_relationship_key_is_rejected(tmp_path):
     assert result.exit_code == EXIT_INCOMPLETE
     findings = read_jsonl(cmp_out / "findings.jsonl")
     assert any("MANIFEST_DUPLICATE_RELATIONSHIP_KEY" in row.get("observed", "") for row in findings)
+
+
+def test_compare_blocks_when_target_missing_material_or_both_missing(tmp_path):
+    source_root = tmp_path / "p01-source"
+    source_root.mkdir()
+    default_instance(source_root)
+    source_out = tmp_path / "p01-source-out"
+    assert run_inventory_or_preflight(source_root, source_out).exit_code == 0
+    target_root = tmp_path / "p01-target"
+    shutil.copytree(source_root, target_root)
+    (target_root / "projects" / "p1" / "materials" / "img1.jpg").unlink()
+    target_out = tmp_path / "p01-target-out"
+    target_result = run_inventory_or_preflight(target_root, target_out)
+    assert target_result.exit_code == EXIT_BLOCKED
+    cmp_out = tmp_path / "p01-cmp"
+    result = run_compare(source_out, target_out, cmp_out)
+    assert result.exit_code == EXIT_BLOCKED
+    # mirror: source missing, target normal
+    cmp_mirror = tmp_path / "p01-cmp-mirror"
+    result_mirror = run_compare(target_out, source_out, cmp_mirror)
+    assert result_mirror.exit_code == EXIT_BLOCKED
+    # both sides missing same file: difference count zero but migration acceptance blocked
+    target2_root = tmp_path / "p01-target2"
+    shutil.copytree(source_root, target2_root)
+    (target2_root / "projects" / "p1" / "materials" / "img1.jpg").unlink()
+    target2_out = tmp_path / "p01-target2-out"
+    run_inventory_or_preflight(target2_root, target2_out)
+    cmp_both = tmp_path / "p01-cmp-both"
+    result_both = run_compare(target_out, target2_out, cmp_both)
+    manifest_both = validate_manifest(cmp_both, require_inventory=False)
+    assert result_both.exit_code == EXIT_BLOCKED
+    assert manifest_both["diff_count"] == 0
+    findings = read_jsonl(cmp_both / "findings.jsonl")
+    assert any(row["code"] in {"INPUT_AUDIT_BLOCKED", "SOURCE_AUDIT_BLOCKED", "TARGET_AUDIT_BLOCKED"} for row in findings)
+
+
+def test_compare_blocks_content_digest_conflict_and_evidence_mismatch(tmp_path):
+    source_root = tmp_path / "p01-content-source"
+    source_root.mkdir()
+    default_instance(source_root)
+    target_root = tmp_path / "p01-content-target"
+    shutil.copytree(source_root, target_root)
+    # Database-recorded digest and size remain identical, but actual target bytes differ.
+    (target_root / "projects" / "p1" / "materials" / "img1.jpg").write_bytes(b"evilbytes")
+    source_out = tmp_path / "p01-content-source-out"
+    target_out = tmp_path / "p01-content-target-out"
+    assert run_inventory_or_preflight(
+        source_root, source_out, content_check=True, content_max_files=20, content_max_bytes=1_000_000,
+    ).exit_code == 0
+    target_result = run_inventory_or_preflight(
+        target_root, target_out, content_check=True, content_max_files=20, content_max_bytes=1_000_000,
+    )
+    assert target_result.exit_code == EXIT_BLOCKED
+    cmp_out = tmp_path / "p01-content-cmp"
+    result = run_compare(source_out, target_out, cmp_out)
+    assert result.exit_code == EXIT_BLOCKED
+    # Different content-check evidence level (source verified, target not executed) must not claim full bytes match.
+    unverified_target_out = tmp_path / "p01-content-unverified-out"
+    assert run_inventory_or_preflight(target_root, unverified_target_out).exit_code == 0
+    cmp_evidence = tmp_path / "p01-content-evidence-cmp"
+    result_evidence = run_compare(source_out, unverified_target_out, cmp_evidence)
+    assert result_evidence.exit_code == EXIT_INCOMPLETE
+    diffs = read_jsonl(cmp_evidence / "diff.jsonl")
+    assert any(row["difference_type"] == "EVIDENCE_LEVEL_CHANGED" for row in diffs)
+
+
+def test_compare_verifies_actual_findings_summary_and_activity_risk(tmp_path):
+    root, out = make_inventory(tmp_path, "audit-health")
+    # Append an actual finding without updating findings_summary/audit_result;
+    # the written hash/count metadata is refreshed so only content-vs-report
+    # consistency catches the mismatch.
+    tampered = tmp_path / "audit-health-tampered"
+    shutil.copytree(out, tampered)
+    def append_error(text: str) -> str:
+        record = {
+            "code": "INJECTED_ERROR", "severity": "ERROR", "project_id": "p1",
+            "asset_kind": "material", "asset_id": "img1", "expected": "x", "observed": "y",
+            "evidence_source": "test", "impact": "test",
+        }
+        return text + json.dumps(record, ensure_ascii=False) + "\n"
+    refresh_manifest_file(tampered, "findings.jsonl", append_error)
+    cmp_out = tmp_path / "cmp-audit-health"
+    result = run_compare(out, tampered, cmp_out)
+    assert result.exit_code != 0
+    findings = read_jsonl(cmp_out / "findings.jsonl")
+    assert any("MANIFEST_AUDIT_INCONSISTENT" in row["code"] or "AUDIT_RESULT" in row["code"] for row in findings)
+    # A clean findings stream cannot pass if the manifest declares a migration
+    # activity risk (e.g. active execution) not reflected by zero differences.
+    risky = tmp_path / "audit-risk-target"
+    shutil.copytree(out, risky)
+    refresh_manifest_only(risky, lambda m: m.update({
+        "activity_risks": ["ACTIVE_EXECUTION"],
+        "activity_recommendation": "ACTIVE_EXECUTION",
+    }))
+    cmp_risk = tmp_path / "cmp-audit-risk"
+    result_risk = run_compare(out, risky, cmp_risk)
+    assert result_risk.exit_code == EXIT_BLOCKED
+    risk_findings = read_jsonl(cmp_risk / "findings.jsonl")
+    assert any(row["code"] == "TARGET_AUDIT_BLOCKED" for row in risk_findings)
+    manifest = validate_manifest(cmp_risk, require_inventory=False)
+    assert manifest["migration_assessment"] == "BLOCKED"
+
+
+def test_compare_mapping_not_matching_target_remains_unverified(tmp_path):
+    def build(root: Path, storage_name: str, out: Path):
+        root.mkdir()
+        default_instance(root)
+        storage_db = root / "storage" / "storage_sources.sqlite3"
+        db = sqlite3.connect(storage_db)
+        db.execute("UPDATE storage_sources SET config_json=? WHERE id='default_local'", (json.dumps({"root": storage_name}),))
+        db.commit()
+        db.close()
+        finalize_sqlite(storage_db)
+        target_folder = root / storage_name / "materials"
+        target_folder.mkdir(parents=True)
+        shutil.copy2(root / "projects" / "p1" / "materials" / "img1.jpg", target_folder / "img1.jpg")
+        assert run_inventory_or_preflight(root, out).exit_code == 0
+
+    build(tmp_path / "map-old", "storage_old", tmp_path / "map-old-out")
+    build(tmp_path / "map-new", "storage_new", tmp_path / "map-new-out")
+    mapping = tmp_path / "wrong-mapping.json"
+    mapping.write_text(json.dumps({
+        "version": 1, "source_os": "linux", "target_os": "linux",
+        "rules": [{"from": "storage_old", "to": "storage_other"}],
+    }), encoding="utf-8")
+    cmp_out = tmp_path / "cmp-wrong-map"
+    result = run_compare(tmp_path / "map-old-out", tmp_path / "map-new-out", cmp_out, mapping_file=mapping)
+    assert result.exit_code == EXIT_INCOMPLETE
+    diffs = read_jsonl(cmp_out / "diff.jsonl")
+    assert any(row["difference_type"] == "PATH_CHANGE_UNVERIFIED" for row in diffs)
+    assert not any(row["difference_type"] == "LEGAL_PATH_CHANGE" for row in diffs)
 
 
 def test_project_registry_real_id_field_and_real_owner_schema_assets(tmp_path):

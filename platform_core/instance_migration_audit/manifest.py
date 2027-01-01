@@ -5,6 +5,7 @@ import hashlib
 import heapq
 import json
 import os
+import re
 import shutil
 import tempfile
 import uuid
@@ -62,6 +63,10 @@ class IntegrityStream:
             self._sha.update(encoded)
             self.bytes += len(encoded)
             self.records += 1
+
+    def flush(self) -> None:
+        if not self._handle.closed:
+            self._handle.flush()
 
     def close(self) -> dict[str, Any]:
         if not self._handle.closed:
@@ -242,23 +247,30 @@ class ManifestOutput:
         output_name: str,
         key_field: str = "stable_key",
         duplicate_finding_callback: Callable[[str, Mapping[str, Any]], None] | None = None,
+        dedupe: bool = False,
     ) -> IntegrityStream:
         sorter = self._sorters.get(sorter_name) or self.sorter(sorter_name)
         stream = self.stream(output_name)
-        seen: set[str] = set()
+        # Records are yielded in sorted key order, so equal keys are adjacent.
+        # Exact duplicate detection therefore needs O(1) memory, independent of
+        # the total number of assets/relationships/findings.
         previous_key = ""
+        has_previous = False
         duplicate_count = 0
         for record in sorter.sorted_records():
             key = str(record.get(key_field) or "")
-            if key in seen or key == previous_key:
+            duplicate = has_previous and key == previous_key
+            if duplicate:
                 duplicate_count += 1
                 if duplicate_finding_callback is not None:
                     duplicate_finding_callback(key, record)
-                # Duplicate records remain visible in the JSONL; compare will
-                # reject duplicates. Never silently overwrite or drop both.
+                # Inventory keeps duplicates visible for compare rejection;
+                # path-check opts into local dedupe (repeated source rows).
+                if dedupe:
+                    continue
             else:
-                seen.add(key)
-            previous_key = key
+                previous_key = key
+                has_previous = True
             stream.write_record(record)
         if duplicate_count:
             self._sorter_duplicates[output_name] = [f"{duplicate_count} duplicate stable key(s)"]
@@ -453,8 +465,19 @@ def validate_manifest(manifest_dir: str | Path, *, require_inventory: bool = Tru
         actual_bytes = 0
         digest = hashlib.sha256()
         count = 0
-        duplicates_seen: set[str] = set()
-        duplicate_reported = False
+        key_field = ""
+        duplicate_prefix = ""
+        if name == "assets.jsonl":
+            key_field = "stable_key"
+            duplicate_prefix = "MANIFEST_DUPLICATE_ASSET_KEY"
+        elif name == "relationships.jsonl":
+            key_field = "relationship_key"
+            duplicate_prefix = "MANIFEST_DUPLICATE_RELATIONSHIP_KEY"
+        key_sorter: StreamingSorter | None = None
+        key_tmp: tempfile.TemporaryDirectory | None = None
+        if key_field:
+            key_tmp = tempfile.TemporaryDirectory(prefix="instance-migration-manifest-validate-")
+            key_sorter = StreamingSorter(Path(key_tmp.name), name.replace(".", "_"), chunk_records=4000)
         try:
             with path.open("rb") as handle:
                 if name.endswith(".jsonl"):
@@ -479,30 +502,47 @@ def validate_manifest(manifest_dir: str | Path, *, require_inventory: bool = Tru
                         if not isinstance(record, dict):
                             issues.append(f"MANIFEST_FILE_RECORD_NOT_OBJECT:{name}:{index}")
                             continue
-                        if name == "assets.jsonl":
-                            key = str(record.get("stable_key") or "")
+                        if key_field:
+                            key = str(record.get(key_field) or "")
                             if not key:
-                                issues.append(f"MANIFEST_ASSET_KEY_MISSING:{index}")
-                            elif key in duplicates_seen and not duplicate_reported:
-                                issues.append(f"MANIFEST_DUPLICATE_ASSET_KEY:{key}")
-                                duplicate_reported = True
-                            duplicates_seen.add(key)
-                        elif name == "relationships.jsonl":
-                            key = str(record.get("relationship_key") or "")
-                            if not key:
-                                issues.append(f"MANIFEST_RELATIONSHIP_KEY_MISSING:{index}")
-                            elif key in duplicates_seen and not duplicate_reported:
-                                issues.append(f"MANIFEST_DUPLICATE_RELATIONSHIP_KEY:{key}")
-                                duplicate_reported = True
-                            duplicates_seen.add(key)
+                                issues.append(
+                                    "MANIFEST_ASSET_KEY_MISSING" if name == "assets.jsonl"
+                                    else "MANIFEST_RELATIONSHIP_KEY_MISSING"
+                                )
+                                # Preserve the historical line-index suffix only for
+                                # missing keys so existing tests remain stable.
+                                if key_field == "stable_key":
+                                    issues[-1] = f"MANIFEST_ASSET_KEY_MISSING:{index}"
+                                else:
+                                    issues[-1] = f"MANIFEST_RELATIONSHIP_KEY_MISSING:{index}"
+                            elif key_sorter is not None:
+                                key_sorter.add({key_field: key}, key_field=key_field)
                         count += 1
                 else:
                     for chunk in iter(lambda: handle.read(1024 * 1024), b""):
                         actual_bytes += len(chunk)
                         digest.update(chunk)
+            if key_sorter is not None:
+                previous_key = ""
+                have_previous = False
+                duplicate_reported = False
+                for key_record in key_sorter.sorted_records():
+                    candidate = str(key_record.get(key_field) or "")
+                    if have_previous and candidate == previous_key:
+                        if not duplicate_reported:
+                            issues.append(f"{duplicate_prefix}:{candidate}")
+                            duplicate_reported = True
+                    else:
+                        previous_key = candidate
+                        have_previous = True
         except OSError:
             issues.append(f"MANIFEST_FILE_UNREADABLE:{name}")
             continue
+        finally:
+            if key_sorter is not None:
+                key_sorter.cleanup()
+            if key_tmp is not None:
+                key_tmp.cleanup()
         expected_bytes = recorded.get("bytes")
         expected_sha = str(recorded.get("sha256") or "")
         if expected_bytes != actual_bytes:
@@ -525,14 +565,18 @@ def validate_manifest(manifest_dir: str | Path, *, require_inventory: bool = Tru
         for required_file in ("assets.jsonl", "relationships.jsonl", "findings.jsonl", "summary.md"):
             if required_file not in files:
                 issues.append(f"MANIFEST_REQUIRED_FILE_MISSING:{required_file}")
-    # Verify manifest_id over the complete body excluding manifest_id itself.
-    supplied_id = str(value.get("manifest_id") or "")
-    body = {key: item for key, item in value.items() if key != "manifest_id"}
-    # Redaction is applied after manifest_id creation; verification is best
-    # effort only when redaction did not alter the body.
-    recomputed = sha256_text(canonical_json(body))
-    if supplied_id and supplied_id != recomputed:
-        issues.append("MANIFEST_ID_MISMATCH")
+    # Verify manifest_id over the complete final (redacted) body excluding
+    # manifest_id itself. Missing, null, blank, wrong-format or non-canonical
+    # identifiers must never pass.
+    supplied_raw = value.get("manifest_id")
+    supplied_id = supplied_raw if isinstance(supplied_raw, str) else ""
+    if not isinstance(supplied_raw, str) or re.fullmatch(r"[0-9a-f]{64}", supplied_raw) is None:
+        issues.append("MANIFEST_ID_INVALID")
+    else:
+        body = {key: item for key, item in value.items() if key != "manifest_id"}
+        recomputed = sha256_text(canonical_json(body))
+        if supplied_id != recomputed:
+            issues.append("MANIFEST_ID_MISMATCH")
     if issues:
         raise ManifestValidationError(issues)
     return value
