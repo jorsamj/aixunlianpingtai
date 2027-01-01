@@ -383,12 +383,26 @@ function detailContext(){
   if(typeof route.query.returnTo==='string'&&route.query.returnTo)result.returnTo=route.query.returnTo;
   return result;
 }
-function detailTarget(jobId:string){
-  const values:Partial<ConversionSource>=source.value||{};
-  return {name:'conversion-detail-native',params:{projectId,jobId},query:{
+function detailLocation(job:any){
+  const trace=job?.source_trace&&typeof job.source_trace==='object'?job.source_trace:{};
+  const algorithm=String(trace.algorithm_id||'').trim();
+  const version=String(trace.version_id||'').trim();
+  const sourceId=String(job?.source_id||'').trim();
+  const catalog=sources.value.find(row=>
+    (sourceId&&String(row.id||'')===sourceId)||
+    (algorithm&&version&&String(row.algorithm_id||'')===algorithm&&String(row.version_id||'')===version));
+  const trusted=catalog&&
+    (!sourceId||String(catalog.id||'')===sourceId)&&
+    (!algorithm||String(catalog.algorithm_id||'')===algorithm)&&
+    (!version||String(catalog.version_id||'')===version);
+  const algorithmName=trusted?String(catalog?.algorithm_name||'').trim():'';
+  const versionName=trusted?String(catalog?.version_name||'').trim():'';
+  return {name:'conversion-detail-native',params:{projectId,jobId:String(job?.id||'')},query:{
     ...detailContext(),
-    ...(values.algorithm_id?{algorithm:values.algorithm_id}:{}),...(values.version_id?{version:values.version_id}:{}),
-    ...(values.algorithm_name?{algorithm_name:values.algorithm_name}:{}),...(values.version_name?{version_name:values.version_name}:{}),
+    ...(algorithm?{algorithm}:{}),
+    ...(version?{version}:{}),
+    ...(algorithmName?{algorithm_name:algorithmName}:{}),
+    ...(versionName?{version_name:versionName}:{}),
   }};
 }
 function back(){if(props.embedded){emit('close');return}void router.push(algorithmId&&versionId?{name:'version-conversions',params:{projectId,algorithmId,versionId}}:{name:'algorithms',params:{projectId}})}
@@ -406,8 +420,14 @@ async function submit(){
     savePending(body);
     const job=await createConversionJob(projectId,body,signal);
     if(controller.signal.aborted)return;
+    try{await verifySession(signal);}catch(cause){
+      if(controller.signal.aborted)return;
+      error.value=`${browseError(cause)}。已收到原任务回执，请重新登录后从转换记录核对原任务。`;
+      return;
+    }
+    if(controller.signal.aborted)return;
     clearPending();
-    await router.push(detailTarget(job.id));
+    await router.push(detailLocation(job));
   }catch(cause){
     if(controller.signal.aborted)return;
     const status=(cause as {httpStatus?:number}).httpStatus;
@@ -433,12 +453,10 @@ async function verifyPending(){
     const result=await findConversionByRequest(projectId,value.requestId,signal);
     if(controller.signal.aborted)return;
     if(result.found&&result.job?.id){
+      await verifySession(signal);
+      if(controller.signal.aborted)return;
       clearPending();
-      const values=result.job;
-      await router.push({name:'conversion-detail-native',params:{projectId,jobId:result.job.id},query:{
-        ...detailContext(),
-        ...(values.source_trace?.algorithm_id?{algorithm:String(values.source_trace.algorithm_id)}:{}),
-        ...(values.source_trace?.version_id?{version:String(values.source_trace.version_id)}:{})}});
+      await router.push(detailLocation(result.job));
       return;
     }
     notice.value=result.pending?'服务器正在准备该转换请求，请稍后继续核验。':'尚未查到原转换请求；可保留原请求 ID 继续核验，或按原请求安全重试。';
@@ -455,8 +473,10 @@ async function retryPending(){
     await verifySession(signal);
     const job=await createConversionJob(projectId,value.payload,signal);
     if(controller.signal.aborted)return;
+    await verifySession(signal);
+    if(controller.signal.aborted)return;
     clearPending();
-    await router.push(detailTarget(job.id));
+    await router.push(detailLocation(job));
   }catch(cause){
     if(!controller.signal.aborted)notice.value=`原请求仍未确认：${browseError(cause)}。已保留原请求 ID。`;
   }finally{retrying.value=false}

@@ -682,6 +682,131 @@ test('conversion selectors preserve source identity and invalidate parameters wh
  expect(created).toHaveLength(1);
 });
 
+test('conversion retry and verification keep original task A/V1 identity while entered from B/V2',async({page})=>{
+ const root='/api/v39/projects/p/deploy';
+ const sources=[
+  {id:'version::a::v1',kind:'algorithm_version',label:'A 源模型',algorithm_id:'a',algorithm_name:'算法A',version_id:'v1',version_name:'版本 V1',framework:'Ultralytics',size_mb:12},
+  {id:'version::b::v2',kind:'algorithm_version',label:'B 源模型',algorithm_id:'b',algorithm_name:'算法B',version_id:'v2',version_name:'版本 V2',framework:'Ultralytics',size_mb:12},
+ ];
+ let provider='local',phase='retry',posts:any[]=[],lookups=0,detailReads=0;
+ const jobs=new Map<string,any>();
+ const jobFor=(id:string,source:any,requestId='')=>({id,project_id:'p',source_id:source.id,source_name:source.label,request_id:requestId,
+  source_trace:{source_id:source.id,algorithm_id:source.algorithm_id,version_id:source.version_id,sha256:'a'.repeat(64)},
+  target:'onnx',resource_id:'onnx',status:'queued',stage:'等待启动',progress:0,created_at:'2026-12-31T00:00:00',updated_at:'2026-12-31T00:00:00'});
+ const installRoutes=async()=>{
+  await assets(page);
+  await page.route('**/api/**',route=>{
+   const request=route.request(),url=new URL(request.url()),path=url.pathname,method=request.method();
+   if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,provider,user:{username:'operator'}}});
+   if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+   if(path==='/api/system/version')return route.fulfill({json:{version:'fixture'}});
+   if(path==='/api/v39/deploy/catalog')return route.fulfill({json:{templates:[],vendors:[],chips:[],chip_capabilities:{}}});
+   if(path==='/api/v39/deploy/resources'||path===root+'/resources')return route.fulfill({json:{ok:true,items:[{id:'onnx',name:'ONNX CPU 导出',kind:'onnx',status:'ready'}]}});
+   if(path===root+'/source-models')return route.fulfill({json:{ok:true,items:sources}});
+   if(path===root+'/resolve')return route.fulfill({json:{ready:true,status:'convertible',allowed_precisions:['fp32'],params:{}}});
+   if(path===root+'/jobs'&&method==='POST'){
+    const body=request.postDataJSON();posts.push(body);
+    if(phase==='retry'&&posts.length===1)return route.fulfill({status:429,body:'gateway response',contentType:'text/plain'});
+    if(phase==='verify'&&posts.length===3)return route.fulfill({status:429,body:'gateway response',contentType:'text/plain'});
+    const created=jobFor('jobA',sources[0],body.request_id);
+    jobs.set('jobA',created);
+    return route.fulfill({json:{ok:true,job:created}});
+   }
+   if(path.startsWith(root+'/jobs/by-request/')){
+    lookups++;
+    const id=decodeURIComponent(path.split('/').at(-1)!);
+    const expected=posts[2]?.request_id;
+    if(id===expected){
+     const found=jobFor('jobA-verify',sources[0],expected);
+     jobs.set('jobA-verify',found);
+     return route.fulfill({json:{ok:true,found:true,pending:false,job:found}});
+    }
+    return route.fulfill({json:{ok:true,found:false,pending:false}});
+   }
+   if(path===root+'/jobs/jobA'||path===root+'/jobs/jobA-verify'){
+    detailReads++;
+    const id=path.slice(root.length+'/jobs/'.length);
+    return route.fulfill({json:jobs.get(id)||jobFor(id,sources[0])});
+   }
+   if(path.endsWith('/log'))return route.fulfill({body:'',contentType:'text/plain'});
+   return route.fulfill({status:404,json:{detail:'unexpected '+path}});
+  });
+ };
+ const submitOnCreatePage=async(algorithm:string,version:string)=>{
+  await page.goto(`/app/#/projects/p/conversions/new?algorithm=${algorithm}&version=${version}`);
+  const resourceCombo=page.getByRole('combobox',{name:'转换资源',exact:true});
+  await resourceCombo.click();
+  await page.getByRole('option',{name:/ONNX CPU 导出/}).click({timeout:5000});
+  await expect(page.getByText('配置通过',{exact:true})).toBeVisible();
+  const confirmation=page.getByRole('checkbox',{name:/我已核对源模型/});
+  await page.locator('label.el-checkbox').filter({hasText:'我已核对源模型'}).click();
+  await expect(confirmation).toBeChecked();
+  await page.getByRole('button',{name:'创建转换任务',exact:true}).click();
+ };
+ await installRoutes();
+ // Original submission on A/V1 loses its response; the receipt stays pending.
+ await submitOnCreatePage('a','v1');
+ await expect(page.getByText(/转换创建结果待核验/)).toBeVisible();
+ expect(posts).toHaveLength(1);
+ const originalRequestId=posts[0].request_id;
+ // Enter B/V2; a changed account cannot use the old receipt.
+ await page.goto('/app/#/projects/p/conversions/new?algorithm=b&version=v2');
+ expect(page.url()).toContain('algorithm=b');
+ await expect(page.getByRole('button',{name:'按原请求安全重试',exact:true})).toBeVisible();
+ provider='changlian';
+ await page.getByRole('button',{name:'按原请求安全重试',exact:true}).click();
+ await expect(page.getByText(/登录账号已变化/)).toBeVisible();
+ expect(posts).toHaveLength(1);
+ // Restore the original account: retry uses the original request ID and lands on task A/V1.
+ provider='local';
+ await page.getByRole('button',{name:'按原请求安全重试',exact:true}).click();
+ await expect(page).toHaveURL(/\/conversions\/jobA\?/);
+ const retryQuery=new URL(page.url().split('#')[1]||'', 'http://local').searchParams;
+ expect(retryQuery.get('algorithm')).toBe('a');
+ expect(retryQuery.get('version')).toBe('v1');
+ expect(retryQuery.get('algorithm_name')).toBe('算法A');
+ expect(retryQuery.get('version_name')).toBe('版本 V1');
+ expect(retryQuery.get('algorithm_name')).not.toContain('算法B');
+ expect(posts[1].request_id).toBe(originalRequestId);
+ expect(posts[1].source_id).toBe('version::a::v1');
+ await expect(page.getByRole('heading',{name:/转换任务 jobA/})).toBeVisible();
+ await expect(page.getByText(/算法 a · 版本 v1/)).toBeVisible();
+ const back=page.getByRole('button',{name:'返回转换记录',exact:true});
+ await expect(back).toBeVisible();
+ await page.screenshot({path:resolve('../artifacts/test-runs/cl-r4-conversion-retry-source-identity.png'),animations:'disabled'});
+ await back.click();
+ await expect(page).toHaveURL(/algorithms\/a\/versions\/v1\/conversions/);
+ await expect(page).not.toHaveURL(/algorithms\/b\/versions\/v2/);
+
+ // Verify path (no second create POST): found original task also lands on the same A/V1 identity.
+ phase='verify';
+ await submitOnCreatePage('a','v1');
+ await expect(page.getByText(/转换创建结果待核验/)).toBeVisible();
+ expect(posts).toHaveLength(3);
+ await page.goto('/app/#/projects/p/conversions/new?algorithm=b&version=v2');
+ expect(page.url()).toContain('algorithm=b');
+ await expect(page.getByRole('button',{name:'核验原请求',exact:true})).toBeVisible();
+ await page.getByRole('button',{name:'核验原请求',exact:true}).click();
+ await expect(page).toHaveURL(/\/conversions\/jobA-verify\?/);
+ const verifyQuery=new URL(page.url().split('#')[1]||'', 'http://local').searchParams;
+ expect(verifyQuery.get('algorithm')).toBe('a');
+ expect(verifyQuery.get('version')).toBe('v1');
+ expect(verifyQuery.get('algorithm_name')).toBe('算法A');
+ expect(posts).toHaveLength(3);
+ expect(lookups).toBeGreaterThanOrEqual(1);
+ await expect(page.getByRole('heading',{name:/转换任务 jobA-verify/})).toBeVisible();
+
+ // First-create success uses the same identity source and navigation.
+ await submitOnCreatePage('a','v1');
+ await expect(page).toHaveURL(/\/conversions\/jobA\?/);
+ const firstQuery=new URL(page.url().split('#')[1]||'', 'http://local').searchParams;
+ expect(firstQuery.get('algorithm')).toBe('a');
+ expect(firstQuery.get('version')).toBe('v1');
+ expect(firstQuery.get('algorithm_name')).toBe('算法A');
+ expect(posts).toHaveLength(4);
+ await expect(page.getByRole('heading',{name:/转换任务 jobA/})).toBeVisible();
+});
+
 test('source model read separates timeout, confirmed empty and unqualified version without substituting identity',async({page})=>{
  await assets(page);
  await page.clock.install();
