@@ -4501,3 +4501,16 @@ C/最终见本节所在提交及交付消息：推理/模型 6、数据集导出
 - **CONV-03/04/05/06/07**：83 项参数显示 80+展开、>400 字符查看完整脱敏值、展示与复制共用脱敏数据；阻断来源稳定 ID 去重、当前已加载数量与展开、指定阻断版本置顶、分页旧响应保护；PlatformIntegration 从 local_catalog.vendors 生成待配置/停用/历史厂商行，层级过滤平台与芯片，旧绑定/上一版当前映射只生成草稿并显式保存，revision 冲突保留编辑；寒武纪多型号不折叠、真实名称、独立资源、640/800 受控输入与默认继承一致（SDK 真实 800 仍 `SDK_REAL_NOT_VERIFIED`，板端 `HARDWARE_PENDING`）；详情运行中已耗时/创建后等待/“暂无法估算”ETA 与真实数值验证字段。
 - **验证（LOCALLY_VERIFIED）**：`python -m pytest -q tests/api/test_conversion_create_idempotency.py tests/api/test_conversion_portable_contract.py`（后续重跑见最终回执）；`tests/api/test_cambricon_conversion.py` 8 passed；`tests/unit/test_instance_migration_audit_conversion_request_evidence.py` 2 passed；相关 Node 既有测试 63 passed；`npm run build` 与 `npm run build:app` 通过；Playwright 定向：native-conversion-create-resource-evidence 1 passed、native-conversion-history 指定 3 passed、native-conversion-clr4 2 passed（含登记失败不创建、正式关闭解锁、参数 83 项/长值脱敏、7 阻断来源第7项定位）。
 - **未验证边界**：真实 MagicMind SDK 800 编译、板端推理、真实训练/转换/外部发送、生产迁移与 CI 保持 `SDK_REAL_NOT_VERIFIED`/`HARDWARE_PENDING`/`NOT_VERIFIED`；本轮未新增删除入口/DELETE API 封装；真实 Chrome 截图均为隔离 fixture。
+
+## 2027-01-02 · CL-R4 第四阶段独立审查后定向补充修复（基线 `310c75d09`）
+
+- **实现提交**：`b10398abd`（关闭证据必须配套匹配登记，含重初始化/冲突/损坏测试）、`d211cc04a`（640/800 预览创建继承/手选/固定 ONNX 后端测试）、`a14ce68c8`（CL-R4 尺寸冲突阻断、历史回执只读化、A/B 回执与互斥保护、多型号 Chrome/Node 测试）、`8bca2d63c`（恢复通用 ONNX 启停并仅在恢复草稿时实时校验 revision）、`02e7ea6f1`（训练 username 旧回执定向测试）。VERSION 保持 `42.24.615`；未改 AGENTS、CI、Schema、Task 安全核心与保护文档。
+- **FIX-01**：回归根因为新增 `!row.configured` 将通用 ONNX 行（无芯片映射）错误禁用；现仅对未配置的新登记厂商行禁用启停，固定/历史兼容键保留原合同；Chrome 真实后端 `external-algorithm-platform.spec.mjs` 定向通过，并新增映射隔离用例覆盖待配置/停用/层级/草稿/冲突。
+- **FIX-02**：旧测试要求 Vue 只暴露单 MLU370 已按批准合同替换为多真实型号行为断言，Legacy 单入口/S4 兼容保持；新增 Chrome 两型号（S4/X4 + X8 无资源）独立资源与创建 `local_chip_id` 一致性验证。
+- **FIX-03**：发现前端确认仅依赖 ready 而未核对实际生效尺寸；现严格解析 `input_size/input_height/input_width` 合法一致组合，选择 640/800 与服务端返回冲突时不记录有效 contractSignature、禁用确认与提交；后端统一 resolve/create 默认继承（640/800 继承、其他尺寸不冒充继承），新增固定形状拒绝与 request_identity 变化测试；真实 SDK 800 仍 `SDK_REAL_NOT_VERIFIED`。
+- **FIX-04/05**：缺失 phase 旧账号键归一为只读 legacy，业务函数与 UI 均禁止重试/登记/关闭；savePending 写入前拒绝覆盖任一现有/损坏记录；统一 mutation 互斥；clearPending 校验持久化读取/删除/回读，读取损坏或失败不清内存；新增 Chrome 旧键只读与登记/会话/创建/关闭 A→B 替换测试。
+- **FIX-06**：by-request/关闭均校验关闭记录与登记项目/请求/job/摘要/actor 一致，并检查冲突 admission；新增记录缺失/损坏/摘要与 actor 不一致/冲突 admission 以及重建 service 后持久化拦截测试。
+- **FIX-07**：`test_local_material_reclamation.py` 单独及按 CI 同组 legacy 测试本地均通过（16 passed/1 skipped 与 31 passed/1 skipped），本轮 app.py 仅新增纯函数 actor 解析，无线程/清理逻辑修改；gh 未认证无法读取失败 Job 日志，根因未能远程核实，保持不弱化 `UNKNOWN_INPROCESS_CONSUMER`；记录为疑似既有跨文件测试线程时序问题。
+- **FIX-08**：训练 username 旧键 Node 只读恢复合同 + Chrome created/deleted/released/not_created/in_progress/unknown/损坏/核验期间替换/精确清除测试通过；详情 Chrome 覆盖排队/运行/终态/缺失/倒置时间戳/重复数值差异与硬件未验证。
+- **本地验证**：后端 25 passed（conversion idempotency 15 + cambricon 10）；Node 28 passed；Playwright 定向 9 + 2 + 3 + 2 通过，`playwright.config.mjs` 映射真实后端用例 1 passed；`npm.cmd run build` 真实 `BUILD_EXIT_CODE=0`。
+- **未验证边界**：真实 SDK 800 编译/板端/生产迁移/外部发送仍 `SDK_REAL_NOT_VERIFIED`/`HARDWARE_PENDING`/`NOT_VERIFIED`；CI 查询因 gh 未认证 `BLOCKED`。
