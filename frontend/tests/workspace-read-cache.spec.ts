@@ -1,7 +1,8 @@
 import {expect,test} from '@playwright/test';
 import {resolve} from 'node:path';
 import {
-  activateReadSnapshotScope,invalidateReadSnapshots,readCachedSnapshot,refreshReadSnapshot,type ReadSnapshot,
+  activateReadSnapshotScope,invalidateReadSnapshots,readCachedSnapshot,readSnapshot,refreshReadSnapshot,
+  requireReadSnapshotRevalidation,completeReadSnapshotRevalidation,type ReadSnapshot,
 } from '../src/app/workspace-read-cache';
 
 const algorithms:ReadSnapshot={projectId:'p',group:'algorithms',identity:'page:1',ttlMs:60_000};
@@ -32,6 +33,25 @@ test('workspace reads coalesce while callers can cancel independently',async()=>
   const snapshot=readCachedSnapshot<{count:number}>(algorithms)!;
   snapshot.count=8;
   expect(readCachedSnapshot(algorithms)).toEqual({count:7});
+});
+
+test('explicit snapshot readers reuse cache within TTL and async work blocks reuse until completed',async()=>{
+  let calls=0;
+  const read=async()=>({count:++calls});
+  const first=await readSnapshot(algorithms,read,signal());
+  expect(first).toEqual({value:{count:1},source:'network'});
+  const second=await readSnapshot(algorithms,read,signal());
+  expect(second).toEqual({value:{count:1},source:'cache'});
+  expect(calls).toBe(1);
+  invalidateReadSnapshots(['algorithms'],'p');
+  expect((await readSnapshot(algorithms,read,signal())).value.count).toBe(2);
+  requireReadSnapshotRevalidation(['algorithms'],'p');
+  expect((await readSnapshot(algorithms,read,signal())).value.count).toBe(3);
+  expect((await readSnapshot(algorithms,read,signal())).value.count).toBe(4);
+  expect(readCachedSnapshot(algorithms)).toBeUndefined();
+  completeReadSnapshotRevalidation(['algorithms'],'p');
+  expect((await readSnapshot(algorithms,read,signal())).value.count).toBe(5);
+  expect((await readSnapshot(algorithms,read,signal())).value.count).toBe(5);
 });
 
 test('scope changes, invalidation and failed refreshes protect the last verified snapshot',async()=>{

@@ -44,7 +44,8 @@ const aiHandoffBusy=ref(false);
 const freezePending=ref<AiFilteredSelectionJournal|null>(null),freezeJournalProblem=ref('');
 const filterKeys=['query','annotation_state','sample_kind','processing_status','quality_status','storage_source_id','source_batch_id','created_from','created_to','dataset_id'] as const;
 const queryValue=(key:string)=>typeof route.query[key]==='string'?route.query[key] as string:'';
-const routeLabels=(()=>{const raw=route.query.label;const rows=Array.isArray(raw)?raw:typeof raw==='string'?[raw]:[];return [...new Set(rows.filter((value):value is string=>typeof value==='string'&&!!value.trim()))]})();
+function routeLabelsNow(){const raw=route.query.label;const rows=Array.isArray(raw)?raw:typeof raw==='string'?[raw]:[];return [...new Set(rows.filter((value):value is string=>typeof value==='string'&&!!value.trim()))]}
+const routeLabels=routeLabelsNow();
 const filters=Object.fromEntries(filterKeys.map(key=>[key,queryValue(key)])) as unknown as MaterialFilters;
 filters.labels=routeLabels;
 const page=Number(queryValue('page'));
@@ -78,8 +79,20 @@ let current:MaterialMemory={
   selectionRevision:restoredScope?filteredScope?.selectionRevision:undefined,
 };
 const library=ref<InstanceType<typeof MaterialLibrary>>();
-watch(()=>route.query.sample_kind,kind=>{
-  if(kind==='positive'&&current.filters.sample_kind!=='positive')library.value?.setTab('positive');
+function routeMaterialState(){
+  const read=(key:string)=>typeof route.query[key]==='string'?route.query[key] as string:'';
+  const nextFilters=Object.fromEntries(filterKeys.map(key=>[key,read(key)])) as unknown as MaterialFilters;
+  nextFilters.labels=routeLabelsNow();
+  return {filters:nextFilters,page:Number(read('page')),layout:read('layout')==='list'?'list' as const:'grid' as const,
+    density:['large','standard','compact'].includes(read('density'))?read('density') as MaterialMemory['density']:'standard',detailId:read('detail')};
+}
+watch(()=>route.fullPath,()=>{
+  if(route.name!=='materials'||controller.signal.aborted)return;
+  const next=routeMaterialState();
+  const sameFilters=normalizedFilter(next.filters)===normalizedFilter(current.filters);
+  if(sameFilters&&(Number.isSafeInteger(next.page)&&next.page>=1?next.page:1)===current.page&&next.layout===current.layout&&next.density===current.density&&next.detailId===(current.detailId||''))return;
+  current={...current,filters:next.filters,page:Number.isSafeInteger(next.page)&&next.page>=1?next.page:1,layout:next.layout,density:next.density,detailId:next.detailId};
+  library.value?.applyRouteState(next.filters,current.page);
 });
 const governance=ref(false),governanceOperation=ref<'usage'|'ready'>('usage');
 const governanceScope=ref<{ids:string[];filters:MaterialFilters;excluded?:string[];revision?:number}>();

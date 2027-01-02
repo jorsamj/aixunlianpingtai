@@ -6,12 +6,14 @@ type Flight={group:ReadSnapshotGroup;controller:AbortController;promise:Promise<
 const capacity=48;
 const entries=new Map<string,Entry>();
 const flights=new Map<string,Flight>();
+const pendingRevalidation=new Set<ReadSnapshotGroup>();
 let actor='',project='';
 
 export function activateReadSnapshotScope(nextActor:string,nextProject:string){
   if(nextActor===actor&&nextProject===project)return;
   actor=nextActor;project=nextProject;
   entries.clear();
+  pendingRevalidation.clear();
   for(const flight of flights.values())flight.controller.abort();
   flights.clear();
 }
@@ -39,6 +41,32 @@ export function invalidateReadSnapshots(groups:ReadSnapshotGroup[],projectId?:st
   }
 }
 
+/** Async work was accepted for these read groups; do not reuse cache until its
+ *  completion is reported, because a GET while the task is still running must
+ *  never become the cached truth after the task finishes. */
+export function requireReadSnapshotRevalidation(groups:ReadSnapshotGroup[],projectId?:string){
+  if(projectId!==undefined&&projectId!==project)return;
+  for(const group of groups)pendingRevalidation.add(group);
+  invalidateReadSnapshots(groups,projectId);
+}
+
+/** A known async task reached a terminal state: resume cache reuse and force
+ *  the next read to observe the completed server state. */
+export function completeReadSnapshotRevalidation(groups:ReadSnapshotGroup[],projectId?:string){
+  if(projectId!==undefined&&projectId!==project)return;
+  for(const group of groups)pendingRevalidation.delete(group);
+  invalidateReadSnapshots(groups,projectId);
+}
+
+export function readSnapshot<T>(snapshot:ReadSnapshot,read:(signal:AbortSignal)=>Promise<T>,signal:AbortSignal):Promise<{value:T;source:'cache'|'network'}>{
+  signal.throwIfAborted();
+  if(!pendingRevalidation.has(snapshot.group)){
+    const cached=readCachedSnapshot<T>(snapshot);
+    if(cached!==undefined)return Promise.resolve({value:cached,source:'cache'});
+  }
+  return refreshReadSnapshot(snapshot,read,signal).then(value=>({value,source:'network' as const}));
+}
+
 export async function refreshReadSnapshot<T>(
   snapshot:ReadSnapshot,read:(signal:AbortSignal)=>Promise<T>,signal:AbortSignal,
 ):Promise<T>{
@@ -51,9 +79,11 @@ export async function refreshReadSnapshot<T>(
     const promise=Promise.resolve().then(()=>read(controller.signal)).then(value=>{
       controller.signal.throwIfAborted();
       if(flights.get(key)?.controller===controller){
-        entries.delete(key);
-        entries.set(key,{group:snapshot.group,expires:Date.now()+snapshot.ttlMs,value:structuredClone(value)});
-        while(entries.size>capacity)entries.delete(entries.keys().next().value!);
+        if(!pendingRevalidation.has(snapshot.group)){
+          entries.delete(key);
+          entries.set(key,{group:snapshot.group,expires:Date.now()+snapshot.ttlMs,value:structuredClone(value)});
+          while(entries.size>capacity)entries.delete(entries.keys().next().value!);
+        }
       }
       return value;
     }).finally(()=>{

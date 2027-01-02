@@ -21,6 +21,7 @@ const advanced=ref(preference('workspace-navigation-advanced')),collapsed=ref(pr
 const version=ref('');
 const projectId=computed(()=>String(route.params.projectId||store.projects[0]?.id||''));
 const sampleLibrary=computed(()=>route.name==='materials'||route.name==='public-negative-pool');
+const positiveSamples=computed(()=>route.name==='materials'&&route.query.sample_kind==='positive');
 const negativeSamples=computed(()=>route.name==='public-negative-pool'||route.query.sample_kind==='negative');
 const immersive=computed(()=>route.meta.immersive===true);
 const projectAllowed=computed(()=>!route.params.projectId||store.projects.some(project=>project.id===route.params.projectId));
@@ -358,7 +359,7 @@ onBeforeUnmount(()=>{
    <div v-if="projectAllowed&&!store.invalidated" :inert="store.checking">
    <nav v-if="sampleLibrary" class="sample-library-tabs" aria-label="素材库样本分类">
     <router-link :to="positiveSamplesHref" custom v-slot="{href,navigate}">
-     <a :href="href" :aria-current="negativeSamples?undefined:'page'" @click="navigate">正样本</a>
+     <a :href="href" :aria-current="positiveSamples?'page':undefined" @click="navigate">正样本</a>
     </router-link>
     <router-link :to="publicSamplesHref" custom v-slot="{href,navigate}">
      <a :href="href" :aria-current="negativeSamples?'page':undefined" @click="openPublicSamples($event,navigate)">负样本</a>

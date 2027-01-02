@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {readCachedSnapshot,refreshReadSnapshot,type ReadSnapshot} from './workspace-read-cache';
+import {readSnapshot,type ReadSnapshot} from './workspace-read-cache';
 import NegativeCategorySelect from '../components/NegativeCategorySelect.vue';
 import {ElMessageBox} from 'element-plus';
 import {computed,onBeforeUnmount,ref,watch} from 'vue';
@@ -165,14 +165,19 @@ async function run(action:()=>Promise<void>){
 async function fetchCategories(signal:AbortSignal=controller.signal){
  categoryBusy.value=true;
  try{
-  const result=await request<{items?:Category[];category_revision?:string;category_operations_supported?:boolean}>(base+'/categories',{signal});
-  if(!Array.isArray(result.items))throw new Error('负样本分类响应格式无效');
-  categories.value=result.items;categoryError.value='';
+  const snapshot:ReadSnapshot={projectId,group:'negative-pool',identity:'categories-catalog',ttlMs:30_000};
+  const loaded=await readSnapshot(snapshot,requestSignal=>request<{items?:Category[];category_revision?:string;category_operations_supported?:boolean}>(base+'/categories',{signal:requestSignal}).then(result=>{
+   if(!Array.isArray(result.items))throw new Error('负样本分类响应格式无效');
+   return result;
+  }),signal);
+  const result=loaded.value;
+  if(signal.aborted)return;
+  categories.value=result.items||[];categoryError.value='';
   categoryRevision.value=result.category_operations_supported ? result.category_revision||'' : '';
  }catch(error){
   if(!signal.aborted)categoryError.value=error instanceof Error?error.message:'分类读取失败';
   throw error;
- }finally{categoryBusy.value=false}
+ }finally{if(!signal.aborted)categoryBusy.value=false}
 }
 function clearFilter(field:'query'|'review'){
  applied.value={...applied.value,[field]:''};
@@ -234,14 +239,11 @@ async function loadRows(signal:AbortSignal,pageNumber=page.value,requestedSize=p
  const snapshot:ReadSnapshot={projectId,group:'negative-pool',
   identity:JSON.stringify([filter,pageNumber,requestedSize]),ttlMs:30_000};
  const read=(requestSignal:AbortSignal)=>readRows(requestSignal,pageNumber,requestedSize);
- if(!catalog.value&&!loaded.value){
-  const cached=readCachedSnapshot<Awaited<ReturnType<typeof readRows>>>(snapshot);
-  if(cached?.page===pageNumber){
-   rows.value=cached.items;total.value=cached.total;totalPages.value=cached.totalPages;
-   hasNext.value=cached.hasNext;loaded.value=true;
-  }
- }
- const value=await (catalog.value?read(signal):refreshReadSnapshot(snapshot,read,signal));
+ let hasStoredSelection=false;
+ if(selectionKey&&!catalog.value)try{hasStoredSelection=sessionStorage.getItem(selectionKey+':'+filter)!==null}catch{hasStoredSelection=true}
+ const requiresAuthority=catalog.value||initialSelectionPending||!!activeTransferId||selected.value.length>0||hasStoredSelection||!!selectionScope?.revision||confirmation.value!==null||!!pending.value||filteredRemovalOpen.value;
+ const loadedResult=requiresAuthority?{value:await read(signal),source:'network' as const}:await readSnapshot(snapshot,read,signal);
+ const value=loadedResult.value;const fromCache=loadedResult.source==='cache';
  if(signal.aborted)return;
  if(catalog.value&&initialSelectionPending){
   initialSelectionPending=false;
@@ -260,7 +262,7 @@ async function loadRows(signal:AbortSignal,pageNumber=page.value,requestedSize=p
    }
   }
  }
- if(!catalog.value&&(!selectionScope||selectionScope.filter!==filter||selectionScope.revision!==value.revisionKey)){
+ if(!catalog.value&&!fromCache&&(!selectionScope||selectionScope.filter!==filter||selectionScope.revision!==value.revisionKey)){
   let nextSelection:string[]=[];
   if(initialSelectionPending){
    initialSelectionPending=false;

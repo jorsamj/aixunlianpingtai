@@ -783,7 +783,9 @@ test('material library switches between the positive and negative sample tabs',a
  await positive.click();
  await expect(page).toHaveURL(/sample_kind=positive/);
  await expect(positive).toHaveAttribute('aria-current','page');
- await expect(page.getByRole('tab',{name:'正样本',exact:true})).toHaveAttribute('aria-selected','true');
+ await expect(page.getByRole('tab',{name:'正样本',exact:true})).toHaveCount(0);
+ await expect(page.locator('.material-scope-bar')).toContainText('当前范围：正样本');
+ await expect(page.getByRole('tab',{name:'全部',exact:true})).toBeVisible();
  await page.setViewportSize({width:390,height:844});
  await expect(positive).toBeInViewport({ratio:1});
  await expect(negative).toBeInViewport({ratio:1});

@@ -3,6 +3,7 @@ import {computed,nextTick,onBeforeUnmount,onMounted,ref} from 'vue';
 import {Document, UploadFilled} from '@element-plus/icons-vue';
 import {useRoute,useRouter} from 'vue-router';
 import ZipImportReview from './ZipImportReview.vue';
+import {completeReadSnapshotRevalidation} from './workspace-read-cache';
 import {useWorkspace} from './main';
 import {projectLabels} from '../api/upload-batches';
 import {mountUppyZipAdapter,type ZipUploadControls,type ZipUploadFile} from '../../../static/modules/uppy-zip-adapter.js';
@@ -113,6 +114,9 @@ function syncJobs(){
     const current=snapshot?.jobs.find(job=>job.id===detailJob.value?.id);
     if(current)detailJob.value={...detailJob.value,...current};
   }
+  const activeJob=jobs.value.some(job=>['uploading','paused','merging','validating','selecting','queued','waiting','running','unknown'].includes(String(job.status||'').toLowerCase()));
+  if(!activeJob&&jobs.value.some(job=>['done','failed','cancelled'].includes(String(job.status||'').toLowerCase())))
+    completeReadSnapshotRevalidation(['materials','negative-pool'],projectId);
 }
 function uploadSync(job:ZipJob){
   const local=bySession.value.get(job.upload_id||job.id)?.phase;

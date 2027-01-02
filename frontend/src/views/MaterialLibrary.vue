@@ -7,7 +7,7 @@ import type {MaterialContext,MaterialRow,MaterialFilters,MaterialDetail,Material
 import {materialsApi,type AnnotationCounts} from '../api/materials';
 import {getReviewLabels,type ReviewLabel} from '../api/ai-review';
 import {useReadScope} from '../composables/useReadScope';
-import {readCachedSnapshot,refreshReadSnapshot,type ReadSnapshot} from '../app/workspace-read-cache';
+import {readSnapshot,refreshReadSnapshot,type ReadSnapshot} from '../app/workspace-read-cache';
 import {useMaterialDelete} from '../composables/useMaterialDelete';
 import {confirmMaterialSelection,validMaterialRevision} from '../app/material-selection';
 import {storageSourcesUrl,type StorageSource} from '../app/storage-management';
@@ -30,6 +30,18 @@ const api=materialsApi(props.context),reads=useReadScope(props.context);
 const saved=props.context.memory.materials;
 let scrollToRestore=props.restoreScroll||0;
 const tabs=[['all','全部素材'],['positive','正样本'],['negative','负样本'],['unannotated','待标注'],['needs_review','待审核'],['annotated','已标注'],['unprocessed','未检查'],['processed','已处理']] as const;
+const statusTabs=[['all','全部'],['unannotated','待标注'],['needs_review','待审核'],['annotated','已标注'],['unprocessed','未检查'],['processed','已处理']] as const;
+const scopeStatusTabs:Record<'all'|'positive'|'negative',readonly string[]>={
+ all:['all','unannotated','needs_review','annotated','unprocessed','processed'],
+ positive:['all','unprocessed','processed'],
+ negative:['all','unprocessed','processed'],
+};
+function statusFromFilters(value:Partial<MaterialFilters>|undefined):MaterialTab{
+ if(value?.processing_status==='processed')return 'processed';
+ if(value?.processing_status==='unprocessed')return 'unprocessed';
+ if(value?.annotation_state==='unannotated'||value?.annotation_state==='needs_review'||value?.annotation_state==='annotated')return value.annotation_state;
+ return 'all';
+}
 const status:Record<string,string>={unannotated:'待标注',annotated:'已标注',confirmed_empty:'已确认无目标',partial:'标注范围不完整',needs_review:'待审核'};
 const quality:Record<string,string>={pending_decision:'未检查',processed:'已处理',issue:'有问题'};
 const annotationTones:Partial<Record<string,StatusTone>>={unannotated:'pending',annotated:'success',confirmed_empty:'success',partial:'warning',needs_review:'warning'};
@@ -41,8 +53,8 @@ function tabFrom(value:Partial<MaterialFilters>|undefined):MaterialTab{
   if(value?.annotation_state==='unannotated'||value?.annotation_state==='needs_review'||value?.annotation_state==='annotated')return value.annotation_state;
   return 'all';
 }
-function tabFilters(key:MaterialTab,base:MaterialFilters):MaterialFilters{
-  const result={...base,annotation_state:'',sample_kind:'',processing_status:''};
+function tabFilters(key:MaterialTab,base:MaterialFilters,preserveSampleKind=false):MaterialFilters{
+  const result={...base,annotation_state:'',sample_kind:preserveSampleKind?base.sample_kind||'':'',processing_status:''};
   if(key==='positive'||key==='negative')result.sample_kind=key;
   if(key==='unannotated'||key==='needs_review'||key==='annotated')result.annotation_state=key;
   if(key==='unprocessed'||key==='processed')result.processing_status=key;
@@ -51,10 +63,25 @@ function tabFilters(key:MaterialTab,base:MaterialFilters):MaterialFilters{
 const savedFilters:Partial<MaterialFilters>=saved?.filters||{};
 const initial={...defaults,...savedFilters,labels:[...new Set([...(savedFilters.labels||[]),...(savedFilters.label?.trim()?[savedFilters.label.trim()]:[])])]};
 delete initial.label;
-const initialTab=saved?.tab&&tabs.some(([key])=>key===saved.tab)?saved.tab:tabFrom(saved?.filters??initial);
+const initialTab=props.standalone?statusFromFilters(saved?.filters??initial):(saved?.tab&&tabs.some(([key])=>key===saved.tab)?saved.tab:tabFrom(saved?.filters??initial));
 const tab=ref<MaterialTab>(initialTab);
 const filters=reactive<MaterialFilters>(initial);
 const applied=reactive<MaterialFilters>({...filters,labels:[...(filters.labels||[])]});
+const sampleScope=computed<'all'|'positive'|'negative'>(()=>applied.sample_kind==='positive'?'positive':applied.sample_kind==='negative'?'negative':'all');
+const visibleTabs=computed<readonly (readonly [string,string])[]>(()=>{
+ if(!props.standalone)return tabs;
+ return statusTabs.filter(([key])=>scopeStatusTabs[sampleScope.value].includes(key));
+});
+const scopeLabel=computed(()=>sampleScope.value==='positive'?'正样本':sampleScope.value==='negative'?'已确认负样本':'全部素材');
+const scopeConflict=computed(()=>{
+ if(!props.standalone)return '';
+ const state=applied.annotation_state;
+ if(sampleScope.value==='positive'&&state&&state!=='all'&&state!=='annotated')
+  return `当前链接组合了不兼容的范围：正样本仅包含正式已标注且有目标框的素材，不能同时筛选“${status[state]||state}”。`;
+ if(sampleScope.value==='negative'&&state&&state!=='all'&&state!=='confirmed_empty')
+  return `当前链接组合了不兼容的范围：已确认负样本仅包含正式确认无目标的素材，不能同时筛选“${status[state]||state}”。`;
+ return '';
+});
 const filterNames:Record<keyof MaterialFilters,string>={query:'名称',label:'标签',labels:'标签',annotation_state:'标注',sample_kind:'样本类型',processing_status:'质量处理',quality_status:'质量',storage_source_id:'来源',source_batch_id:'批次',created_from:'起始日期',created_to:'截止日期',dataset_id:'数据集'};
 const filterLabels:Partial<Record<keyof MaterialFilters,Record<string,string>>>={
   annotation_state:status,sample_kind:{positive:'正样本',negative:'负样本'},
@@ -70,7 +97,13 @@ const jumpPage=ref(''),jumpError=ref('');
 const bulkReserve=ref(0);
 let bulkObserver:ResizeObserver|undefined;
 const bottomDock=ref<HTMLElement|null>(null);
-const page=ref<MaterialPage|null>(null),loadedContext=ref(''),loadedScope=ref(''),detail=ref<MaterialDetail|null>(null),drawer=ref(false),showBoxes=ref(true),history=ref<MaterialHistory|null>(null),selectionNote=ref('');
+const showBoxesKey=props.context.actorKey?`material-show-boxes:${JSON.stringify([props.context.actorKey,props.context.projectId])}`:'';
+function initialShowBoxes(){
+  if(typeof saved?.showBoxes==='boolean')return saved.showBoxes;
+  if(props.standalone&&showBoxesKey)try{const value=sessionStorage.getItem(showBoxesKey);if(value==='0')return false;if(value==='1')return true}catch{/* display-only preference */}
+  return true;
+}
+const page=ref<MaterialPage|null>(null),loadedContext=ref(''),loadedScope=ref(''),detail=ref<MaterialDetail|null>(null),drawer=ref(false),showBoxes=ref(initialShowBoxes()),history=ref<MaterialHistory|null>(null),selectionNote=ref('');
 const annotationCounts=ref<AnnotationCounts|null>(null);
 let countsKey='';
 const filteredAll=ref(saved?.filteredAll===true),excluded=ref<string[]>(Array.isArray(saved?.excludedItems)?saved.excludedItems.filter((id:unknown)=>typeof id==='string'):[]);
@@ -124,9 +157,10 @@ const pageButtons=computed<(number|null)[]>(()=>{
 });
 const appliedBadges=computed(()=>{
   const result:{key:keyof MaterialFilters;name:string;label:string;value?:string}[]=[];
-  const tabScope=tabFilters(tab.value,defaults);
+  const tabScope=tabFilters(tab.value,defaults,props.standalone);
   for(const [key,name] of Object.entries(filterNames) as [keyof MaterialFilters,string][]){
     if(key==='label')continue;
+    if(key==='sample_kind'&&props.standalone)continue;
     if(key==='labels'){
       for(const value of applied.labels||[])if(value.trim())result.push({key,name,label:labelName(value),value});
       continue;
@@ -150,8 +184,23 @@ const labelOptions=computed(()=>{
   for(const code of filters.labels||[])if(!rows.some(row=>row.code===code))rows.push({code,label:code});
   return rows;
 });
+const labelSearch=ref('');
+const filteredLabelOptions=computed(()=>{
+  const term=labelSearch.value.trim().toLocaleLowerCase();
+  return term?labelOptions.value.filter(row=>row.label.toLocaleLowerCase().includes(term)||row.code.toLocaleLowerCase().includes(term)):labelOptions.value;
+});
 function labelName(code:string){return labelOptions.value.find(row=>row.code===code)?.label||code}
 function removeDraftLabel(code:string){filters.labels=(filters.labels||[]).filter(value=>value!==code)}
+function reloadLabels(){
+  const snapshot:ReadSnapshot={projectId:props.context.projectId,group:'materials',identity:'labels-catalog',ttlMs:30_000};
+  void reads.run('labels',signal=>refreshReadSnapshot(snapshot,requestSignal=>getReviewLabels(props.context.projectId,requestSignal),signal).then(value=>({value})),result=>{labelChoices.value=result.value});
+}
+function toggleDraftLabel(code:string){
+  const current=filters.labels||[];
+  filters.labels=current.includes(code)?current.filter(value=>value!==code):[...current,code];
+}
+const filterTrigger=ref<{focus:()=>void}|null>(null);
+function closeFilters(){filterOpen.value=false;void nextTick(()=>filterTrigger.value?.focus())}
 const negativeAvailable=computed(()=>!filteredAll.value&&selected.value.length>0&&selected.value.length<=200);
 
 function readerQuery(){
@@ -214,18 +263,28 @@ function remember(){
     filters:{...applied},page:number.value,layout:layout.value,density:density.value,selectedItems:selected.value,detailId:props.standalone?detailId.value:undefined,
     tab:tab.value,filteredAll:filteredAll.value,excludedItems:[...excluded.value],resultTotal:contextKey()===loadedContext.value?page.value?.total:undefined,
     selectionRevision:filteredAll.value?selectionRevision.value:undefined,explicitRevision:explicitRevision.value,restoredExplicit,
+    showBoxes:showBoxes.value,
   };
 }
+watch(showBoxes,value=>{
+  if(!props.standalone||!showBoxesKey)return;
+  try{sessionStorage.setItem(showBoxesKey,value?'1':'0')}catch{/* display-only preference */}
+  remember();
+});
 function resetDetail(){detailId.value='';pendingDetail.value=null;detailTab.value='annotation';reads.cancel('detail');reads.cancel('history');drawer.value=false;detail.value=null;history.value=null;historyAlgorithm.value='';historyAlgorithms.value=[];}
 function close(){resetDetail();remember();}
-function contextKey(){return JSON.stringify([applied,number.value]);}
-function load(clamp=false,refreshCounts=false,verifyDeleteSurvivors=false){
+function contextKey(){return JSON.stringify([{...applied,labels:[...(applied.labels||[])].sort()},number.value]);}
+function load(clamp=false,refreshCounts=false,verifyDeleteSurvivors=false,force=false){
   const countsFilter={...applied,labels:[...(applied.labels||[])]};
   const newCountsKey=JSON.stringify(countsFilter);
   if(refreshCounts||countsKey!==newCountsKey){
     countsKey=newCountsKey;
-    annotationCounts.value=null;
-    void reads.run('annotationCounts',signal=>api.annotationCounts(countsFilter,signal),value=>{annotationCounts.value=value});
+    if(refreshCounts)annotationCounts.value=null;
+    const countsSnapshot:ReadSnapshot={projectId:props.context.projectId,group:'materials',identity:'annotation-counts:'+newCountsKey,ttlMs:30_000};
+    const countsRead=refreshCounts
+      ?(signal:AbortSignal)=>refreshReadSnapshot(countsSnapshot,requestSignal=>api.annotationCounts(countsFilter,requestSignal),signal).then(value=>({value,source:'network' as const}))
+      :(signal:AbortSignal)=>readSnapshot(countsSnapshot,requestSignal=>api.annotationCounts(countsFilter,requestSignal),signal);
+    void reads.run('annotationCounts',countsRead,result=>{annotationCounts.value=result.value});
   }
   remember();
   const key=contextKey();
@@ -236,19 +295,13 @@ function load(clamp=false,refreshCounts=false,verifyDeleteSurvivors=false){
   const filter={...applied,labels:[...(applied.labels||[])]},requestedPage=number.value;
   const snapshot:ReadSnapshot={projectId:props.context.projectId,group:'materials',
     identity:key,ttlMs:30_000};
-  if(!page.value&&!filteredAll.value){
-    const cached=readCachedSnapshot<MaterialPage>(snapshot);
-    if(cached?.page===requestedPage){
-      page.value=cached;
-      if(scrollToRestore){
-        const top=scrollToRestore;
-        scrollToRestore=0;
-        void nextTick(()=>window.requestAnimationFrame(()=>window.scrollTo({top,behavior:'instant'})));
-      }
-    }
-  }
+  const requiresAuthority=force||refreshCounts||verifyDeleteSurvivors||
+    (props.standalone&&(previousSelection.length>0||filteredAll.value||!!deletePending.value));
   return reads.run('materials',async signal=>{
-    const value=await refreshReadSnapshot(snapshot,requestSignal=>read(filter,requestedPage,requestSignal),signal);
+    const loaded=requiresAuthority
+      ?await refreshReadSnapshot(snapshot,requestSignal=>read(filter,requestedPage,requestSignal),signal).then(value=>({value,source:'network' as const}))
+      :await readSnapshot(snapshot,requestSignal=>read(filter,requestedPage,requestSignal),signal);
+    const value=loaded.value;
     let verified=false;
     const revision=value.repository_revision;
     if(props.standalone&&previousSelection.length&&validMaterialRevision(revision)&&
@@ -289,20 +342,56 @@ function load(clamp=false,refreshCounts=false,verifyDeleteSurvivors=false){
     }
   });
 }
-function refresh(){return load(false,true);}
+function refresh(){return load(false,true,false,true);}
 function syncTab(){
-  const next=tabFilters(tab.value,filters);
+  const next=tabFilters(tab.value,filters,props.standalone);
   filters.annotation_state=next.annotation_state;filters.sample_kind=next.sample_kind;filters.processing_status=next.processing_status;
 }
 function syncAppliedTab(){
-  const next=tabFilters(tab.value,applied);
+  const next=tabFilters(tab.value,applied,props.standalone);
   applied.annotation_state=next.annotation_state;applied.sample_kind=next.sample_kind;applied.processing_status=next.processing_status;
 }
 function setTab(next:MaterialTab){
+  if(!props.standalone&&(next==='positive'||next==='negative')){
+    setSampleScope(next);
+    return;
+  }
   if(tab.value===next)return;
   tab.value=next;
   syncTab();
   syncAppliedTab();
+  number.value=1;
+  resetDetail();
+  clearSelectionScope();
+  remember();
+  void load();
+}
+function setSampleScope(next:'all'|'positive'|'negative'){
+  const kind=next==='all'?'':next;
+  const nextStatus=statusFromFilters(applied);
+  const allowed=scopeStatusTabs[next].includes(nextStatus)?nextStatus:'all';
+  filters.sample_kind=kind;
+  applied.sample_kind=kind;
+  if(props.standalone){
+    tab.value=allowed;
+    const next2=tabFilters(allowed,filters,true), nextApplied=tabFilters(allowed,applied,true);
+    filters.annotation_state=next2.annotation_state;
+    applied.annotation_state=nextApplied.annotation_state;
+  }else{
+    tab.value=next;
+    syncTab();syncAppliedTab();
+  }
+  number.value=1;
+  resetDetail();
+  clearSelectionScope();
+  remember();
+  void load();
+}
+function resetScopeStatus(){
+  if(!props.standalone)return;
+  tab.value='all';
+  filters.annotation_state='';
+  applied.annotation_state='';
   number.value=1;
   resetDetail();
   clearSelectionScope();
@@ -340,8 +429,7 @@ async function resetFilters(){
 function cancelFilters(){
   Object.assign(filters,applied);
   filters.labels=[...(applied.labels||[])];
-  filterOpen.value=false;
-  filterSearch.value?.focus();
+  closeFilters();
 }
 async function removeFilter(key:keyof MaterialFilters,value?:string){
   const next:MaterialFilters={...applied};
@@ -641,22 +729,38 @@ watch([hasSelection,()=>page.value?.items.length,layout,density],async()=>{await
 onMounted(()=>{
   window.addEventListener('keydown',detailShortcut,true);
   void load(true);
-  void reads.run('labels',signal=>getReviewLabels(props.context.projectId,signal),value=>{labelChoices.value=value});
-  void reads.run('sources',signal=>props.context.get<{items:StorageSource[]}>(storageSourcesUrl,{signal}).then(value=>{
+  const labelsSnapshot:ReadSnapshot={projectId:props.context.projectId,group:'materials',identity:'labels-catalog',ttlMs:30_000};
+  const sourcesSnapshot:ReadSnapshot={projectId:props.context.projectId,group:'materials',identity:'storage-sources-catalog',ttlMs:30_000};
+  const datasetsSnapshot:ReadSnapshot={projectId:props.context.projectId,group:'materials',identity:'datasets-catalog',ttlMs:30_000};
+  void reads.run('labels',signal=>readSnapshot(labelsSnapshot,requestSignal=>getReviewLabels(props.context.projectId,requestSignal),signal),result=>{labelChoices.value=result.value});
+  void reads.run('sources',signal=>readSnapshot(sourcesSnapshot,requestSignal=>props.context.get<{items:StorageSource[]}>(storageSourcesUrl,{signal:requestSignal}).then(value=>{
     if(!Array.isArray(value.items))throw new Error('存储来源响应无效');
     return value.items;
-  }),value=>{sources.value=value});
-  void reads.run('datasets',signal=>props.context.get<{ok:boolean;project_id:string;items:{id:string;name:string}[]}>(
-    `/api/projects/${encodeURIComponent(props.context.projectId)}/datasets?directory_only=true`,{signal}).then(value=>{
+  }),signal),result=>{sources.value=result.value});
+  void reads.run('datasets',signal=>readSnapshot(datasetsSnapshot,requestSignal=>props.context.get<{ok:boolean;project_id:string;items:{id:string;name:string}[]}>(
+    `/api/projects/${encodeURIComponent(props.context.projectId)}/datasets?directory_only=true`,{signal:requestSignal}).then(value=>{
     if(value.ok!==true||value.project_id!==props.context.projectId||!Array.isArray(value.items))throw new Error('数据集目录响应无效');
     return value.items;
-  }),value=>{datasets.value=value});
+  }),signal),result=>{datasets.value=result.value});
   if(props.standalone&&props.deleteEnabled)void deletion.recover();
   if(detailId.value)open(detailId.value);
   void nextTick(observeBulkBar);
 });
 onBeforeUnmount(()=>{window.removeEventListener('keydown',detailShortcut,true);window.clearTimeout(queryTimer);bulkObserver?.disconnect()});
-defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUploadedSelection,setTab});
+function applyRouteState(next:Partial<MaterialFilters>,pageNumber:number){
+  const normalized={...defaults,...next,labels:[...new Set([...(next.labels||[]),...(next.label?.trim()?[next.label.trim()]:[])])]};
+  delete (normalized as {label?:string}).label;
+  Object.assign(filters,normalized,{labels:[...(normalized.labels||[])]});
+  Object.assign(applied,normalized,{labels:[...(normalized.labels||[])]});
+  number.value=Math.max(1,Number.isSafeInteger(pageNumber)&&pageNumber>0?pageNumber:1);
+  tab.value=props.standalone?statusFromFilters(applied):tabFrom(applied);
+  if(!props.standalone)syncAppliedTab();
+  resetDetail();
+  clearSelectionScope();
+  remember();
+  void load();
+}
+defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUploadedSelection,setTab,setSampleScope,applyRouteState});
 </script>
 <template>
 <section class="catalog-preview material-library" :class="{'material-library-standalone':standalone,'has-bulk':standalone&&hasSelection}" :style="standalone&&hasSelection?{'--material-bulk-reserve':bulkReserve+'px'}:undefined" :aria-label="standalone?'素材库':'素材库浏览'">
@@ -669,7 +773,7 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
  </header>
  <div class="material-tab-row">
   <div class="material-tabs" role="tablist" aria-label="素材状态">
-   <button v-for="[key,label] in tabs" :key="key" type="button" role="tab" :aria-selected="tab===key" :class="{active:tab===key}" @click="setTab(key as MaterialTab)">{{ label }}</button>
+   <button v-for="[key,label] in visibleTabs" :key="key" type="button" role="tab" :aria-selected="standalone&&scopeConflict?false:tab===key" :class="{active:!scopeConflict&&tab===key}" @click="setTab(key as MaterialTab)">{{ label }}</button>
   </div>
   <div v-if="!standalone" class="material-top-actions">
    <slot name="actions" :refresh="refresh" :loading="reads.busy.materials">
@@ -690,6 +794,19 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
    </slot>
   </div>
  </div>
+ <div v-if="standalone" class="material-scope-bar" role="status" aria-live="polite">
+  <span>当前范围：<strong>{{scopeLabel}}</strong></span>
+  <small v-if="sampleScope==='positive'">仅正式已标注且有目标框的素材</small>
+  <small v-else-if="sampleScope==='negative'">仅正式已确认无目标的素材，不等同于项目公共负样本池成员</small>
+  <small v-else>未限制样本类型，包含待标注、待审核和未分类素材</small>
+  <el-button v-if="sampleScope!=='all'" class="workspace-action-ghost material-scope-all" @click="setSampleScope('all')">查看全部素材</el-button>
+ </div>
+ <el-alert v-if="scopeConflict" class="material-scope-conflict" type="warning" :closable="false" :title="scopeConflict">
+  <div class="material-scope-conflict-actions">
+   <el-button size="small" @click="resetScopeStatus">恢复为当前范围全部</el-button>
+   <el-button size="small" class="workspace-action-ghost" @click="setSampleScope('all')">查看全部素材</el-button>
+  </div>
+ </el-alert>
  <div class="material-toolbar">
   <el-input ref="filterSearch" v-model="filters.query" class="material-search" aria-label="素材名称" placeholder="搜索素材名称" :prefix-icon="Search" clearable @keydown.enter.prevent="applyImmediate('query')"/>
   <el-select v-model="filters.storage_source_id" class="material-source" aria-label="全部来源" placeholder="全部来源" clearable :value-on-clear="''">
@@ -705,21 +822,27 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
    <el-button :aria-pressed="density==='compact'" title="紧凑浏览更多素材" @click="density='compact';remember()">紧凑</el-button>
   </div>
   <el-checkbox v-model="showBoxes">显示标注框</el-checkbox>
-  <el-popover v-model:visible="filterOpen" trigger="click" placement="bottom-end" :width="360">
-   <template #reference><el-button class="filter-trigger"><el-icon><Filter/></el-icon>筛选<span v-if="filterCount" class="filter-count">{{ filterCount }}</span></el-button></template>
-   <form class="filter-popover" aria-label="筛选条件" @submit.prevent="search">
+  <el-popover v-model:visible="filterOpen" trigger="click" placement="bottom-end" :width="380">
+   <template #reference><el-button ref="filterTrigger" class="filter-trigger"><el-icon><Filter/></el-icon>筛选<span v-if="filterCount" class="filter-count">{{ filterCount }}</span></el-button></template>
+   <form class="filter-popover" aria-label="筛选条件" @submit.prevent="search" @keydown.escape.stop.prevent="closeFilters">
     <h3>筛选条件</h3>
     <div class="label-filter-field">
      <span class="filter-field-label">标签</span>
-     <el-select v-model="filters.labels" class="label-picker" aria-label="标签" placeholder="搜索标签" multiple collapse-tags :max-collapse-tags="1" filterable clearable>
-      <el-option v-for="label in labelOptions" :key="label.code" :label="label.label" :value="label.code"/>
-     </el-select>
+     <el-input v-model="labelSearch" class="label-search-input" size="small" clearable placeholder="搜索标签名称或编码" aria-label="搜索标签"/>
+     <p v-if="reads.errors.labels" class="label-load-error" role="alert">标签目录读取失败：{{reads.errors.labels}}。其他筛选仍可使用。<el-button link size="small" @click="reloadLabels">重试读取标签</el-button></p>
+     <p v-else-if="!labelOptions.length" class="label-empty-note">暂无标签目录；已选标签仍会保留。</p>
+     <p v-else-if="!filteredLabelOptions.length" class="label-empty-note">没有匹配的标签；已选标签仍会保留。</p>
+     <div v-if="filteredLabelOptions.length" class="label-chip-list" role="group" aria-label="可选标签">
+      <button v-for="row in filteredLabelOptions" :key="row.code" type="button" class="label-filter-chip" :class="{selected:(filters.labels||[]).includes(row.code)}" :aria-pressed="(filters.labels||[]).includes(row.code)" :title="row.label" @click="toggleDraftLabel(row.code)">
+       <span>{{ row.label }}</span><small v-if="row.label!==row.code">{{ row.code }}</small>
+      </button>
+     </div>
      <div v-if="filters.labels?.length" class="selected-labels" role="group" aria-label="已选标签">
       <span v-for="code in filters.labels" :key="code" class="selected-label">
        <span class="selected-label-text" :title="labelName(code)">{{ labelName(code) }}</span>
        <button type="button" class="selected-label-remove" :aria-label="`取消标签 ${labelName(code)}`" @click="removeDraftLabel(code)"><Close aria-hidden="true"/></button>
       </span>
-      <el-button class="workspace-action-ghost label-clear" @click="filters.labels=[]">清空</el-button>
+      <el-button type="button" class="workspace-action-ghost label-clear" @click="filters.labels=[]">清空</el-button>
      </div>
     </div>
     <label>导入批次<input v-model="filters.source_batch_id" class="native-input" placeholder="输入 ZIP 或导入批次编号" aria-label="导入批次"/></label>
@@ -1117,4 +1240,20 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
 @media(max-width:1180px){.material-list-head{display:none}.material-list-row{grid-template-columns:28px minmax(150px,1.4fr) 104px minmax(84px,.9fr) 140px}.material-list-row>:nth-child(4),.material-list-row>:nth-child(6){display:none}.material-list-row>:last-child{grid-column:5}}
 @media(max-width:980px){.detail-overview{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:760px){.detail-media{--material-canvas-height:clamp(180px,38dvh,340px)}.material-search{max-width:none;flex-basis:100%}.material-source{width:auto;flex:1 1 140px}.material-bottom-dock.docked{bottom:8px;padding:8px}.page-jump{padding-inline-start:0;border-inline-start:0}.material-results.grid.density-large,.material-results.grid.density-standard,.material-results.grid.density-compact{--material-card-min:142px}}
+
+.material-scope-bar{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px;margin:0 0 10px;padding:8px 12px;border:1px solid var(--ui-border-soft);border-radius:var(--ui-radius-control);background:var(--ui-field-bg);font-size:13px;color:var(--ui-text-secondary)}
+.material-scope-bar strong{color:var(--ui-text)}
+.material-scope-bar small{font-size:12px;color:var(--workspace-muted)}
+.material-scope-all{--workspace-action-height:28px;margin-inline-start:auto;font-size:12px}
+.material-scope-conflict{margin:0 0 10px}
+.material-scope-conflict-actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.label-search-input{width:100%}
+.label-chip-list{display:flex;flex-wrap:wrap;gap:6px;max-height:190px;overflow:auto;padding:2px;border:1px solid var(--ui-border-soft);border-radius:var(--ui-radius-control);background:var(--ui-field-bg)}
+.label-filter-chip{display:inline-flex;align-items:center;gap:4px;max-width:100%;min-height:28px;padding:3px 10px;border:1px solid var(--ui-border);border-radius:14px;background:var(--ui-surface);color:var(--ui-text-secondary);font:inherit;font-size:12px;cursor:pointer;overflow-wrap:anywhere}
+.label-filter-chip small{font-size:10px;color:var(--workspace-muted)}
+.label-filter-chip:hover{border-color:var(--ui-control-hover-border);background:var(--ui-action-neutral-hover)}
+.label-filter-chip.selected{border-color:var(--ui-primary);background:var(--ui-primary-soft);color:var(--ui-primary-strong);font-weight:600}
+.label-filter-chip:focus-visible{outline:2px solid var(--ui-focus);outline-offset:2px}
+.label-empty-note,.label-load-error{margin:0;font-size:12px;line-height:1.55;color:var(--workspace-muted)}
+.label-load-error{color:var(--ui-danger)}
 </style>
