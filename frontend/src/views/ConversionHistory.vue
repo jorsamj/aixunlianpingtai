@@ -496,7 +496,7 @@ onBeforeUnmount(()=>{document.removeEventListener('keydown',onDocumentKeydown);a
 .conversion-imports .table-wrap{overflow-x:auto;margin-bottom:10px}
 .conversion-weights{margin:0 0 10px}
 .history-filters{display:flex;flex-wrap:wrap;align-items:flex-end;gap:8px;padding:10px 12px;margin-bottom:10px;border-radius:var(--ui-radius-panel)}
-.history-filter-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(108px,1fr));gap:8px;flex:1 1 520px;min-width:0}
+.history-filter-fields{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;flex:1 1 520px;min-width:0}
 .history-filter-fields .el-input,.history-filter-fields .el-select{min-width:0;width:100%}
 .history-filter-dates{display:flex;align-items:center;gap:8px;grid-column:1/-1;width:100%;max-width:420px;min-width:0}
 .history-filter-dates .el-input{flex:1 1 0;min-width:0}
@@ -505,6 +505,7 @@ onBeforeUnmount(()=>{document.removeEventListener('keydown',onDocumentKeydown);a
 .history-filter-actions{display:flex;align-items:center;gap:6px;flex:0 0 auto;flex-wrap:nowrap}
 .history-filter-actions .el-button{margin:0}
 @media(max-width:760px){.history-filter-actions{flex-wrap:wrap}}
+@media(max-width:700px){.history-filter-fields{grid-template-columns:repeat(auto-fit,minmax(108px,1fr))}}
 .conversion-progress-cell{display:flex;align-items:center;gap:8px;min-width:0}
 .conversion-progress-cell :deep(.el-progress){flex:1;min-width:40px}
 .conversion-progress-cell span{flex:none;min-width:34px;text-align:right;font-size:12px;font-variant-numeric:tabular-nums;color:var(--ui-text)}
