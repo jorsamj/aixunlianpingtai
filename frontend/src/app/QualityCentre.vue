@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {computed,defineAsyncComponent,nextTick,onMounted,ref,watch} from 'vue';
 import {useRoute,useRouter,type LocationQueryRaw} from 'vue-router';
-import {Edit} from '@element-plus/icons-vue';
+import {Brush,Collection,Cpu,DataAnalysis,Edit,View} from '@element-plus/icons-vue';
 import QualityCheckChart from './QualityCheckChart.vue';
 import SmartAudit from './SmartAudit.vue';
 import TaskStatusTag from '../components/TaskStatusTag.vue';
@@ -324,13 +324,21 @@ onMounted(()=>{
   <section class="quality-centre">
     <header>
       <h2>标注与训练质量</h2>
-      <div class="actions">
-        <router-link :to="{name:'labels',params,query:{back:currentBack}}">标签审计</router-link>
-        <router-link :to="{name:'native-cleaning',params,query:{back:currentBack}}">清洗与治理</router-link>
-        <a :href="legacyAdvancedHref">高级评测</a>
-        <router-link :to="{name:'mother-model-evaluation',params,query:{back:currentBack}}">母模型评测</router-link>
-        <router-link :to="{name:'scenario-validation',params,query:{back:currentBack}}">场景实测任务</router-link>
-      </div>
+      <nav class="quality-actions" aria-label="质量中心操作">
+        <router-link :to="{name:'labels',params,query:{back:currentBack}}" custom v-slot="{href,navigate}">
+          <el-button tag="a" class="workspace-action-soft quality-action" :href="href" @click="navigate"><el-icon><Collection/></el-icon><span>标签审计</span></el-button>
+        </router-link>
+        <router-link :to="{name:'native-cleaning',params,query:{back:currentBack}}" custom v-slot="{href,navigate}">
+          <el-button tag="a" class="workspace-action-secondary quality-action" :href="href" @click="navigate"><el-icon><Brush/></el-icon><span>清洗与治理</span></el-button>
+        </router-link>
+        <el-button tag="a" class="workspace-action-ghost quality-action" :href="legacyAdvancedHref"><el-icon><DataAnalysis/></el-icon><span>高级评测</span></el-button>
+        <router-link :to="{name:'mother-model-evaluation',params,query:{back:currentBack}}" custom v-slot="{href,navigate}">
+          <el-button tag="a" class="workspace-action-ghost quality-action" :href="href" @click="navigate"><el-icon><Cpu/></el-icon><span>母模型评测</span></el-button>
+        </router-link>
+        <router-link :to="{name:'scenario-validation',params,query:{back:currentBack}}" custom v-slot="{href,navigate}">
+          <el-button tag="a" class="workspace-action-ghost quality-action" :href="href" @click="navigate"><el-icon><View/></el-icon><span>场景实测任务</span></el-button>
+        </router-link>
+      </nav>
     </header>
     <el-tabs :model-value="tab" @tab-change="switchTab">
       <el-tab-pane name="overview" label="质量概览">
@@ -478,7 +486,11 @@ onMounted(()=>{
 <style scoped>
 .quality-centre {display:grid;gap:14px;min-width:0}
 .quality-centre header,.actions,.tools {display:flex;gap:12px;align-items:center;flex-wrap:wrap}
-.quality-centre header {justify-content:space-between}
+.quality-centre header {justify-content:space-between;align-items:center;gap:12px 20px}
+.quality-actions{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:8px;min-width:0}
+.quality-action{--workspace-action-height:34px;min-height:34px;margin:0!important;text-decoration:none;white-space:nowrap}
+.quality-action .el-icon{font-size:15px}
+@media(max-width:760px){.quality-centre header{align-items:flex-start;flex-direction:column}.quality-actions{justify-content:flex-start;width:100%}}
 .quality-centre h2,.quality-centre h3 {margin:0}
 .tools {margin-block:12px}
 .tools .el-select {width:170px}
