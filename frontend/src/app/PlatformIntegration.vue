@@ -195,12 +195,23 @@ function adoptLegacyProposal(row:{key:string},proposal:{local_vendor_id?:string;
  mappingDraftNotice.value='已放入旧绑定草稿，尚未保存；请核对本地目录与外部平台后明确保存。';
 }
 async function restoreMappingDraft(){
- const edit=mappingEdit.value,config=publish.value?.config;
- if(!edit||!config)return;
+ const edit=mappingEdit.value;
+ if(!edit)return;
+ let latest:PublishConfigBody;
+ try{
+  latest=await request<PublishConfigBody>('/api/v64/external-publish/config',{signal:controller.signal});
+  if(latest?.ok!==true||!latest.config)throw new Error('交付映射配置响应格式无效');
+ }catch(cause){writeError.value=`重新核验最新配置失败：${browseError(cause)}`;return}
+ const config=latest.config;
  if(Number(config.mapping_revision||0)!==edit.revision){
   writeError.value='交付映射已被其他操作更新；请先重新加载最新配置并核对差异，不能静默覆盖。';
   return;
  }
+ if(edit.catalogRevision!==undefined&&latest.local_catalog?.revision!==edit.catalogRevision){
+  writeError.value='本地厂商芯片字典已变化；请先重新加载最新配置并核对差异，不能静默覆盖。';
+  return;
+ }
+ publish.value=latest;
  const history=Array.isArray(config.mapping_history)?config.mapping_history:[];
  const previous=history.length?history[history.length-1] as {revision?:number;target_mappings?:Record<string,TargetMapping>}:null;
  const restored=previous?.target_mappings?.[edit.key];
@@ -560,7 +571,7 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
      <el-table-column label="畅联云算力环境" min-width="170"><template #default="{row}">{{ row.platform }}<small v-if="row.chip">固定芯片编码 {{ row.chip }}</small></template></el-table-column>
      <el-table-column label="芯片绑定（本地 → 远端）" min-width="185"><template #default="{row}"><template v-if="row.chips.length"><p v-for="chip in row.chips" :key="chip.localId">{{ chip.local }} → {{ chip.remote }}</p></template><span v-else>未绑定芯片</span></template></el-table-column>
      <el-table-column label="映射诊断" min-width="150"><template #default="{row}"><el-tag v-if="row.diagnostic" :title="row.diagnostic.status" :type="row.diagnostic.status==='BOUND'?'success':row.diagnostic.status==='DISABLED'?'info':'warning'">{{ mappingStatus[row.diagnostic.status]||'状态待核对' }}</el-tag><small>{{ row.diagnostic?.reason||'未提供诊断' }}</small></template></el-table-column>
-     <el-table-column label="操作" width="230" fixed="right"><template #default="{row}"><el-button link :disabled="saving||row.vendorDisabled||!row.configured" @click="toggleMapping(row)">{{ row.enabled?'停用映射':'启用映射' }}</el-button><el-button link :disabled="saving||row.vendorDisabled" @click="editMapping(row)">编辑目标</el-button><el-button v-if="row.proposal?.status==='READY'" link :disabled="saving||row.vendorDisabled" @click="adoptLegacyProposal(row,row.proposal)">采用旧绑定</el-button></template></el-table-column>
+     <el-table-column label="操作" width="230" fixed="right"><template #default="{row}"><el-button link :disabled="saving||row.vendorDisabled||(row.isVendor&&!row.configured)" @click="toggleMapping(row)">{{ row.enabled?'停用映射':'启用映射' }}</el-button><el-button link :disabled="saving||row.vendorDisabled" @click="editMapping(row)">编辑目标</el-button><el-button v-if="row.proposal?.status==='READY'" link :disabled="saving||row.vendorDisabled" @click="adoptLegacyProposal(row,row.proposal)">采用旧绑定</el-button></template></el-table-column>
     </el-table>
     <template v-if="(publish.mapping_diagnostics?.legacy_proposals||[]).length">
      <h3>历史映射迁移建议（仅提示，不自动采用）</h3>
