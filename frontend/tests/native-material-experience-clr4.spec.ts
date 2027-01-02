@@ -58,7 +58,7 @@ test('formal material library separates sample scope from valid status tabs and 
  await page.goto('/app/#/projects/p/materials?sample_kind=positive');
  await page.setViewportSize({width:1440,height:900});
  await expect(page.getByRole('heading',{name:'素材库',exact:true}).first()).toBeVisible();
- await page.screenshot({path:'../artifacts/test-runs/CL-R4-P5/material-positive-after-1440x900.png',animations:'disabled'});
+ await page.screenshot({path:'../artifacts/test-runs/CL-R4-P5/final-02-material-positive-1440x900.png',animations:'disabled'});
  await expect(page.getByRole('tab',{name:'正样本',exact:true})).toHaveCount(0);
  await expect(page.getByRole('tab',{name:'负样本',exact:true})).toHaveCount(0);
  for(const name of ['全部','未检查','已处理'])await expect(page.getByRole('tab',{name,exact:true})).toBeVisible();
@@ -75,7 +75,7 @@ test('formal material library separates sample scope from valid status tabs and 
  await expect(page.getByRole('navigation',{name:'素材库样本分类'}).getByRole('link',{name:'正样本',exact:true})).not.toHaveAttribute('aria-current','page');
  for(const name of ['全部','待标注','待审核','已标注','未检查','已处理'])await expect(page.getByRole('tab',{name,exact:true})).toBeVisible();
  await expect.poll(()=>requests.some(url=>url.pathname==='/api/v61/projects/p/materials'&&!url.searchParams.get('sample_kind'))).toBe(true);
- await page.screenshot({path:'../artifacts/test-runs/CL-R4-P5/material-all-after-1440x900.png',animations:'disabled'});
+ await page.screenshot({path:'../artifacts/test-runs/CL-R4-P5/final-02-material-all-1440x900.png',animations:'disabled'});
 
  // Historical incompatible deep link is preserved, explained and can be normalized explicitly.
  const before=requests.length;
@@ -93,7 +93,7 @@ test('formal material library separates sample scope from valid status tabs and 
  await page.goto('/app/#/projects/p/materials?sample_kind=negative');
  await page.setViewportSize({width:1440,height:900});
  await expect(scope).toContainText('当前范围：已确认负样本');
- await page.screenshot({path:'../artifacts/test-runs/CL-R4-P5/material-negative-after-1440x900.png',animations:'disabled'});
+ await page.screenshot({path:'../artifacts/test-runs/CL-R4-P5/final-02-material-negative-1440x900.png',animations:'disabled'});
  await expect(page.getByRole('navigation',{name:'素材库样本分类'}).getByRole('link',{name:'负样本',exact:true})).toHaveAttribute('aria-current','page');
  await expect(page.getByRole('tab',{name:'待标注',exact:true})).toHaveCount(0);
  await expect.poll(()=>requests.some(url=>url.pathname==='/api/v61/projects/p/materials'&&url.searchParams.get('sample_kind')==='negative')).toBe(true);
@@ -170,7 +170,7 @@ test('records cold versus cached navigation request counts and content appearanc
  expect(firstPositiveMs).toBeGreaterThanOrEqual(280);
  expect(revisitPositiveMs).toBeLessThan(firstPositiveMs);
  expect(revisitPositiveMs).toBeLessThan(1000);
- writeFileSync('../artifacts/test-runs/CL-R4-P5/cache-performance-after.json',JSON.stringify({
+ writeFileSync('../artifacts/test-runs/CL-R4-P5/final-02-cache-performance.json',JSON.stringify({
   measuredAt:new Date().toISOString(),viewport:{width:1280,height:720},
   scenarios:{
    firstPositive:{initialMain:firstCounts.main,initialCounts:firstCounts.counts,initialLabels:firstCounts.labels,contentMs:firstPositiveMs,networkDelayMs:300},
@@ -197,7 +197,7 @@ test('label multi-select stays open, supports search/remove/clear, and keeps dra
  const selected=popover.getByRole('group',{name:'已选标签'});
  await expect(selected).toContainText('烟雾');await expect(selected).toContainText('火焰');await expect(selected).toContainText('人员');
  await page.setViewportSize({width:1440,height:900});
- await page.screenshot({path:'../artifacts/test-runs/CL-R4-P5/material-label-multiselect-after-1440x900.png',animations:'disabled'});
+ await page.screenshot({path:'../artifacts/test-runs/CL-R4-P5/final-02-material-label-multiselect-1440x900.png',animations:'disabled'});
  await selected.getByRole('button',{name:'取消标签 火焰',exact:true}).click();
  await expect(selected).not.toContainText('火焰');
  await popover.getByRole('textbox',{name:'搜索标签'}).fill('烟');

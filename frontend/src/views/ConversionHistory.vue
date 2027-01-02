@@ -373,7 +373,7 @@ onBeforeUnmount(()=>{document.removeEventListener('keydown',onDocumentKeydown);a
    <ul v-else><li v-for="weight in weightIssues" :key="weight.weight_id">{{ weight.file_name||weight.weight_id }} · {{ weight.processing_label||'状态未知' }} <span v-if="weight.processing_reason"> · {{ localizedReason(weight.processing_reason) }}</span></li></ul>
   </section>
   <form class="browse-filters history-filters" @submit.prevent="search">
-   <div class="history-filter-fields"><el-select v-for="[key,label] in filterFields" :key="key" v-model="filters[key]" @change="search" :aria-label="'转换'+label" :placeholder="'全部'+label"><el-option :label="'全部'+label" value=""/><el-option v-for="value in filterValues(key)" :key="value" :label="filterLabel(key,value)" :value="value"/></el-select><el-input v-model="filters.created_from" type="date" aria-label="转换开始日期" @change="search"/><el-input v-model="filters.created_to" type="date" aria-label="转换结束日期" @change="search"/></div>
+   <div class="history-filter-fields"><el-select v-for="[key,label] in filterFields" :key="key" v-model="filters[key]" @change="search" :aria-label="'转换'+label" :placeholder="'全部'+label"><el-option :label="'全部'+label" value=""/><el-option v-for="value in filterValues(key)" :key="value" :label="filterLabel(key,value)" :value="value"/></el-select><div class="history-filter-dates" role="group" aria-label="转换日期范围"><el-input v-model="filters.created_from" type="date" aria-label="转换开始日期" @change="search"/><el-input v-model="filters.created_to" type="date" aria-label="转换结束日期" @change="search"/></div></div>
    <div class="history-filter-actions"><el-button native-type="submit" class="workspace-action-secondary" :loading="reads.busy.history">查询记录</el-button><el-button class="workspace-action-ghost" :icon="Refresh" :loading="reads.busy.history" @click="load(true);loadTrainingTotals()">刷新</el-button><el-button class="workspace-action-ghost" :disabled="reads.busy.history" @click="resetFilters">清空筛选</el-button></div>
   </form>
   <el-alert v-if="riskActionMessage" :title="riskActionMessage" type="info" :closable="false" data-risk-reconcile-message/>
@@ -498,6 +498,8 @@ onBeforeUnmount(()=>{document.removeEventListener('keydown',onDocumentKeydown);a
 .history-filters{display:flex;flex-wrap:wrap;align-items:flex-end;gap:8px;padding:10px 12px;margin-bottom:10px;border-radius:var(--ui-radius-panel)}
 .history-filter-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(108px,1fr));gap:8px;flex:1 1 520px;min-width:0}
 .history-filter-fields .el-input,.history-filter-fields .el-select{min-width:0;width:100%}
+.history-filter-dates{display:flex;align-items:center;gap:8px;grid-column:span 2;min-width:0}
+.history-filter-dates .el-input{flex:1 1 0;min-width:0}
 .history-filter-actions{display:flex;align-items:center;gap:6px;flex:0 0 auto;flex-wrap:nowrap}
 .history-filter-actions .el-button{margin:0}
 @media(max-width:760px){.history-filter-actions{flex-wrap:wrap}}

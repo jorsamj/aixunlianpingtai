@@ -48,6 +48,20 @@ test('conversion history dialog keeps filter actions together and multiple long 
  const actions=dialog.locator('.history-filter-actions');
  const tops=await actions.locator('.el-button').evaluateAll(nodes=>nodes.map(node=>Math.round(node.getBoundingClientRect().top)));
  expect(new Set(tops).size).toBe(1);
+ // Start/end dates are one visual group and share the same row, never split across rows.
+ const dateGroup=dialog.getByRole('group',{name:'转换日期范围',exact:true});
+ await expect(dateGroup).toBeVisible();
+ const startDate=dateGroup.locator('input[aria-label="转换开始日期"]');
+ const endDate=dateGroup.locator('input[aria-label="转换结束日期"]');
+ const datesAt=async()=>{
+  const [start,end,group]=await Promise.all([startDate.boundingBox(),endDate.boundingBox(),dateGroup.boundingBox()]);
+  expect(start&&end&&group).toBeTruthy();
+  expect(Math.abs(start!.y-end!.y)).toBeLessThanOrEqual(1);
+  expect(start!.x).toBeLessThan(end!.x);
+  expect(group!.x).toBeLessThanOrEqual(start!.x+2);
+  expect(end!.x+end!.width-group!.x-group!.width).toBeLessThanOrEqual(2);
+ };
+ await datesAt();
  // Risk and long errors are real clickable text, not title-only.
  const riskButton=dialog.locator('.conversion-row-risk').first();
  await expect(riskButton).toBeVisible();
@@ -58,5 +72,10 @@ test('conversion history dialog keeps filter actions together and multiple long 
  const overflow=await dialog.locator('.conversion-records-table').evaluate(node=>node.scrollWidth<=node.clientWidth+2);
  expect(overflow).toBe(true);
  await expect(errorButton).toBeEnabled();
- await page.screenshot({path:'../artifacts/test-runs/CL-R4-P5/conversion-multiple-records-after-1440x900.png',animations:'disabled'});
+ await page.screenshot({path:'../artifacts/test-runs/CL-R4-P5/final-02-conversion-multiple-records-1440x900.png',animations:'disabled'});
+ // Narrower width may push the date group to another row, but it must wrap as one unit.
+ await page.setViewportSize({width:760,height:720});
+ await expect(dialog).toBeVisible();
+ await datesAt();
+ await page.screenshot({path:'../artifacts/test-runs/CL-R4-P5/final-02-conversion-dates-760x720.png',animations:'disabled'});
 });
