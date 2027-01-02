@@ -110,7 +110,7 @@ async function mountVue(page:Page,fixture:Fixture={}){
    if(fixture.replaceOnRecovery){
     await page.evaluate(([key,taskId])=>sessionStorage.setItem(key,JSON.stringify({projectId:'p',algorithmId:'a',taskId})),['training-create-pending:'+receiptScope,fixture.replaceOnRecovery]);
    }
-   const value=fixture.recovery?.get?.(recoveryGets,taskId)??{ok:true,project_id:'p',algorithm_id:'a',task_id:taskId,state:'not_created',can_clear_pending:false,release_required:true,reuse_task_id:false,message:'后端未发现原任务，但必须先完成未创建身份解除'};
+   const value=await Promise.resolve(fixture.recovery?.get?.(recoveryGets,taskId)??{ok:true,project_id:'p',algorithm_id:'a',task_id:taskId,state:'not_created',can_clear_pending:false,release_required:true,reuse_task_id:false,message:'后端未发现原任务，但必须先完成未创建身份解除'});
    if(value instanceof Error)throw value;
    return route.fulfill({status:value?.status||200,json:value?.body??value});
   }
@@ -804,4 +804,80 @@ test('CL-R4 FINAL-01 release response lost after persisted receipt changes does 
  await expect(dialog.getByRole('button',{name:'查看训练任务',exact:true})).toHaveCount(0);
  const stored=JSON.parse(await page.evaluate(key=>sessionStorage.getItem(key),'training-create-pending:'+receiptScope));
  expect(stored.taskId).toBe(replacement);
+});
+
+test('CL-R4-M02 legacy username receipt states stay read-only and exact clear never removes current receipt',async({page})=>{
+ const legacyTask='train_'+'c'.repeat(32), currentTask='train_'+'d'.repeat(32);
+ let state='created', gateTrip=false;
+ const f=await mountVue(page,{recovery:{get:(_n,taskId)=>gateTrip?new Promise(()=>{}):({ok:true,project_id:'p',algorithm_id:'a',task_id:taskId,state,can_clear_pending:['created','deleted','released'].includes(state),reuse_task_id:false,message:state==='created'?'训练任务已创建':state==='deleted'?'原训练任务已删除':state==='released'?'原创建身份已退役':'仍未创建',
+  ...(state==='created'?{task:{task_id:taskId,project_id:'p',algorithm_id:'a',kind:'TRAINING',status:'SUCCEEDED'}}:{}),message:state==='created'?'训练任务已创建':state==='deleted'?'原训练任务已删除':state==='released'?'原创建身份已退役':state==='not_created'?'原训练任务尚未创建，必须先在创建锁内退役':'原申请仍在处理或结果未知'})}});
+ const legacyKey='training-create-pending:'+JSON.stringify(['测试','p','a']);
+ const legacyRaw=JSON.stringify({projectId:'p',algorithmId:'a',taskId:legacyTask});
+ const currentKey='training-create-pending:'+receiptScope;
+ const currentRaw=JSON.stringify({projectId:'p',algorithmId:'a',taskId:currentTask,scope:receiptScope});
+ await page.goto('/app/#/projects/p/training/create?algorithm=a&dialog=1');
+ await page.evaluate(([lk,lv,ck,cv])=>{sessionStorage.setItem(lk as string,lv as string);sessionStorage.setItem(ck as string,cv as string)},[legacyKey,legacyRaw,currentKey,currentRaw]);
+ await page.reload();
+ const legacyPanel=page.getByRole('region',{name:'历史训练回执核对'});
+ await expect(legacyPanel).toBeVisible();
+ await page.getByRole('button',{name:'核对历史回执',exact:true}).click();
+ await expect(page.getByRole('link',{name:'查看原训练任务'})).toBeVisible();
+ await expect(page.getByRole('button',{name:'清除已确认原任务的本地旧回执',exact:true})).toBeVisible();
+ expect(f.recoveryReleases).toBe(0);expect(f.posts).toBe(0);
+ await page.getByRole('button',{name:'清除已确认原任务的本地旧回执',exact:true}).click();
+ await expect.poll(()=>page.evaluate(k=>sessionStorage.getItem(k),legacyKey)).toBeNull();
+ expect(await page.evaluate(k=>sessionStorage.getItem(k),currentKey)).toBe(currentRaw);
+ expect(f.recoveryReleases).toBe(0);
+ // Deleted and released states may clear only after formal server confirmation.
+ for(const next of ['deleted','released']){
+  state=next;
+  await page.evaluate(([key,raw])=>sessionStorage.setItem(key as string,raw as string),[legacyKey,legacyRaw]);
+  await page.reload();
+  await page.getByRole('button',{name:'核对历史回执',exact:true}).click();
+  await expect(page.getByRole('button',{name:'清除已确认原任务的本地旧回执',exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'清除已确认原任务的本地旧回执',exact:true}).click();
+  await expect.poll(()=>page.evaluate(k=>sessionStorage.getItem(k),legacyKey)).toBeNull();
+  expect(await page.evaluate(k=>sessionStorage.getItem(k),currentKey)).toBe(currentRaw);
+ }
+ // not_created and in_progress keep the key, show no clear/release action.
+ for(const next of ['not_created','in_progress','unknown']){
+  state=next;
+  await page.evaluate(([key,raw])=>sessionStorage.setItem(key as string,raw as string),[legacyKey,legacyRaw]);
+  await page.reload();
+  await page.getByRole('button',{name:'核对历史回执',exact:true}).click();
+  if(next==='not_created')await expect(legacyPanel).toContainText('尚未创建');
+  else await expect(legacyPanel).toContainText(/仍在处理|结果未知/);
+  await expect(page.getByRole('button',{name:'清除已确认原任务的本地旧回执',exact:true})).toHaveCount(0);
+  expect(await page.evaluate(k=>sessionStorage.getItem(k),legacyKey)).toBe(legacyRaw);
+  expect(f.recoveryReleases).toBe(0);expect(f.posts).toBe(0);
+ }
+ // Corrupt JSON is preserved and safe.
+ await page.evaluate(k=>sessionStorage.setItem(k,'{broken'),legacyKey);
+ await page.reload();
+ await expect(page.getByRole('region',{name:'历史训练回执核对'})).toContainText('损坏或身份不完整');
+ expect(await page.evaluate(k=>sessionStorage.getItem(k),legacyKey)).toBe('{broken');
+ expect(await page.evaluate(k=>sessionStorage.getItem(k),currentKey)).toBe(currentRaw);
+});
+
+test('CL-R4-M02 legacy username receipt replaced during verification stays unchanged and is not cleared',async({page})=>{
+ let release!:()=>void;const held=new Promise<void>(resolve=>{release=resolve});
+ let first=true;
+ const f=await mountVue(page,{recovery:{get:async(_n,taskId)=>{
+  if(first){first=false;await held;}
+  return {ok:true,project_id:'p',algorithm_id:'a',task_id:taskId,state:'created',can_clear_pending:true,reuse_task_id:true,message:'训练任务已创建',task:{task_id:taskId,project_id:'p',algorithm_id:'a',kind:'TRAINING',status:'SUCCEEDED'}};
+ }}});
+ const legacyKey='training-create-pending:'+JSON.stringify(['测试','p','a']);
+ const taskA='train_'+'c'.repeat(32),taskB='train_'+'e'.repeat(32);
+ const rawA=JSON.stringify({projectId:'p',algorithmId:'a',taskId:taskA});
+ const rawB=JSON.stringify({projectId:'p',algorithmId:'a',taskId:taskB});
+ await page.addInitScript(([key,raw])=>sessionStorage.setItem(key as string,raw as string),[legacyKey,rawA]);
+ await page.goto('/app/#/projects/p/training/create?algorithm=a&dialog=1');
+ await page.getByRole('button',{name:'核对历史回执',exact:true}).click();
+ await expect.poll(async()=>await page.evaluate(k=>sessionStorage.getItem(k),legacyKey)).toBe(rawA);
+ await page.evaluate(([key,raw])=>sessionStorage.setItem(key as string,raw as string),[legacyKey,rawB]);
+ release();
+ await expect.poll(()=>f.recoveryGets).toBeGreaterThanOrEqual(1);
+ await expect(page.getByRole('region',{name:'历史训练回执核对'})).toContainText('历史回执已变化，请重新核对');
+ expect(await page.evaluate(k=>sessionStorage.getItem(k),legacyKey)).toBe(rawB);
+ expect(f.recoveryReleases).toBe(0);expect(f.posts).toBe(0);
 });

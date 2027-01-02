@@ -822,3 +822,31 @@ test('CL-R4-FINAL-01 F recovery GET A already in flight when receipt changes to 
   assert.equal(globalThis.sessionStorage.getItem('training-create-pending:p'), replacementRaw);
   assert.equal(service.pendingTrainingCreation('p').taskId, replacementReceipt.taskId);
 });
+
+test('CL-R4-M02 inspect legacy username receipt is read-only and preserves formal states', async () => {
+  const values = new Map();
+  globalThis.sessionStorage = {getItem: k => values.get(k) ?? null, setItem: (k, v) => values.set(k, v), removeItem: k => values.delete(k)};
+  const taskId = 'train_' + 'c'.repeat(32);
+  let calls = [], result = null;
+  const service = await api(async (url, options = {}) => {
+    calls.push([String(url), options.method || 'GET']);
+    if (String(url).includes('/release')) throw new Error('unexpected release');
+    return result;
+  });
+  const legacy = {projectId: 'p', algorithmId: 'a', taskId};
+  result = {ok: true, project_id: 'p', algorithm_id: 'a', task_id: taskId, state: 'created', can_clear_pending: true, reuse_task_id: true, task: {task_id: taskId, project_id: 'p', algorithm_id: 'a', kind: 'TRAINING', status: 'SUCCEEDED'}};
+  const created = await service.inspectLegacyTrainingReceipt('p', legacy);
+  assert.equal(created.state, 'created');
+  assert.equal(created.task.task_id, taskId);
+  assert.equal(values.size, 0);
+  for (const state of ['deleted', 'released', 'not_created', 'in_progress', 'unknown']) {
+    result = {ok: true, project_id: 'p', algorithm_id: 'a', task_id: taskId, state, can_clear_pending: state === 'deleted' || state === 'released', reuse_task_id: false};
+    const decision = await service.inspectLegacyTrainingReceipt('p', legacy);
+    assert.equal(decision.state, state);
+  }
+  assert.ok(calls.every(([url, method]) => url.includes('/training-create-recovery/' + taskId) && method === 'GET'));
+  assert.equal(values.size, 0);
+  result = {ok: true, project_id: 'other', algorithm_id: 'a', task_id: taskId, state: 'created', task: {task_id: taskId, project_id: 'other', kind: 'TRAINING'}};
+  await assert.rejects(() => service.inspectLegacyTrainingReceipt('p', legacy), /身份不一致|缺少|recovery/);
+  await assert.rejects(() => service.inspectLegacyTrainingReceipt('p', {projectId: 'p', algorithmId: 'a', taskId: 'bad'}), /身份不完整/);
+});
