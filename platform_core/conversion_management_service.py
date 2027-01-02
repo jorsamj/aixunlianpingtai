@@ -1349,6 +1349,8 @@ class ConversionManagementService:
                         "message": "转换任务记录与关闭记录同时存在，禁止继续创建",
                     })
                 if closure["state"] == "valid":
+                    self._validate_closed_conversion_evidence(
+                        project_id, job_id, payload.request_id, closure["value"], job_path=job_path)
                     raise HTTPException(status_code=409, detail={
                         "code": "CONVERSION_REQUEST_CLOSED",
                         "message": "原转换申请已正式关闭，不能继续创建",
@@ -1625,6 +1627,8 @@ class ConversionManagementService:
                         "message": "转换任务记录与关闭记录同时存在",
                     })
                 if closure["state"] == "valid":
+                    self._validate_closed_conversion_evidence(
+                        project_id, job_id, payload.request_id, closure["value"], job_path=job_path)
                     raise HTTPException(status_code=409, detail={
                         "code": "CONVERSION_REQUEST_CLOSED",
                         "message": "原转换申请已正式关闭",
@@ -1675,7 +1679,19 @@ class ConversionManagementService:
 
     def _validate_closed_conversion_evidence(
         self, project_id: str, job_id: str, request_id: str, closure: Mapping[str, Any],
+        *, job_path: Path | None = None,
     ) -> Dict[str, Any]:
+        path = Path(job_path) if job_path is not None else self._deploy_job_dir(project_id, job_id)
+        if (path / "job.json").exists() or path.exists():
+            raise HTTPException(status_code=409, detail={
+                "code": "CONVERSION_REQUEST_EVIDENCE_CONFLICT",
+                "message": "转换关闭记录与任务记录或准备目录同时存在，需核对原请求",
+            })
+        if self._conversion_task_exists(job_id):
+            raise HTTPException(status_code=409, detail={
+                "code": "CONVERSION_REQUEST_EVIDENCE_CONFLICT",
+                "message": "转换关闭记录与正式任务同时存在，需核对原请求",
+            })
         registration = self._read_conversion_record(project_id, "request-registrations", job_id)
         if registration["state"] == "corrupt":
             raise HTTPException(status_code=409, detail={
@@ -1762,7 +1778,8 @@ class ConversionManagementService:
                             "code": "CONVERSION_REQUEST_NOT_OWNER",
                             "message": "原转换申请不属于当前登录账号",
                         })
-                    self._validate_closed_conversion_evidence(project_id, job_id, request_id, value)
+                    self._validate_closed_conversion_evidence(
+                        project_id, job_id, request_id, value, job_path=job_path)
                     return {"ok": True, "state": "closed", "closed": True, "idempotent": True}
                 if has_job:
                     try:
@@ -2603,12 +2620,8 @@ class ConversionManagementService:
                     "code": "CONVERSION_REQUEST_IDENTITY_CONFLICT",
                     "message": "转换申请关闭记录身份不一致",
                 })
-            if self._conversion_task_exists(job_id) or path.exists():
-                raise HTTPException(status_code=409, detail={
-                    "code": "CONVERSION_REQUEST_EVIDENCE_CONFLICT",
-                    "message": "转换关闭记录与任务或准备目录同时存在，需核对原请求",
-                })
-            self._validate_closed_conversion_evidence(project_id, job_id, request_id, value)
+            self._validate_closed_conversion_evidence(
+                project_id, job_id, request_id, value, job_path=path)
             return {"ok": True, "found": False, "pending": False, "closed": True}
         if self._conversion_task_exists(job_id):
             raise HTTPException(status_code=409, detail={

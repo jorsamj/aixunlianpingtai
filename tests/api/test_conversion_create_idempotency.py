@@ -2,6 +2,7 @@
 from platform_core.conversion_management_service import ConversionManagementService
 
 import json
+import shutil
 import pytest
 from fastapi import HTTPException
 
@@ -363,6 +364,108 @@ def test_conversion_closed_evidence_conflicts_with_admission_and_survives_reinit
             call()
         assert raised.value.status_code == 409
         assert _close_error(raised) == "CONVERSION_REQUEST_EVIDENCE_CONFLICT"
+
+
+def test_closed_evidence_four_exits_report_same_conflict_or_corruption(monkeypatch, tmp_path):
+    from platform_core.algorithm_repository import open_retirement_mutation_store
+
+    service = _conversion_service(monkeypatch, tmp_path)
+    actor = '["local","alice"]'
+    request = _request()
+    service.v39_register_conversion_request("p1", request, actor_id=actor)
+    service.v39_close_conversion_request("p1", request.request_id, request, actor_id=actor)
+    job_id = service._deploy_request_job_id("p1", request.request_id)
+    root = service._conversion_record_root("p1", job_id)
+    registration_path = service._conversion_record_path(root, job_id, "request-registrations")
+    closure_path = service._conversion_record_path(root, job_id, "request-closures")
+    original_registration = registration_path.read_text(encoding="utf-8")
+    original_closure = closure_path.read_text(encoding="utf-8")
+
+    def calls(service_instance=service):
+        return (
+            ("query", lambda: service_instance.v39_conversion_job_by_request("p1", request.request_id)),
+            ("close", lambda: service_instance.v39_close_conversion_request(
+                "p1", request.request_id, request, actor_id=actor)),
+            ("register", lambda: service_instance.v39_register_conversion_request(
+                "p1", request, actor_id=actor)),
+            ("create", lambda: service_instance.v39_create_deploy_job(
+                "p1", request, actor_id=actor)),
+        )
+
+    def assert_conflict(expected_code, service_instance=service, *, expect_all=True):
+        submitted = []
+        monkeypatch.setattr(ConversionManagementService, "_v39_create_deploy_job_with_version_fence",
+                            staticmethod(lambda project_id, payload: submitted.append(payload.request_id) or {"ok": True}))
+        for label, call in calls(service_instance):
+            with pytest.raises(HTTPException, match=".") as raised:
+                call()
+            assert raised.value.status_code == 409, label
+            assert _close_error(raised) == expected_code, (label, _close_error(raised))
+        assert submitted == []
+
+    # Normal legitimately closed control.
+    assert service.v39_conversion_job_by_request("p1", request.request_id)["closed"] is True
+    assert service.v39_close_conversion_request(
+        "p1", request.request_id, request, actor_id=actor)["idempotent"] is True
+    for label, call in calls()[2:]:
+        with pytest.raises(HTTPException) as raised:
+            call()
+        assert _close_error(raised) == "CONVERSION_REQUEST_CLOSED", label
+
+    # Missing registration -> evidence conflict at all four exits.
+    registration_path.unlink()
+    assert_conflict("CONVERSION_REQUEST_EVIDENCE_CONFLICT")
+    # Corrupt registration -> registration corrupt at all four exits.
+    registration_path.write_text("{broken", encoding="utf-8")
+    assert_conflict("CONVERSION_REQUEST_REGISTRATION_CORRUPT")
+    record = json.loads(original_registration)
+    # Identity and actor mismatch between registration and closure.
+    registration_path.write_text(json.dumps({**record, "request_identity": "b" * 64}), encoding="utf-8")
+    assert_conflict("CONVERSION_REQUEST_EVIDENCE_CONFLICT")
+    registration_path.write_text(json.dumps({**record, "actor_id": '["local","bob"]'}), encoding="utf-8")
+    assert_conflict("CONVERSION_REQUEST_EVIDENCE_CONFLICT")
+    registration_path.write_text(original_registration, encoding="utf-8")
+
+    # Task coexisting with closure.
+    class FakeTaskRepository:
+        def get(self, task_id):
+            return object() if task_id == job_id else None
+    original_task_repository = api.shared_task_repository
+    monkeypatch.setattr(api, "shared_task_repository", lambda *args, **kwargs: FakeTaskRepository())
+    assert_conflict("CONVERSION_REQUEST_EVIDENCE_CONFLICT")
+    monkeypatch.setattr(api, "shared_task_repository", original_task_repository)
+
+    # Preparation directory coexisting with closure.
+    job_path = service._deploy_job_dir("p1", job_id)
+    (job_path / "source").mkdir(parents=True)
+    assert_conflict("CONVERSION_REQUEST_EVIDENCE_CONFLICT")
+    assert (job_path / "source").exists()
+    shutil.rmtree(job_path)
+    # job.json coexisting with closure.
+    service._write_deploy_job("p1", {
+        "id": job_id, "project_id": "p1", "request_id": request.request_id,
+        "request_identity": service._deploy_request_identity(request),
+    })
+    assert_conflict("CONVERSION_REQUEST_EVIDENCE_CONFLICT")
+    (job_path / "job.json").unlink()
+    shutil.rmtree(job_path)
+    # Conflicting admission row.
+    project = tmp_path / "projects" / "p1"
+    project.mkdir(parents=True, exist_ok=True)
+    (project / "algorithms.json").write_text(json.dumps({"algorithms": [{"id": "a1", "versions": []}]}), encoding="utf-8")
+    monkeypatch.setattr(api, "list_algorithms_internal", lambda project_id: [{"id": "a1", "versions": []}])
+    retirement, scope = open_retirement_mutation_store(project / "algorithms.json")
+    retirement.reserve(**scope, algorithm_id="a1", version_id="v1", writer="conversion",
+                       kind="conversion_admission", owner=f"conversion-admission:{job_id}",
+                       steps=["conversion"], ttl_seconds=3600)
+    assert_conflict("CONVERSION_REQUEST_EVIDENCE_CONFLICT")
+    # Evidence files were never modified or removed by rejected calls.
+    assert registration_path.read_text(encoding="utf-8") == original_registration
+    assert closure_path.read_text(encoding="utf-8") == original_closure
+
+    # Reinitialized service keeps the same conflict classification.
+    reinitialized = api._conversion_management_service()
+    assert_conflict("CONVERSION_REQUEST_EVIDENCE_CONFLICT", reinitialized)
 
 
 def test_remaining_conversion_management_effective_http_contract():
