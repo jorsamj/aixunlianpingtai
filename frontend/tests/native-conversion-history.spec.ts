@@ -522,6 +522,10 @@ test('conversion selectors preserve source identity and invalidate parameters wh
    lookups++;
    return route.fulfill({json:{ok:true,found:false,pending:true}});
   }
+  if(path===root+'/job-requests'&&request.method()==='POST'){
+   const body=request.postDataJSON();
+   return route.fulfill({json:{ok:true,state:'registered',project_id:'p',request_id:body.request_id,request_identity:'a'.repeat(64)}});
+  }
   if(path===root+'/jobs'&&request.method()==='POST'){
    created.push(request.postDataJSON());
    return route.fulfill({status:429,body:'gateway response',contentType:'text/plain'});
@@ -704,6 +708,10 @@ test('conversion retry and verification keep original task A/V1 identity while e
    if(path==='/api/v39/deploy/resources'||path===root+'/resources')return route.fulfill({json:{ok:true,items:[{id:'onnx',name:'ONNX CPU 导出',kind:'onnx',status:'ready'}]}});
    if(path===root+'/source-models')return route.fulfill({json:{ok:true,items:sources}});
    if(path===root+'/resolve')return route.fulfill({json:{ready:true,status:'convertible',allowed_precisions:['fp32'],params:{}}});
+   if(path===root+'/job-requests'&&method==='POST'){
+    const body=request.postDataJSON();
+    return route.fulfill({json:{ok:true,state:'registered',project_id:'p',request_id:body.request_id,request_identity:'a'.repeat(64)}});
+   }
    if(path===root+'/jobs'&&method==='POST'){
     const body=request.postDataJSON();posts.push(body);
     if(phase==='retry'&&posts.length===1)return route.fulfill({status:429,body:'gateway response',contentType:'text/plain'});

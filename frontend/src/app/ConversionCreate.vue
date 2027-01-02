@@ -7,7 +7,7 @@ import {readWorkspaceSession,useWorkspace,workspaceActorKey} from './main';
 import {useReadScope} from '../composables/useReadScope';
 import ReadOnlyFacts from '../components/ReadOnlyFacts.vue';
 import {browseError} from '../api/model-browse';
-import {createConversionJob,findConversionByRequest,loadConversionCatalog,loadConversionResources,loadConversionSources,newConversionRequestId,resolveConversion} from '../api/conversion-jobs';
+import {closeConversionRequest,createConversionJob,findConversionByRequest,loadConversionCatalog,loadConversionResources,loadConversionSources,newConversionRequestId,registerConversionRequest,resolveConversion} from '../api/conversion-jobs';
 import type {ConversionCatalog,ConversionContractResult,ConversionJobRequest,ConversionSource,DeployResource} from '../types/conversion-job';
 const props=defineProps<{projectId:string;embedded?:boolean;visible?:boolean;sourceAlgorithm?:string;sourceVersion?:string}>();
 const emit=defineEmits<{close:[]}>();
@@ -16,7 +16,7 @@ const reads=useReadScope(controller);
 const catalog=ref<ConversionCatalog|null>(null),sources=ref<ConversionSource[]>([]),blockedSources=ref<ConversionSource[]>([]),resources=ref<DeployResource[]>([]);
 const chosenSource=ref<ConversionSource>(),browseSources=ref(false),sourceSearch=ref(''),nextSourceOffset=ref<number|null>(null);
 const sourceId=ref(''),targetId=ref('onnx'),vendorId=ref(''),chipId=ref(''),resourceId=ref(''),precision=ref(''),inputSize=ref('');
-const precisionEdited=ref(false),advanced=ref<Record<string,string|number|boolean>>({}),confirmed=ref(false);
+const precisionEdited=ref(false),inputSizeEdited=ref(false),advanced=ref<Record<string,string|number|boolean>>({}),confirmed=ref(false);
 const contract=ref<ConversionContractResult|null>(null),contractError=ref(''),contractSignature=ref(''),resolving=ref(false);
 const submitting=ref(false),error=ref(''),notice=ref('');
 let contractController:AbortController|null=null,contractTimer:number|undefined,contractTicket=0;
@@ -26,8 +26,11 @@ const actorKey=useWorkspace().actorKey;
 const legacyPendingKey=`native-conversion-pending:${projectId}`;
 const pendingKey='native-conversion-pending:'+JSON.stringify([actorKey,projectId]);
 const journalError=ref('');
-interface PendingConversion {requestId:string;payload:ConversionJobRequest;createdAt:number}
-const pending=ref<PendingConversion|null>(readPending()),verifying=ref(false),retrying=ref(false);
+const legacyPending=ref<{raw:string;requestId:string;payload:ConversionJobRequest}|null>(null);
+const legacyCheck=ref<'idle'|'checking'|'found'|'unresolved'|'invalid'>('idle');
+const legacyJob=ref<any>(null),legacyMessage=ref('');
+interface PendingConversion {requestId:string;payload:ConversionJobRequest;createdAt:number;phase?:'registering'|'registered'|'creating'|'legacy'}
+const pending=ref<PendingConversion|null>(readPending()),verifying=ref(false),retrying=ref(false),closing=ref(false);
 const query=(name:string)=>typeof route.query[name]==='string'?String(route.query[name]):'';
 const algorithmId=props.sourceAlgorithm||query('algorithm'),versionId=props.sourceVersion||query('version');
 onBeforeUnmount(()=>{
@@ -38,26 +41,157 @@ onBeforeUnmount(()=>{
   document.removeEventListener('visibilitychange', onResourceVisibility);
   controller.abort();
 });
+function readLegacyPending(){
+  legacyPending.value=null;legacyCheck.value='idle';legacyJob.value=null;legacyMessage.value='';
+  let raw:string|null=null;
+  try{raw=sessionStorage.getItem(legacyPendingKey)}catch{
+    journalError.value='无法读取历史转换回执记录，请先核对原操作。';return;
+  }
+  if(raw===null)return;
+  try{
+    const value=JSON.parse(raw) as Partial<PendingConversion>|null;
+    if(!value?.requestId||value.payload?.request_id!==value.requestId||!value.payload.source_id)throw new Error();
+    legacyPending.value={raw,requestId:String(value.requestId),payload:value.payload};
+    journalError.value='检测到无法确认账号的旧转换回执，请先核对原操作。';
+  }catch{
+    legacyCheck.value='invalid';
+    journalError.value='检测到损坏的历史转换回执，已保留原记录；请先到转换记录核对原操作。';
+  }
+}
 function readPending():PendingConversion|null{
   try{
     if(!actorKey)throw new Error();
-    if(sessionStorage.getItem(legacyPendingKey)!==null){
-      journalError.value='检测到无法确认账号的旧转换回执，请先在转换记录中核对原操作。';
-    }
+    readLegacyPending();
     const raw=sessionStorage.getItem(pendingKey);
     if(raw===null)return null;
     const value=JSON.parse(raw) as PendingConversion|null;
     if(!value?.requestId||value.payload?.request_id!==value.requestId||!value.payload.source_id)throw new Error();
+    if(value.phase!==undefined&&!['registering','registered','creating','legacy'].includes(String(value.phase)))throw new Error();
     return value;
   }catch{journalError.value='无法读取转换回执记录，请先核对原操作。';return null}
 }
-function savePending(body:ConversionJobRequest){
-  const value={requestId:String(body.request_id),payload:body,createdAt:Date.now()};
+function readPersistedPending():PendingConversion|null{
+  try{
+    const raw=sessionStorage.getItem(pendingKey);
+    if(raw===null)return null;
+    return JSON.parse(raw) as PendingConversion|null;
+  }catch{return null}
+}
+function samePending(left:PendingConversion|null,right:PendingConversion|null){
+  return !!left&&!!right&&left.requestId===right.requestId&&
+    JSON.stringify(left.payload)===JSON.stringify(right.payload);
+}
+function pendingCurrent(value:PendingConversion){
+  return samePending(pending.value,value)&&samePending(readPersistedPending(),value);
+}
+function savePending(body:ConversionJobRequest,phase:PendingConversion['phase']='registering'){
+  const value:PendingConversion={requestId:String(body.request_id),payload:body,createdAt:Date.now(),phase};
   try{sessionStorage.setItem(pendingKey,JSON.stringify(value))}
   catch{throw new Error('无法保存原请求编号，本次未提交。')}
   pending.value=value;
 }
-function clearPending(){pending.value=null;try{sessionStorage.removeItem(pendingKey)}catch{/* nothing to clear */}}
+function updatePendingPhase(value:PendingConversion,phase:PendingConversion['phase']){
+  if(!pendingCurrent(value))return false;
+  const next={...value,phase};
+  try{sessionStorage.setItem(pendingKey,JSON.stringify(next))}
+  catch{return false}
+  pending.value=next;return true;
+}
+function clearPending(expected?:PendingConversion|null){
+  const target=expected??pending.value;
+  if(!target)return false;
+  if(expected===undefined||expected===null){
+    // Only the exact in-memory receipt may be cleared without an expected identity.
+    if(!samePending(pending.value,target))return false;
+  }
+  const stored=readPersistedPending();
+  if(stored&&!samePending(stored,target))return false;
+  pending.value=null;
+  try{
+    if(stored)sessionStorage.removeItem(pendingKey);
+    const raw=sessionStorage.getItem(pendingKey);
+    if(raw!==null){const after=JSON.parse(raw);if(samePending(after,target))sessionStorage.removeItem(pendingKey)}
+  }catch{/* storage unavailable: memory already cleared only for the exact target */}
+  return true;
+}
+function responseStatus(cause:unknown){return Number((cause as {httpStatus?:number})?.httpStatus||0)}
+function responseCode(cause:unknown){return String((cause as {code?:unknown})?.code||'')}
+function isRejectedResponse(status:number){return [400,403,404,409,422].includes(status)}
+function stableJson(value:unknown):string{
+  if(Array.isArray(value))return `[${value.map(stableJson).join(',')}]`;
+  if(value&&typeof value==='object'){
+    const record=value as Record<string,unknown>;
+    return `{${Object.keys(record).sort().map(key=>`${JSON.stringify(key)}:${stableJson(record[key])}`).join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+function legacyDigestFields(payload:ConversionJobRequest){
+  const fields:Record<string,unknown>={source_id:payload.source_id,target:payload.target,
+    resource_id:payload.resource_id,params:payload.params||{},dataset_id:payload.dataset_id||'default',
+    calibration_split:payload.calibration_split||'train',
+    calibration_count:payload.calibration_count??100};
+  if(payload.sophon_quality_confirmation!==undefined&&payload.sophon_quality_confirmation!==null)
+    fields.sophon_quality_confirmation=payload.sophon_quality_confirmation;
+  return fields;
+}
+async function requestedIdentity(payload:ConversionJobRequest){
+  const subtle=globalThis.crypto?.subtle;
+  if(!subtle)return '';
+  try{
+    const digest=await subtle.digest('SHA-256',new TextEncoder().encode(stableJson(legacyDigestFields(payload))));
+    return Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join('');
+  }catch{return ''}
+}
+async function checkLegacyPending(){
+  const legacy=legacyPending.value;
+  if(!legacy||legacyCheck.value==='checking')return;
+  legacyCheck.value='checking';legacyMessage.value='';legacyJob.value=null;
+  try{
+    const result=await findConversionByRequest(projectId,legacy.requestId,controller.signal);
+    if(legacyPending.value?.raw!==legacy.raw)return;
+    if(result.found&&result.job?.id){
+      const job=result.job;
+      if(job.project_id&&job.project_id!==projectId)throw new Error('历史转换任务项目身份不一致');
+      if(job.request_id&&job.request_id!==legacy.requestId)throw new Error('历史转换任务请求身份不一致');
+      if(job.source_id!==legacy.payload.source_id)throw new Error('历史转换任务来源与原回执不一致');
+      if(job.target&&job.target!==legacy.payload.target)throw new Error('历史转换任务来源与原回执不一致');
+      if(job.resource_id&&job.resource_id!==legacy.payload.resource_id)throw new Error('历史转换任务资源与原回执不一致');
+      if(job.request_identity){
+        const digest=await requestedIdentity(legacy.payload);
+        if(!digest)throw new Error('当前环境无法核验原请求摘要，仅保留只读核对');
+        if(job.request_identity!==digest)throw new Error('历史转换任务请求摘要与原回执不一致');
+      }
+      if(legacyPending.value?.raw!==legacy.raw)return;
+      legacyJob.value=job;legacyCheck.value='found';
+      if(journalError.value.includes('旧转换回执'))journalError.value='';
+      legacyMessage.value='已核对到原转换任务，可查看原任务或清除已确认原任务的本地旧回执。';
+    }else{
+      legacyCheck.value='unresolved';
+      legacyMessage.value='未确认原转换任务已创建；历史回执缺少正式申请人身份，不能自动清除、迁移或关闭，请继续保留并核对。';
+    }
+  }catch(cause){
+    if(controller.signal.aborted)return;
+    legacyCheck.value='unresolved';
+    legacyMessage.value=`核对失败：${browseError(cause)}。原历史回执已保留。`;
+  }
+}
+function clearLegacyAfterCreated(){
+  const legacy=legacyPending.value;
+  if(!legacy||legacyCheck.value!=='found'||!legacyJob.value?.id)return;
+  try{
+    if(sessionStorage.getItem(legacyPendingKey)!==legacy.raw)throw new Error();
+    sessionStorage.removeItem(legacyPendingKey);
+    if(sessionStorage.getItem(legacyPendingKey)!==null)throw new Error();
+    legacyPending.value=null;legacyCheck.value='idle';legacyJob.value=null;
+    if(journalError.value.includes('旧转换回执'))journalError.value='';
+    legacyMessage.value='已清除已确认原任务的本地旧回执。';
+  }catch{legacyMessage.value='旧回执未清除成功，请刷新后重新核对。'}
+}
+function viewLegacyJob(){
+  const legacy=legacyPending.value,job=legacyJob.value;
+  if(!legacy||!job?.id)return;
+  void router.push(detailLocation(job));
+}
 async function verifySession(signal:AbortSignal){
   if(workspaceActorKey(await readWorkspaceSession(signal))!==actorKey||!actorKey)
     throw new Error('登录账号已变化，请刷新后重新进入转换工作台。');
@@ -84,7 +218,21 @@ const source=computed(()=>sources.value.find(row=>row.id===sourceId.value)||
   (chosenSource.value?.id===sourceId.value?chosenSource.value:undefined));
 const sourceOptions=computed(()=>chosenSource.value&&!sources.value.some(row=>row.id===chosenSource.value?.id)
   ?[chosenSource.value,...sources.value]:sources.value);
-const blockedForAlgorithm=computed(()=>algorithmId?blockedSources.value.filter(row=>row.algorithm_id===algorithmId).slice(0,5):[]);
+const blockedExpanded=ref(false);
+const blockedLoaded=computed(()=>{
+  const seen=new Set<string>();
+  const rows:ConversionSource[]=[];
+  for(const row of blockedSources.value){
+    const key=String(row.id||'');
+    if(!key||seen.has(key))continue;
+    if(algorithmId&&row.algorithm_id!==algorithmId&&row.id!==requestedSource.value)continue;
+    seen.add(key);rows.push(row);
+  }
+  const wanted=rows.find(row=>row.id===requestedSource.value);
+  return wanted?[wanted,...rows.filter(row=>row!==wanted)]:rows;
+});
+const blockedForAlgorithm=computed(()=>blockedExpanded.value?blockedLoaded.value:blockedLoaded.value.slice(0,5));
+const blockedRemaining=computed(()=>Math.max(0,blockedLoaded.value.length-5));
 const sourceLoaded=ref(false),sourceLookupError=ref('');
 const sourceError=computed(()=>reads.errors.sources||'');
 const sourceErrorTitle=computed(()=>/超时/.test(sourceError.value)?'源模型读取超时':'源模型读取失败');
@@ -115,12 +263,7 @@ const vendorOptions=computed(()=>{
 const chipOptions=computed(()=>{
   const rows=(catalog.value?.chips||[]).filter(row=>row.vendor_id===vendorId.value);
   if(target.value!=='cambricon')return rows;
-  const selected=rows.find(row=>row.id===chipId.value&&isMlu370ChipRow(row));
-  if(selected)return [selected];
-  const preferred=rows.find(row=>isMlu370ChipRow(row)&&String(row.code||'').trim().toLowerCase()==='mlu370'&&String(row.sdk_code||'').trim().toLowerCase()==='mlu370')||
-    rows.find(row=>isMlu370ChipRow(row)&&String(row.name||'').trim().toLowerCase()==='mlu370')||
-    rows.find(row=>isMlu370ChipRow(row));
-  return preferred?[preferred]:[];
+  return rows.filter(row=>isMlu370ChipRow(row));
 });
 const resourceOptions=computed(()=>resources.value.filter(row=>target.value&&((row.targets||[]).includes(target.value)||String(row.kind||'')===target.value)));
 const precisionOptions=computed(()=>{
@@ -133,32 +276,94 @@ const precisionOptions=computed(()=>{
 });
 const cambriconChoices=computed(()=>{
   if(target.value!=='cambricon'||!catalog.value)return [];
-  const candidates=catalog.value.chips.filter(candidate=>
+  return catalog.value.chips.filter(candidate=>
     candidate.enabled!==false&&isMlu370ChipRow(candidate)&&
     vendorOptions.value.some(vendor=>vendor.id===candidate.vendor_id)).map(candidate=>{
     const available=catalog.value?.chip_capabilities?.[candidate.id]?.resources||[];
     const matches=resourceOptions.value.filter(row=>row.detection?.state==='available'&&row.status==='ready'&&
       available.some(evidence=>evidence.resource_id===row.id&&evidence.ready===true&&evidence.allowed_precisions?.includes('fp16')));
     return {chip:candidate,resources:matches};
-  });
-  const usable=candidates.filter(item=>item.resources.length);
-  if(!usable.length)return [];
-  const preferred=usable.find(item=>String(item.chip.code||'').trim().toLowerCase()==='mlu370'&&String(item.chip.sdk_code||'').trim().toLowerCase()==='mlu370')||
-    usable.find(item=>String(item.chip.name||'').trim().toLowerCase()==='mlu370')||usable[0];
-  const resources=[...new Map(usable.flatMap(item=>item.resources).map(row=>[row.id,row])).values()];
-  return [{chip:preferred.chip,resources}];
+  }).filter(item=>item.resources.length);
 });
 const cscCapability=computed(()=>contract.value?.csc_capabilities||(target.value?catalog.value?.csc_capabilities_by_target?.[target.value]:undefined));
+const cambriconResolvedInput=computed(()=>{
+  const value=Number(contract.value?.params?.input_size??contract.value?.params?.input_height??0);
+  return [640,800].includes(value)?String(value):'';
+});
+const inputSizeDisplay=computed(()=>{
+  if(target.value!=='cambricon')return inputSize.value;
+  return inputSize.value.trim()||cambriconResolvedInput.value||'640';
+});
 const inputSizeError=computed(()=>{
-  if(target.value==='cambricon')return '';
   const raw=inputSize.value.trim();
   if(!raw)return '';
+  if(target.value==='cambricon')
+    return ['640','800'].includes(raw)?'':'MLU370 仅支持 640 或 800 静态输入';
   const value=Number(raw);
   return Number.isInteger(value)&&value>=32&&value<=8192&&value%32===0?'':'输入尺寸必须为 32 的倍数，范围 32 到 8192；留空则按版本/ONNX 推断';
 });
-const formSignature=()=>JSON.stringify([sourceId.value,target.value,vendorId.value,chipId.value,resourceId.value,precisionEdited.value?precision.value:'',inputSize.value.trim(),advanced.value]);
+const formSignature=()=>JSON.stringify([sourceId.value,target.value,vendorId.value,chipId.value,resourceId.value,precisionEdited.value?precision.value:'',target.value==='cambricon'?(inputSizeEdited.value?inputSize.value.trim():''):inputSize.value.trim(),advanced.value]);
 const canSubmit=computed(()=>!!contract.value?.ready&&contractSignature.value===formSignature()&&confirmed.value&&!submitting.value&&!resolving.value);
-const parameterFacts=computed<[string,unknown][]>(()=>Object.entries(contract.value?.params||{}).slice(0,80).map(([key,value])=>[key,fact(value)]));
+const SENSITIVE_FIELD=/token|secret|password|passwd|authorization|cookie|api[_-]?key|signature|credential|access_key|security-token|ossaccesskeyid/i;
+function redactText(value:string){
+  const text=value
+    .replace(/(bearer\s+)[A-Za-z0-9._~+/=-]+/gi,'$1[已隐藏]')
+    .replace(/((?:token|password|secret|api[_-]?key|authorization)\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;}]+)/gi,'$1[已隐藏]');
+  if(/^https?:\/\//i.test(text)){
+    try{
+      const url=new URL(text);
+      let changed=false;
+      for(const key of [...url.searchParams.keys()]){
+        if(SENSITIVE_FIELD.test(key)){url.searchParams.set(key,'[已隐藏]');changed=true}
+      }
+      return changed?url.toString():text;
+    }catch{return text}
+  }
+  return text;
+}
+function safeParameter(value:unknown,key=''):unknown{
+  if(key&&SENSITIVE_FIELD.test(key))return '[已隐藏]';
+  if(value===null||value===undefined)return value;
+  if(typeof value==='string')return redactText(value);
+  if(Array.isArray(value))return value.map(item=>safeParameter(item));
+  if(typeof value==='object'){
+    const result:Record<string,unknown>={};
+    for(const [child,item] of Object.entries(value as Record<string,unknown>))result[child]=safeParameter(item,child);
+    return result;
+  }
+  return value;
+}
+function parameterText(value:unknown){
+  if(value===undefined)return '未提供';
+  if(value===null)return 'null';
+  if(typeof value==='string')return value===''?'（空字符串）':value;
+  if(typeof value==='boolean'||typeof value==='number')return String(value);
+  try{return JSON.stringify(value)}catch{return String(value)}
+}
+function parameterFullText(value:unknown){
+  if(value&&typeof value==='object'){try{return JSON.stringify(value,null,2)}catch{return parameterText(value)}}
+  return parameterText(value);
+}
+const parameterEntries=computed(()=>Object.entries(contract.value?.params||{}).map(([key,value])=>{
+  const safe=safeParameter(value,key);
+  const full=parameterFullText(safe);
+  const compact=parameterText(safe);
+  const truncated=compact.length>400;
+  return {key,full,truncated,summary:truncated?`${compact.slice(0,400)}…（已截断）`:compact,structured:!!safe&&typeof safe==='object'};
+}));
+const parameterExpanded=ref(false),expandedParameters=ref<Record<string,boolean>>({}),copiedParameter=ref(''),copyFailed=ref('');
+const visibleParameters=computed(()=>parameterExpanded.value?parameterEntries.value:parameterEntries.value.slice(0,80));
+const remainingParameters=computed(()=>Math.max(0,parameterEntries.value.length-80));
+function resetParameterDisplay(){
+  parameterExpanded.value=false;expandedParameters.value={};copiedParameter.value='';copyFailed.value='';
+}
+async function copyParameter(row:{key:string;full:string}){
+  copiedParameter.value='';copyFailed.value='';
+  try{
+    await navigator.clipboard.writeText(row.full);
+    copiedParameter.value=row.key;
+  }catch{copyFailed.value=row.key}
+}
 const parameterSourceFacts=computed<[string,unknown][]>(()=>Object.entries(contract.value?.parameter_sources||{}));
 const contractErrorFacts=computed(()=>contract.value?.errors||[]);
 const resourceFacts=computed<[string,unknown][]>(()=>{
@@ -297,7 +502,6 @@ function isMlu370ChipRow(row:{name?:string;code?:string;sdk_code?:string;id?:str
   return code==='mlu370'&&sdk==='mlu370';
 }
 function chipDisplayName(row:{id:string;name?:string;code?:string;sdk_code?:string;vendor_id?:string}){
-  if(isMlu370ChipRow(row))return 'MLU370';
   const name=String(row.name||row.code||row.id||'');
   if(/^[0-9a-f]{8}-[0-9a-f-]{20,}$/i.test(name)||/^[0-9a-f]{16,}$/i.test(name)){
     const code=String(row.code||row.sdk_code||'').trim();
@@ -307,7 +511,11 @@ function chipDisplayName(row:{id:string;name?:string;code?:string;sdk_code?:stri
 }
 function chipOptionLabel(row:{id:string;name:string;code?:string;sdk_code?:string;vendor_id?:string;reason?:string}){
   const label=catalog.value?.chip_capabilities?.[row.id]?.status_label;
-  return [chipDisplayName(row),label,row.reason].filter(Boolean).join(' · ');
+  const duplicate=(catalog.value?.chips||[]).some(other=>other.id!==row.id&&
+    other.vendor_id===row.vendor_id&&String(other.name||'').trim()===String(row.name||'').trim());
+  const model=chipDisplayName(row);
+  const identity=duplicate?[model,String(row.code||row.sdk_code||row.id)].filter(Boolean).join(' · '):model;
+  return [identity,label,row.reason].filter(Boolean).join(' · ');
 }
 function fact(value:unknown):string{
   if(value===null||value===undefined||value==='')return '未提供';
@@ -337,7 +545,7 @@ function params(){
   if(chipId.value)values.local_chip_id=chipId.value;
   if(precisionEdited.value&&precision.value)values.precision=precision.value;
   const size=inputSize.value.trim();
-  if(target.value!=='cambricon'&&size&&!inputSizeError.value)values.input_size=Number(size);
+  if(size&&!inputSizeError.value&&(target.value!=='cambricon'||inputSizeEdited.value))values.input_size=Number(size);
   for(const [key,value] of Object.entries(advanced.value))if(value!==''&&value!==null&&value!==undefined)values[key]=value;
   return values;
 }
@@ -362,9 +570,13 @@ async function resolveNow(){
   try{
     const result=await resolveConversion(projectId,{source_id:sourceId.value,target:target.value,resource_id:resourceId.value,params:params()},current.signal);
     if(current.signal.aborted||ticket!==contractTicket||signature!==formSignature())return;
-    contract.value=result;contractSignature.value=signature;
+    contract.value=result;contractSignature.value=signature;resetParameterDisplay();
     const resolved=String(result.params?.precision||'');
     if(result.ready&&!precisionEdited.value&&resolved&&precisionOptions.value.includes(resolved))precision.value=resolved;
+    if(result.ready&&target.value==='cambricon'&&!inputSizeEdited.value){
+      const resolvedSize=Number(result.params?.input_size??result.params?.input_height??0);
+      if([640,800].includes(resolvedSize)&&inputSize.value&&inputSize.value!==String(resolvedSize))inputSize.value='';
+    }
   }catch(cause){
     if(current.signal.aborted||ticket!==contractTicket)return;
     contractError.value=browseError(cause);
@@ -406,57 +618,132 @@ function detailLocation(job:any){
   }};
 }
 function back(){if(props.embedded){emit('close');return}void router.push(algorithmId&&versionId?{name:'version-conversions',params:{projectId,algorithmId,versionId}}:{name:'algorithms',params:{projectId}})}
-async function submit(){
-  if(journalError.value||pending.value||!canSubmit.value)return;
-  const signature=formSignature();
-  const body:ConversionJobRequest={source_id:sourceId.value,target:target.value,resource_id:resourceId.value,
-    params:params(),dataset_id:'default',calibration_split:'train',calibration_count:100,request_id:newConversionRequestId()};
-  error.value='';notice.value='';
-  submitting.value=true;
+function validRecoveryJob(job:any,requestId:string,payload:ConversionJobRequest){
+  if(!job||typeof job.id!=='string'||!job.id.trim())return false;
+  if(job.project_id!==projectId)return false;
+  if(job.request_id!==requestId)return false;
+  if(job.source_id!==payload.source_id)return false;
+  if(job.target!==undefined&&job.target!==payload.target)return false;
+  if(job.resource_id!==undefined&&job.resource_id!==payload.resource_id)return false;
+  if(job.requested_params!==undefined&&JSON.stringify(job.requested_params)!==JSON.stringify(payload.params||{}))return false;
+  return true;
+}
+function validateRecoveryResponse(value:any,requestId:string,payload:ConversionJobRequest){
+  if(!value||value.ok!==true||typeof value.found!=='boolean')throw new Error('转换请求核验响应格式无效');
+  if(typeof value.pending!=='boolean')throw new Error('转换请求核验响应格式无效');
+  if(value.closed!==undefined&&typeof value.closed!=='boolean')throw new Error('转换请求核验响应格式无效');
+  if(value.closed===true&&(value.found!==false||value.pending!==false))throw new Error('转换请求关闭状态冲突');
+  if(value.found&&value.pending)throw new Error('转换请求核验状态冲突');
+  if(value.found&&!validRecoveryJob(value.job,requestId,payload))throw new Error('转换任务回执与原始申请身份不一致');
+  if(!value.found&&value.job!==undefined&&value.job!==null)throw new Error('转换请求核验响应身份不一致');
+  return value;
+}
+async function ensureRegistered(value:PendingConversion,signal:AbortSignal){
+  if(value.phase==='registered'||value.phase==='creating')return true;
+  const registered=await registerConversionRequest(projectId,value.payload,signal);
+  if(controller.signal.aborted)return false;
+  if(!pendingCurrent(value)){notice.value='当前申请已变化，请重新核对待处理任务。';return false}
+  if(!updatePendingPhase(value,'registered'))throw new Error('转换申请登记已完成，但本地回执更新失败，请核对原申请。');
+  if(registered.request_identity&&value.payload.request_id!==value.requestId)throw new Error('转换申请登记身份不一致');
+  return true;
+}
+async function closePending(){
+  const value=pending.value;
+  if(!value||closing.value||verifying.value||retrying.value)return '';
+  if(!value.phase||value.phase==='legacy'){
+    error.value='历史转换回执缺少正式申请人身份，只允许只读核验。';
+    return '';
+  }
+  closing.value=true;error.value='';notice.value='';
   try{
     const signal=mutationSignal();
     await verifySession(signal);
-    if(signature!==formSignature()||!confirmed.value)throw new Error('配置已变化，请重新核对并确认。');
-    savePending(body);
-    const job=await createConversionJob(projectId,body,signal);
-    if(controller.signal.aborted)return;
-    try{await verifySession(signal);}catch(cause){
-      if(controller.signal.aborted)return;
-      error.value=`${browseError(cause)}。已收到原任务回执，请重新登录后从转换记录核对原任务。`;
-      return;
+    if(!pendingCurrent(value)){notice.value='当前申请已变化，请重新核对待处理任务。';return ''}
+    const result=await closeConversionRequest(projectId,value.requestId,value.payload,signal);
+    if(controller.signal.aborted)return '';
+    if(!pendingCurrent(value)){notice.value='当前申请已变化，请重新核对待处理任务。';return ''}
+    if(result.state==='closed'&&result.closed===true){
+      clearPending(value);
+      confirmed.value=false;
+      notice.value='原申请已解除，请重新选择资源并确认参数。';
+      return 'closed';
     }
-    if(controller.signal.aborted)return;
-    clearPending();
-    await router.push(detailLocation(job));
+    if(result.state==='created'&&result.job?.id){
+      if(!validRecoveryJob(result.job,value.requestId,value.payload))throw new Error('原转换任务身份与申请不一致');
+      await verifySession(signal);
+      if(controller.signal.aborted)return '';
+      if(!pendingCurrent(value)){notice.value='当前申请已变化，请重新核对待处理任务。';return ''}
+      clearPending(value);
+      await router.push(detailLocation(result.job));
+      return 'created';
+    }
+    throw new Error('转换申请关闭响应身份不完整');
   }catch(cause){
-    if(controller.signal.aborted)return;
-    const status=(cause as {httpStatus?:number}).httpStatus;
-    const code=(cause as {code?:unknown}).code;
-    if(!pending.value){error.value=browseError(cause)}
-    else if(code==='CONVERSION_CREATE_IN_PROGRESS'){
-      notice.value='相同转换请求正在创建：请按原请求 ID 核验结果，不要换用新的请求 ID 重复提交。';
-    }else if(status!==undefined&&[400,401,403,404,409,422].includes(status)){
-      clearPending();
-      error.value=`转换任务未受理：${browseError(cause)}`;
-    }else{
-      notice.value='转换创建结果待核验：未收到有效回执，原请求 ID 已保留；请先核验，不要重复创建。';
+    if(!controller.signal.aborted)error.value=`解除原申请未完成：${browseError(cause)}。原申请已保留。`;
+    return '';
+  }finally{closing.value=false}
+}
+async function resolveRejectedCreate(value:PendingConversion,cause:unknown){
+  const status=responseStatus(cause),code=responseCode(cause);
+  if(code==='CONVERSION_CREATE_IN_PROGRESS'){
+    notice.value='相同转换请求正在创建：请按原请求 ID 核验结果，不要换用新的请求 ID 重复提交。';
+    return;
+  }
+  if(code==='CONVERSION_REQUEST_CLOSED'){
+    if(pendingCurrent(value)){clearPending(value);confirmed.value=false;notice.value='原申请已解除，请重新选择资源并确认参数。'}
+    return;
+  }
+  if(status===401||!isRejectedResponse(status)){
+    notice.value='转换创建结果待核验：未收到有效回执，原请求 ID 已保留；请先核验，不要重复创建。';
+    return;
+  }
+  // A definitive first-attempt rejection is resolved through the formal close
+  // contract; it never clears the receipt without server-side confirmation.
+  error.value=`转换任务未受理：${browseError(cause)}`;
+  try{
+    const signal=mutationController?.signal||new AbortController().signal;
+    if(!pendingCurrent(value))return;
+    const result=await closeConversionRequest(projectId,value.requestId,value.payload,signal);
+    if(controller.signal.aborted||!pendingCurrent(value))return;
+    if(result.state==='closed'){
+      clearPending(value);confirmed.value=false;
+      notice.value='原申请已解除，请重新选择资源并确认参数。';
+    }else if(result.state==='created'&&result.job?.id){
+      if(!validRecoveryJob(result.job,value.requestId,value.payload))throw new Error('原转换任务身份与申请不一致');
+      clearPending(value);await router.push(detailLocation(result.job));
     }
-  }finally{submitting.value=false}
+  }catch(closeCause){
+    if(!controller.signal.aborted)notice.value=`原申请尚未解除：${browseError(closeCause)}。请保留原请求并核对或手动解除。`;
+  }
 }
 async function verifyPending(){
   const value=pending.value;
-  if(!value||verifying.value||retrying.value)return;
+  if(!value||verifying.value||retrying.value||closing.value)return;
   verifying.value=true;error.value='';notice.value='';
   try{
     const signal=mutationSignal();
     await verifySession(signal);
-    const result=await findConversionByRequest(projectId,value.requestId,signal);
+    if(!pendingCurrent(value)){notice.value='当前申请已变化，请重新核对待处理任务。';return}
+    if(value.phase==='registering'){
+      await ensureRegistered(value,signal);
+      if(!controller.signal.aborted)notice.value='转换申请身份已登记；请按原请求核验或安全重试。';
+      return;
+    }
+    const result=validateRecoveryResponse(
+      await findConversionByRequest(projectId,value.requestId,signal),value.requestId,value.payload);
     if(controller.signal.aborted)return;
-    if(result.found&&result.job?.id){
+    if(!pendingCurrent(value)){notice.value='当前申请已变化，请重新核对待处理任务。';return}
+    if(result.found){
       await verifySession(signal);
       if(controller.signal.aborted)return;
-      clearPending();
+      if(!pendingCurrent(value)){notice.value='当前申请已变化，请重新核对待处理任务。';return}
+      clearPending(value);
       await router.push(detailLocation(result.job));
+      return;
+    }
+    if(result.closed===true){
+      clearPending(value);confirmed.value=false;
+      notice.value='原申请已解除，请重新选择资源并确认参数。';
       return;
     }
     notice.value=result.pending?'服务器正在准备该转换请求，请稍后继续核验。':'尚未查到原转换请求；可保留原请求 ID 继续核验，或按原请求安全重试。';
@@ -466,20 +753,90 @@ async function verifyPending(){
 }
 async function retryPending(){
   const value=pending.value;
-  if(!value||retrying.value||verifying.value)return;
+  if(!value||retrying.value||verifying.value||closing.value)return;
   retrying.value=true;error.value='';notice.value='';
   try{
     const signal=mutationSignal();
     await verifySession(signal);
+    if(!pendingCurrent(value)){notice.value='当前申请已变化，请重新核对待处理任务。';return}
+    if(!(await ensureRegistered(value,signal))||controller.signal.aborted)return;
+    if(!pendingCurrent(value)){notice.value='当前申请已变化，请重新核对待处理任务。';return}
     const job=await createConversionJob(projectId,value.payload,signal);
+    if(controller.signal.aborted)return;
+    if(!pendingCurrent(value)){notice.value='当前申请已变化，请重新核对待处理任务。';return}
+    try{await verifySession(signal);}catch(cause){
+      if(controller.signal.aborted)return;
+      error.value=`${browseError(cause)}。已收到原任务回执，请重新登录后从转换记录核对原任务。`;
+      return;
+    }
+    if(controller.signal.aborted)return;
+    if(!pendingCurrent(value)){notice.value='当前申请已变化，请重新核对待处理任务。';return}
+    clearPending(value);
+    await router.push(detailLocation(job));
+  }catch(cause){
+    if(controller.signal.aborted)return;
+    const code=responseCode(cause);
+    if(code==='CONVERSION_REQUEST_CLOSED'){
+      if(pendingCurrent(value)){clearPending(value);confirmed.value=false;notice.value='原申请已解除，请重新选择资源并确认参数。'}
+      return;
+    }
+    notice.value=`原请求仍未确认：${browseError(cause)}。已保留原请求 ID。`;
+  }finally{retrying.value=false}
+}
+async function submit(){
+  if(journalError.value||pending.value||!canSubmit.value)return;
+  const signature=formSignature();
+  const body:ConversionJobRequest={source_id:sourceId.value,target:target.value,resource_id:resourceId.value,
+    params:params(),dataset_id:'default',calibration_split:'train',calibration_count:100,request_id:newConversionRequestId()};
+  error.value='';notice.value='';
+  submitting.value=true;
+  let saved:PendingConversion|null=null;
+  try{
+    const signal=mutationSignal();
+    await verifySession(signal);
+    if(signature!==formSignature()||!confirmed.value)throw new Error('配置已变化，请重新核对并确认。');
+    savePending(body,'registering');
+    saved={...pending.value!};
+    if(!saved)throw new Error('无法保存原请求编号，本次未提交。');
+    await registerConversionRequest(projectId,body,signal);
     if(controller.signal.aborted)return;
     await verifySession(signal);
     if(controller.signal.aborted)return;
-    clearPending();
+    if(!pendingCurrent(saved)){notice.value='当前申请已变化，请重新核对待处理任务。';return}
+    if(signature!==formSignature()||!confirmed.value||JSON.stringify(saved.payload)!==JSON.stringify(body))
+      throw new Error('配置或确认状态已变化，本次未创建；原申请身份已登记，请核对原申请。');
+    if(!updatePendingPhase(saved,'registered'))throw new Error('转换申请登记已完成，但本地回执更新失败，请核对原申请。');
+    const creating={...saved,phase:'creating' as const};
+    if(!updatePendingPhase(saved,'creating'))throw new Error('转换申请状态更新失败，请核对原申请。');
+    const job=await createConversionJob(projectId,body,signal);
+    if(controller.signal.aborted)return;
+    if(!pendingCurrent(creating)){notice.value='当前申请已变化，请重新核对待处理任务。';return}
+    try{await verifySession(signal);}catch(cause){
+      if(controller.signal.aborted)return;
+      error.value=`${browseError(cause)}。已收到原任务回执，请重新登录后从转换记录核对原任务。`;
+      return;
+    }
+    if(controller.signal.aborted)return;
+    if(!pendingCurrent(creating)){notice.value='当前申请已变化，请重新核对待处理任务。';return}
+    clearPending(creating);
     await router.push(detailLocation(job));
   }catch(cause){
-    if(!controller.signal.aborted)notice.value=`原请求仍未确认：${browseError(cause)}。已保留原请求 ID。`;
-  }finally{retrying.value=false}
+    if(controller.signal.aborted)return;
+    const currentPending=pending.value as PendingConversion|null;
+    if(!currentPending||!saved||!pendingCurrent(saved)){
+      error.value=browseError(cause);
+      return;
+    }
+    if(saved.phase==='registering'&&currentPending.phase==='registering'){
+      error.value=`转换申请登记未确认：${browseError(cause)}。已保留原申请阶段，不会继续创建；请核验申请身份。`;
+      return;
+    }
+    if(currentPending.phase==='registered'&&!isRejectedResponse(responseStatus(cause))){
+      error.value=`转换申请已登记但本次未创建：${browseError(cause)}。原申请已保留，可核验后安全重试或解除。`;
+      return;
+    }
+    await resolveRejectedCreate(currentPending,cause);
+  }finally{submitting.value=false}
 }
 function readCatalog(){
   return reads.run('catalog',loadConversionCatalog,value=>{catalog.value=value},
@@ -504,18 +861,24 @@ onMounted(()=>{
   void readResources();
   void readSources();
 });
+let sourceReadTicket=0;
 async function readSources(offset=0){
+  const ticket=++sourceReadTicket;
   const wanted=browseSources.value?'':requestedSource.value;
+  const query=searchQuerySnapshot();
   await reads.run('sources',signal=>loadConversionSources(projectId,signal,wanted
-    ?{sourceId:wanted}:{search:sourceSearch.value,offset}),value=>{
+    ?{sourceId:wanted}:{search:searchQuerySnapshot(),offset}),value=>{
+    if(ticket!==sourceReadTicket||query!==searchQuerySnapshot()||offset>0&&ticket!==sourceReadTicket)return;
     sources.value=offset?[...sources.value,...value.items]:value.items;
     blockedSources.value=offset?[...blockedSources.value,...value.blocked]:value.blocked;
     nextSourceOffset.value=value.nextOffset;
     sourceLoaded.value=true;
+    if(!offset)blockedExpanded.value=false;
     if(wanted)chooseLoadedSource();
     else if(!requestedSource.value&&!sourceId.value&&!sourceSearch.value)selectSource(value.items[0]?.id||'');
   });
 }
+function searchQuerySnapshot(){return browseSources.value?sourceSearch.value:'';}
 function selectSource(id:string){
   const row=sources.value.find(item=>item.id===id);
   if(row)chosenSource.value=row;
@@ -525,11 +888,14 @@ function selectSource(id:string){
 function searchSources(query:string){
   sourceSearch.value=query;
   nextSourceOffset.value=null;
+  blockedSources.value=[];sources.value=[];blockedExpanded.value=false;sourceReadTicket++;
   void readSources();
 }
 function openSourceBrowser(){
   if(browseSources.value)return;
   browseSources.value=true;
+  nextSourceOffset.value=null;
+  blockedSources.value=[];sources.value=[];blockedExpanded.value=false;sourceReadTicket++;
   void readSources();
 }
 function chooseLoadedSource(){
@@ -550,9 +916,10 @@ async function retrySources(){
   sourceLookupError.value='';
   await readSources();
 }
-watch(targetId,()=>{vendorId.value='';chipId.value='';resourceId.value='';precision.value='';precisionEdited.value=false;advanced.value={};confirmed.value=false});
+watch(targetId,()=>{vendorId.value='';chipId.value='';resourceId.value='';precision.value='';precisionEdited.value=false;inputSize.value='';inputSizeEdited.value=false;advanced.value={};confirmed.value=false});
 watch(vendorId,()=>{chipId.value='';precision.value='';precisionEdited.value=false;confirmed.value=false;resetAdvanced()});
 watch(chipId,()=>{precision.value='';precisionEdited.value=false;confirmed.value=false});
+watch(sourceId,()=>{precision.value='';precisionEdited.value=false;inputSize.value='';inputSizeEdited.value=false;confirmed.value=false;contract.value=null;resetParameterDisplay()});
 watch([cambriconChoices,vendorId,chipId,resourceId],()=>{
   if(cambriconChoices.value.length!==1)return;
   const [recommendation]=cambriconChoices.value;
@@ -563,6 +930,7 @@ watch([cambriconChoices,vendorId,chipId,resourceId],()=>{
   precision.value='fp16';
   if(!resourceId.value&&recommendation.resources.length===1)resourceId.value=recommendation.resources[0].id;
 },{flush:'post'});
+watch(resourceId,(next,previous)=>{if(next&&next!==previous){precision.value='';precisionEdited.value=false;confirmed.value=false}});
 watch([resourceId,resourceOptions,chipId,precision,targetId],()=>{
   if(!resourceId.value)return;
   const row=resourceOptions.value.find(item=>item.id===resourceId.value);
@@ -582,14 +950,25 @@ watch(formSignature,scheduleResolve);
   <div class="conversion-body">
    <section v-if="pending" class="conversion-pending" aria-label="转换提交待核验">
     <h3>转换提交待核验</h3>
-    <p role="status">{{ notice||'请先核验原请求。核验前无法再次创建。' }}</p>
-    <details><summary>原请求编号</summary><span>{{ pending.requestId }}</span> · {{ new Date(pending.createdAt).toLocaleString() }}</details>
+    <p role="status">{{ notice || (pending.phase==='registering' ? '转换申请身份尚未完成登记，请核验后继续。' : pending.phase==='registered' ? '转换申请已登记，尚未确认创建结果，请核验或按原请求安全重试。' : '转换请求尚未确认，请核验原请求。') }}</p>
+    <details><summary>原请求编号</summary><span>{{ pending.requestId }}</span> · {{ new Date(pending.createdAt).toLocaleString() }} · 阶段：{{ pending.phase==='registering'?'登记待确认':pending.phase==='registered'?'已登记待创建':pending.phase==='creating'?'创建结果未知':'历史回执只读核对' }}</details>
     <div class="pending-actions">
-     <el-button size="small" :loading="verifying" :disabled="retrying" @click="verifyPending">核验原请求</el-button>
-     <el-button size="small" :loading="retrying" :disabled="verifying" @click="retryPending">按原请求安全重试</el-button>
+     <el-button size="small" :loading="verifying" :disabled="retrying||closing" @click="verifyPending">{{ pending.phase==='registering'?'核验申请身份':'核验原请求' }}</el-button>
+     <el-button size="small" :loading="retrying" :disabled="verifying||closing" @click="retryPending">按原请求安全重试</el-button>
+     <el-button v-if="pending.phase&&!['legacy','registering'].includes(pending.phase)" size="small" type="warning" plain :loading="closing" :disabled="verifying||retrying" @click="closePending">解除原申请</el-button>
     </div>
    </section>
    <el-alert v-if="journalError" :title="journalError" type="warning" :closable="false"/>
+   <section v-if="legacyPending&&legacyCheck!=='invalid'" class="conversion-pending" aria-label="历史转换回执核对">
+    <h3>历史转换回执核对</h3>
+    <p role="status">{{ legacyMessage || '检测到旧版本转换回执；旧回执不含账号身份，只允许以服务端正式记录核对原任务。' }}</p>
+    <details><summary>历史原请求编号</summary><span>{{ legacyPending.requestId }}</span></details>
+    <div class="pending-actions">
+     <el-button size="small" :loading="legacyCheck==='checking'" @click="checkLegacyPending">核对历史回执</el-button>
+     <el-button v-if="legacyCheck==='found'&&legacyJob?.id" size="small" type="primary" plain @click="viewLegacyJob">查看原任务</el-button>
+     <el-button v-if="legacyCheck==='found'&&legacyJob?.id" size="small" @click="clearLegacyAfterCreated">清除已确认原任务的本地旧回执</el-button>
+    </div>
+   </section>
     <el-alert v-if="error" :title="error" type="error" :closable="false"/>
     <el-alert v-if="notice&&!pending" :title="notice" type="info" :closable="false"/>
     <el-alert v-for="area in (['catalog','resources'] as const)" v-show="reads.errors[area]" :key="area"
@@ -631,9 +1010,13 @@ watch(formSignature,scheduleResolve);
         @click="readSources(nextSourceOffset)">加载更多源模型</el-button>
       <div v-if="blockedForAlgorithm.length" class="conversion-blocked" role="status">
        <strong>部分版本暂不可转换</strong>
-       <p v-for="row in blockedForAlgorithm" :key="row.id">
+       <p v-for="row in blockedForAlgorithm" :key="row.id" :data-blocked-source="row.id" :data-requested="row.id===requestedSource?'true':undefined">
         {{ row.algorithm_name||row.algorithm_id }} / {{ row.version_name||row.version_id }}：{{ row.blocked_message }}<template v-if="row.blocked_action">（{{ row.blocked_action }}）</template>
        </p>
+       <div v-if="blockedLoaded.length>5" class="pending-actions">
+        <span>当前已加载 {{ blockedLoaded.length }} 项<template v-if="nextSourceOffset!==null">，还有更多未加载</template></span>
+        <el-button size="small" link type="primary" @click="blockedExpanded=!blockedExpanded">{{ blockedExpanded?'收起':`展开其余 ${blockedRemaining} 项` }}</el-button>
+       </div>
       </div>
       <p v-if="source" class="conversion-source-facts">
         <span>模型来源：{{ source.model_source_label || (source.source_origin === 'changlian_pretrained' ? '新畅联导入' : '本平台训练') }}</span>
@@ -688,6 +1071,15 @@ watch(formSignature,scheduleResolve);
          <el-option v-for="value in precisionOptions" :key="value" :label="value.toUpperCase()" :value="value"/>
         </el-select>
        </label>
+       <label v-if="target==='cambricon'">输入尺寸
+        <el-select :model-value="inputSizeDisplay" aria-label="输入尺寸" popper-class="conversion-options"
+          @change="(value:unknown)=>{inputSize=String(value);inputSizeEdited=true;confirmed=false}">
+         <el-option value="640" label="640 × 640"/>
+         <el-option value="800" label="800 × 800"/>
+        </el-select>
+        <small v-if="inputSizeError" class="conversion-error" role="alert">{{ inputSizeError }}</small>
+        <small v-else>FP16 / HALF 固定；输入尺寸随冻结来源继承，可手动改选 640 或 800 后重新检查。</small>
+       </label>
       </div>
      </section>
      <details v-if="target!=='cambricon'" class="conversion-disclosure">
@@ -727,7 +1119,27 @@ watch(formSignature,scheduleResolve);
       <summary>实际参数与技术详情</summary>
       <template v-if="contract">
        <h4>实际转换参数</h4>
-       <ReadOnlyFacts :fields="parameterFacts"/>
+       <p v-if="parameterEntries.length" class="conversion-muted" role="status">
+         已显示 {{ visibleParameters.length }} 项，共 {{ parameterEntries.length }} 项
+         <template v-if="parameterEntries.length>80">
+           <el-button link type="primary" @click="parameterExpanded=!parameterExpanded">{{ parameterExpanded?'收起':`展开其余 ${remainingParameters} 项` }}</el-button>
+         </template>
+       </p>
+       <p v-else class="conversion-muted">未提供实际转换参数。</p>
+       <div v-if="parameterEntries.length" class="conversion-parameter-list" aria-label="实际转换参数明细">
+        <div v-for="row in visibleParameters" :key="row.key" class="conversion-parameter-row" :data-parameter="row.key">
+         <div class="conversion-parameter-head">
+          <strong>{{ row.key }}</strong>
+          <el-button link type="primary" size="small" @click="copyParameter(row)">复制</el-button>
+          <el-button v-if="row.truncated||row.structured" link type="primary" size="small"
+            @click="expandedParameters={...expandedParameters,[row.key]:!expandedParameters[row.key]}">{{ expandedParameters[row.key]?'收起':'查看完整值' }}</el-button>
+         </div>
+         <span v-if="copiedParameter===row.key" role="status" class="conversion-muted">已复制脱敏值</span>
+         <span v-if="copyFailed===row.key" role="alert" class="conversion-error">复制失败，请手动选择文本复制。</span>
+         <pre v-if="expandedParameters[row.key]" class="conversion-parameter-full">{{ row.full }}</pre>
+         <code v-else class="conversion-parameter-summary">{{ row.summary }}</code>
+        </div>
+       </div>
        <h4 v-if="parameterSourceFacts.length">参数来源</h4>
        <ReadOnlyFacts v-if="parameterSourceFacts.length" :fields="parameterSourceFacts"/>
        <h4 v-if="contract.source_input_shapes?.length">ONNX 输入形状</h4>
@@ -770,6 +1182,12 @@ watch(formSignature,scheduleResolve);
 .conversion-pending h3 { font-size:14px; }
 .conversion-pending details { font-size:12px; margin-bottom:10px; overflow-wrap:anywhere; }
 .conversion-pending summary { cursor:pointer; }
+.conversion-parameter-list { display:grid; gap:6px; min-width:0; max-height:340px; overflow:auto; }
+.conversion-parameter-row { padding:6px 8px; border:1px solid var(--workspace-line); border-radius:6px; min-width:0; }
+.conversion-parameter-head { display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:12px; }
+.conversion-parameter-head strong { min-width:0; overflow-wrap:anywhere; }
+.conversion-parameter-summary,.conversion-parameter-full { display:block; margin:4px 0 0; white-space:pre-wrap; overflow-wrap:anywhere; word-break:break-word; font-size:11.5px; max-width:100%; user-select:text; }
+.conversion-parameter-full { max-height:220px; overflow:auto; padding:6px; background:var(--workspace-page,#f7f8fa); border-radius:4px; }
 .pending-actions { display:flex; flex-wrap:wrap; gap:8px; }
 .pending-actions :deep(.el-button+.el-button) { margin:0; }
 .conversion-links { justify-content:flex-end; font-size:12px; }

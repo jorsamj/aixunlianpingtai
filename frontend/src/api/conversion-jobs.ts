@@ -150,6 +150,43 @@ export async function createNumericValidation(
   return verifyNumericReceipt(value, projectId, jobId, verificationId);
 }
 
+// Formal application registration binds the request identity to the logged-in
+// server actor before any creation POST is allowed to run.
+export async function registerConversionRequest(
+  projectId: string, body: ConversionJobRequest, signal: AbortSignal,
+) {
+  const value = await request<{
+    ok?: boolean; state?: string; project_id?: string; request_id?: string; request_identity?: string;
+  }>(`${projectRoot(projectId)}/deploy/job-requests`, {
+    method: 'POST', signal, body: JSON.stringify(body),
+  });
+  if (value?.ok !== true || !['registered', 'existing'].includes(String(value.state || '')) ||
+      value.project_id !== projectId || value.request_id !== body.request_id ||
+      !/^[0-9a-f]{64}$/.test(String(value.request_identity || ''))) {
+    throw Object.assign(new Error('转换申请登记回执身份不完整'), { code: 'CONVERSION_REGISTER_RESPONSE_INVALID' });
+  }
+  return value;
+}
+
+// Close an unaccepted application through the same formal owner. It never
+// creates a job or deletes prepared evidence.
+export async function closeConversionRequest(
+  projectId: string, requestId: string, body: ConversionJobRequest, signal: AbortSignal,
+) {
+  const value = await request<{
+    ok?: boolean; state?: string; closed?: boolean; idempotent?: boolean;
+    found?: boolean; job?: ConversionJobDetail;
+  }>(`${projectRoot(projectId)}/deploy/jobs/by-request/${encodeURIComponent(requestId)}/close`, {
+    method: 'POST', signal, body: JSON.stringify(body),
+  });
+  if (value?.ok !== true || !['closed', 'created'].includes(String(value.state || '')) ||
+      typeof value.closed !== 'boolean' || (value.state === 'closed' && value.closed !== true) ||
+      (value.state === 'created' && (value.closed !== false || !value.job?.id))) {
+    throw Object.assign(new Error('转换申请关闭响应身份不完整'), { code: 'CONVERSION_CLOSE_RESPONSE_INVALID' });
+  }
+  return value;
+}
+
 // Read-only recovery of an unconfirmed creation; no new request ID is minted.
 export async function findConversionByRequest(
   projectId: string, requestId: string, signal: AbortSignal,

@@ -97,6 +97,10 @@ test('conversion create disables resources with stale/conflicting/chip/precision
     params:{precision:'fp16',input_width:640,input_height:640,chip:'mlu370',sdk_chip_code:'mlu370',mlu_arch:'mtp_372'}}});
    return route.fulfill({json:{ready:true,status:'convertible',allowed_precisions:['fp16','int8'],params:{}}});
   }
+  if(path===root+'/job-requests'&&request.method()==='POST'){
+   const body=request.postDataJSON();
+   return route.fulfill({json:{ok:true,state:'registered',project_id:'p',request_id:body.request_id,request_identity:'a'.repeat(64)}});
+  }
   if(path===root+'/jobs'&&request.method()==='POST'){
    const body=request.postDataJSON();creates.push(body);
    return route.fulfill({json:{ok:true,job:{...offlineJob,request_id:body.request_id}}});
@@ -173,6 +177,13 @@ test('conversion create disables resources with stale/conflicting/chip/precision
  await expect(dialog.getByRole('combobox',{name:'转换精度'})).toBeDisabled();
  await expect(dialog.getByText('FP16 编译 · FP16 输入与输出 · 生成 .magicmind')).toBeVisible();
  await expect(dialog.getByRole('textbox',{name:'输入尺寸'})).toHaveCount(0);
+ await trigger('输入尺寸').click();
+ await expect(options('输入尺寸').getByRole('option')).toHaveCount(2);
+ await expect(options('输入尺寸').getByRole('option').nth(0)).toContainText('640');
+ await expect(options('输入尺寸').getByRole('option').nth(1)).toContainText('800');
+ await options('输入尺寸').getByRole('option',{name:/800/}).click();
+ await expect.poll(()=>resolved.at(-1)).toMatchObject({target:'cambricon',params:{local_chip_id:'s4',input_size:800}});
+ await expect(dialog.getByRole('combobox',{name:'转换精度'})).toBeDisabled();
  await page.setViewportSize({width:390,height:844});
  await expect(dialog.getByText('MLU370 离线编译')).toBeInViewport();
  expect(creates).toHaveLength(0);
@@ -187,6 +198,7 @@ test('conversion create disables resources with stale/conflicting/chip/precision
  await expect(hardwareStatus).toHaveClass(/el-tag--warning/);
  await expect(page.getByRole('link',{name:'下载离线产物'})).toHaveAttribute('href',root+'/jobs/'+offlineJob.id+'/package');
  expect(creates).toHaveLength(1);
- expect(creates[0]).toMatchObject({target:'cambricon',resource_id:'mlu-sdk',params:{local_chip_id:'s4'}});
+ expect(creates[0]).toMatchObject({target:'cambricon',resource_id:'mlu-sdk',params:{local_chip_id:'s4',input_size:800}});
+ expect(creates[0]).not.toHaveProperty('params.precision');
  await page.screenshot({path:info.outputPath('magicmind-result-390x844.png'),animations:'disabled'});
 });
