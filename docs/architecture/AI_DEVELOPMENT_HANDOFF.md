@@ -1,5 +1,19 @@
 # AI 开发接续入口
 
+## 2027-01-02 · CL-R4 第五阶段第四轮日期布局与 CI 收尾（基线 `b44690550`）
+
+- **实现提交**：`206d0f67c`（转换记录日期组独占整行、内部 Element Plus 包装层/原生日期输入可收缩、保留原 2px 边界断言并增强真实日期/查询/清空交互回归、final-04 截图）、`42525a6f7`（桌面维持原有 5 个等宽筛选字段列，700px 以下恢复 auto-fit）。分支 `feature/external-algorithm-publishing`；`VERSION.txt` 保持 `42.24.615`；未改缓存专项、任务身份专项、后端 API/DB/Task/转换/存储核心、CI Workflow、AGENTS、四份受保护文档。
+- **P5-FINAL-01 根因**：`ConversionHistory.vue` 的 `.history-filter-dates` 原先只 `grid-column: span 2`。在 760×720 下筛选字段 Grid 为 5 列（每列约 120.8px），日期组只分到约 249.6px，每个 `.el-input` 外层仅约 120.8px；而 Element Plus `.el-input__wrapper` 的 `min-width:auto` 不能收缩到原生 `input[type=date]` 的最小内容宽度以下。本地 Windows Chrome 测得 wrapper 固有宽约 133px（超出外层 12.2px，外层 `scrollWidth=133 > clientWidth=121`，结束输入框右边界超出日期组 1.2px，原测试 2px 断言因此恰好通过）；GitHub Linux Chrome 原生日期控件最小内容宽度更大，结束输入框右边界超出日期组 15.203px，触发 CI 第 62 行原有断言失败。**Windows 本地未复现 CI 的 15.203px 数值，但已复现同一内部溢出根因（wrapper/outer scrollWidth 超出与外层 12.2px 溢出），未归咎于偶发环境。**
+- **修复前实测（本地 Chrome）**：
+  - 1440×900：dialog body 1118px，fields 780px（Grid 约 149.6px×5 有效列），日期组 307.19px，起止外层 149.59px，wrapper 149.59px，input 127.59px，结束输入框右边界 494.19px（组右 505.19px，越界 -11px），wrapper 右边界 = 组右边界（0px）。
+  - 760×720：dialog body 710px，fields 636px（Grid 5 列 120.797px），日期组 249.59px（`scrollWidth` 262），起止外层 120.797px，wrapper 133px（`scrollWidth` 133，结束 wrapper 右边界超出日期组 12.2px），input 111px（结束 input 越界 1.2px）；操作按钮组 256px 在下一行，无重叠。
+- **修复方式**：`.history-filter-dates` 改为 `grid-column:1 / -1; width:100%; max-width:420px; min-width:0`，独占一整行并获得 420px 的稳定分组宽度；内部 `.el-input` 保持 `flex:1 1 0; min-width:0`，通过局部 `:deep(.el-input__wrapper){min-width:0;max-width:100%}` 与 `:deep(.el-input__inner){width:100%;min-width:0;box-sizing:border-box}` 让包装层与原生日期输入在分组内收缩，不裁切内容、不隐藏日历图标、不修改 Element Plus 全局样式。
+- **修复后实测（本地 Chrome）**：
+  - 1440×900：fields 780px（5 个筛选字段各约 149.6px，无空列）；日期组 420px（x198→618）；起止外层/wrapper 各 206px（`scrollWidth=206` 无内部溢出），input 各 184px；结束 input 右边界 607px（组内 -11px，原 2px 断言通过），wrapper 右边界 618px = 组右边界；操作按钮组 256px 位于同一行右侧无重叠。
+  - 760×720：fields 636px（5 个筛选字段各约 120.8px）；日期组 420px（x62→482）；起止外层/wrapper 各 206px（`scrollWidth=206`），input 各 184px；结束 input 右边界 471px（组内 -11px），wrapper 右边界 482px = 组右边界；操作按钮组位于下一行，无重叠；开始/结束日期纵向位置一致。
+- **测试与证据**：`npx playwright test tests/native-conversion-experience-clr4.spec.ts --reporter=line`，原失败用例完整通过 **1 passed**；保留原 2px 越界断言与同排/左序断言未放宽，新增 wrapper/外层 `scrollWidth` containment 断言、真实日期输入/日历指示区点击/查询参数/清空筛选验证，以及多记录、长错误、风险提示、详情、表格无横向溢出断言。`npm.cmd run build` **BUILD_EXIT=0**。新截图（本地未提交）：`artifacts/test-runs/CL-R4-P5/final-04-conversion-multiple-records-1440x900.png`、`artifacts/test-runs/CL-R4-P5/final-04-conversion-dates-760x720.png`。
+- **CI 与边界**：基线 `b44690550` 的 Push Frontend Runtime Stabilization 失败（Run `53287790606`，失败 Job `165025198675`，489 passed / 1 failed）已记录为 `CI_FAIL`；本轮提交推送后按最终准确 SHA 单次查询，`gh` 未认证时如实记录 `CI_QUERY_BLOCKED`，不引用旧 SHA 结果。未运行全仓 pytest、完整 Playwright、全量 Node 或未受影响缓存专项（第三轮已独立通过）。真实硬件/生产继续 `HARDWARE_PENDING`/`NOT_VERIFIED`。
+
 ## 2027-01-02 · CL-R4 第五阶段第三轮最终缓存时序及任务身份收尾（基线 `478fb32a3`）
 
 - **实现提交**：`2a9b25f2e`（同一任务旧响应时序保护、跨接口任务观察、取消/超时/作用域失配保护、共享 `MATERIAL_IMPORT` 身份校验与定向反例）。分支 `feature/external-algorithm-publishing`；`VERSION.txt` 保持 `42.24.615`；未改后端 API/权限/DB Schema/Task 安全核心/正式 GT/转换核心/ZIP 核心/CI Workflow/AGENTS/四份受保护文档。
