@@ -3,6 +3,38 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {zipBatchDuplicateKey, zipFingerprint, zipPartPlan} from '../../static/modules/zip-import-runtime.js';
 
+const realSetTimeout = globalThis.setTimeout;
+const realClearTimeout = globalThis.clearTimeout;
+function waitWithTimeout(promise, label, timeoutMs = 10_000) {
+  return new Promise((resolve, reject) => {
+    const timer = realSetTimeout(() => reject(new Error(`等待超时：${label}`)), timeoutMs);
+    promise.then(value => {
+      realClearTimeout(timer);
+      resolve(value);
+    }, error => {
+      realClearTimeout(timer);
+      reject(error);
+    });
+  });
+}
+function createSendSignal(sent) {
+  const waiters = [];
+  return {
+    notify() {
+      for (const waiter of [...waiters]) {
+        if (sent.length >= waiter.count) {
+          waiters.splice(waiters.indexOf(waiter), 1);
+          waiter.resolve();
+        }
+      }
+    },
+    waitFor(count) {
+      if (sent.length >= count) return Promise.resolve();
+      return new Promise(resolve => waiters.push({count, resolve}));
+    },
+  };
+}
+
 test('large ZIP is divided into deterministic resumable parts', () => {
   const parts = zipPartPlan(21, 8, [0,2]);
   assert.deepEqual(parts, [
@@ -203,11 +235,12 @@ test('parallel part failure stops retries aborts siblings and eliminates late PU
   const {uploadZipMultipartJob}=await import('../../static/modules/zip-import-runtime.js');
   const file=new File([new Uint8Array(8)],'parallel.zip',{lastModified:1});
   const xhrs=[],sent=[],events=[];let completeCalls=0;
+  const sendSignal=createSendSignal(sent);
   const xhrFactory=()=>({
     upload:{},status:200,responseText:'{}',aborted:false,
     open(method,url){this.url=url;this.method=method},
     setRequestHeader(){},
-    send(){sent.push(this.url);xhrs.push(this)},
+    send(){sent.push(this.url);xhrs.push(this);sendSignal.notify()},
     abort(){if(this.aborted)return;this.aborted=true;this.onabort?.()},
   });
   const fetchImpl=async url=>{
@@ -217,27 +250,28 @@ test('parallel part failure stops retries aborts siblings and eliminates late PU
   const control={state:'active',xhrs:new Set()};
   const task=uploadZipMultipartJob('p',file,{fetchImpl,xhrFactory,control,onTransfer:event=>events.push(event),concurrency:2,retries:2});
   const outcome=task.then(()=>null,error=>error);
-  const flush=async()=>{for(let i=0;i<6;i++)await new Promise(resolve=>setImmediate(resolve))};
-  for(let i=0;i<20&&sent.length<2;i++)await flush();
+  const drainRetryScheduling=()=>new Promise(resolve=>setImmediate(resolve));
+  await waitWithTimeout(sendSignal.waitFor(2),'initial two part sends');
   assert.equal(sent.length,2);
   const first=xhrs[0],sibling=xhrs[1];
   first.onerror?.();
-  await flush();
-  t.mock.timers.tick(300);await flush();
+  await drainRetryScheduling();
+  t.mock.timers.tick(300);
+  await waitWithTimeout(sendSignal.waitFor(3),'first retry part send');
   assert.equal(sent.length,3);
   xhrs[2].onerror?.();
-  await flush();
-  t.mock.timers.tick(600);await flush();
+  await drainRetryScheduling();
+  t.mock.timers.tick(600);
+  await waitWithTimeout(sendSignal.waitFor(4),'second retry part send');
   assert.equal(sent.length,4);
   xhrs[3].onerror?.();
-  await flush();
-  const error=await outcome;
+  const error=await waitWithTimeout(outcome,'overall failure outcome');
   assert.match(String(error?.message||error),/分片 1 网络连接中断/);
   assert.equal(sibling.aborted,true);
   assert.equal(completeCalls,0);
   assert.ok(events.every(event=>event.totalParts===2));
   const eventCountAtFailure=events.length;
-  t.mock.timers.tick(10000);await flush();
+  t.mock.timers.tick(10000);await drainRetryScheduling();
   assert.equal(sent.length,4,'no new PUT after overall failure');
   assert.equal(events.length,eventCountAtFailure,'no progress callbacks after overall failure');
   assert.equal(completeCalls,0);
@@ -249,11 +283,12 @@ test('transient part interruption still retries once and completes exactly once'
   const {uploadZipMultipartJob}=await import('../../static/modules/zip-import-runtime.js');
   const file=new File([new Uint8Array(8)],'retry.zip',{lastModified:1});
   const xhrs=[],sent=[];let completeCalls=0;
+  const sendSignal=createSendSignal(sent);
   const xhrFactory=()=>({
     upload:{},status:200,responseText:'{}',
     open(method,url){this.url=url;this.method=method},
     setRequestHeader(){},
-    send(){sent.push(this.url);xhrs.push(this)},
+    send(){sent.push(this.url);xhrs.push(this);sendSignal.notify()},
     abort(){this.onabort?.()},
   });
   const fetchImpl=async url=>{
@@ -261,16 +296,16 @@ test('transient part interruption still retries once and completes exactly once'
     return Response.json({upload_id:'retry',part_size:4,completed_parts:[],total_parts:2});
   };
   const task=uploadZipMultipartJob('p',file,{fetchImpl,xhrFactory,onTransfer:()=>{},concurrency:2,retries:2});
-  const flush=async()=>{for(let i=0;i<6;i++)await new Promise(resolve=>setImmediate(resolve))};
-  for(let i=0;i<20&&sent.length<2;i++)await flush();
+  await waitWithTimeout(sendSignal.waitFor(2),'initial two part sends');
   assert.equal(sent.length,2);
   xhrs[0].onerror?.();
-  await flush();
-  t.mock.timers.tick(300);await flush();
+  await new Promise(resolve=>setImmediate(resolve));
+  t.mock.timers.tick(300);
+  await waitWithTimeout(sendSignal.waitFor(3),'retry part send');
   assert.equal(sent.length,3);
   xhrs[1].onload?.();
   xhrs[2].onload?.();
-  const result=await task;
+  const result=await waitWithTimeout(task,'upload completion');
   assert.equal(result.id,'retry-job');
   assert.equal(completeCalls,1);
   assert.equal(sent.length,3,'only the failed part is re-sent once');
