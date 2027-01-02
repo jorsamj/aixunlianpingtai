@@ -67,3 +67,41 @@ def test_independent_test_ground_truth_is_hidden_from_training_runtime(tmp_path:
     assert test_member["label_ref"].startswith("evaluation/ground_truth/test/")
     assert (bundle / test_member["label_ref"]).is_file()
     assert verify_portable_dataset(bundle / "manifest.json")["verified_files"] == 4
+
+
+
+def test_blind_test_workers_pass_explicit_image_size_to_predict():
+    import ast
+
+    project_root = Path(__file__).resolve().parents[2]
+    expected = {
+        "train_worker.py": "blind_imgsz",
+        "checkpoint_validation_worker.py": "blind_imgsz",
+    }
+    floors = {
+        "train_worker.py": "max(int(args.imgsz), FORMAL_BLIND_EVALUATION_MIN_IMGSZ)",
+        "checkpoint_validation_worker.py": "max(int(imgsz), FORMAL_BLIND_EVALUATION_MIN_IMGSZ)",
+    }
+    for file_name, size_expression in expected.items():
+        source = (project_root / file_name).read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        blind_functions = [
+            node for node in ast.walk(tree)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name == "blind_predict"
+        ]
+        assert len(blind_functions) == 1, file_name
+        predictions = [
+            node for node in ast.walk(blind_functions[0])
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "predict"
+        ]
+        assert len(predictions) == 1, file_name
+        params = {item.arg: ast.unparse(item.value) for item in predictions[0].keywords}
+        assert params["imgsz"] == size_expression, (file_name, params)
+        # The explicit size is the formal blind-benchmark floor applied to the
+        # training/probe size, never the bare size and never the model default.
+        assert floors[file_name] in source, file_name
+        assert '"predict_imgsz": int(blind_imgsz)' in source, file_name
+    checkpoint = (project_root / "checkpoint_validation_worker.py").read_text(encoding="utf-8")
+    assert "_blind_test(best_model, data_yaml, runtime_device, args.imgsz)" in checkpoint

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import io
 import json
 import os
@@ -40,7 +41,7 @@ def tiny_jpeg() -> bytes:
     return buffer.getvalue()
 
 
-def build_yolo_zip(path: Path) -> dict[str, float | int]:
+def build_yolo_zip(path: Path, image_count: int = IMAGE_COUNT) -> dict[str, float | int]:
     payload = tiny_jpeg()
     label = b"0 0.5 0.5 0.5 0.5\n"
     started = time.perf_counter()
@@ -49,7 +50,7 @@ def build_yolo_zip(path: Path) -> dict[str, float | int]:
             "data.yaml",
             "train: images/train\nval: images/train\nnc: 1\nnames: [object]\n",
         )
-        for index in range(IMAGE_COUNT):
+        for index in range(image_count):
             stem = f"image_{index:05d}"
             archive.writestr(f"images/train/{stem}.jpg", payload)
             archive.writestr(f"labels/train/{stem}.txt", label)
@@ -217,7 +218,14 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--timeout", type=float, default=1200.0)
     parser.add_argument("--output", type=Path, default=None)
+    parser.add_argument("--images", type=int, default=IMAGE_COUNT,
+                        help="Isolated acceptance fixture count; workflow acceptance keeps the 10000 default.")
+    parser.add_argument("--preflight", action="store_true",
+                        help="Stop after real multipart complete -> storage Worker -> selecting; no start/formal import.")
     args = parser.parse_args()
+    image_count = int(args.images)
+    if image_count <= 0:
+        raise SystemExit("--images must be positive")
 
     repo_root = Path(__file__).resolve().parents[1]
     workspace = Path(tempfile.mkdtemp(prefix="zip-processing-10k-acceptance-")).resolve()
@@ -225,11 +233,16 @@ def main() -> None:
     data_root.mkdir(parents=True, exist_ok=True)
     zip_path = workspace / "ten-thousand-yolo.zip"
     server_log = workspace / "uvicorn.log"
-    metrics = build_yolo_zip(zip_path)
+    worker_log = workspace / "storage-worker.log"
+    metrics = build_yolo_zip(zip_path, image_count)
 
     env = os.environ.copy()
     env["MC_TRAIN_DATA_DIR"] = str(data_root)
     env["MC_PLATFORM_VERSION"] = "test"
+    # Use the same explicit test-only auth bypass as the browser/API harnesses.
+    # Production authentication remains enabled; this flag exists solely for
+    # isolated repositories created by acceptance tests.
+    env["MC_ALLOW_MULTIPLE_PROJECTS_FOR_TESTS"] = "1"
     env["PYTHONUNBUFFERED"] = "1"
     base_url = f"http://127.0.0.1:{args.port}"
 
@@ -254,15 +267,92 @@ def main() -> None:
             text=True,
         )
 
+    worker: subprocess.Popen[str] | None = None
+    worker_cleanup: dict[str, object] | None = None
+    server_cleanup: dict[str, object] | None = None
+
+    def stop_server() -> dict[str, object]:
+        nonlocal server_cleanup
+        if server_cleanup is not None:
+            return server_cleanup
+        before = server.poll()
+        forced = False
+        if before is None:
+            try:
+                server.send_signal(signal.SIGTERM)
+                server.wait(timeout=10)
+            except Exception:
+                forced = True
+                server.kill()
+                server.wait(timeout=5)
+        log_text = server_log.read_text(encoding="utf-8", errors="replace") if server_log.exists() else ""
+        server_cleanup = {
+            "role": "uvicorn web",
+            "pid": server.pid,
+            "was_alive_before_cleanup": before is None,
+            "exit_code": server.returncode,
+            "forced_kill": forced,
+            "log_file": server_log.name,
+            "log_bytes": len(log_text.encode("utf-8")),
+        }
+        return server_cleanup
+
+    def stop_storage_worker() -> dict[str, object]:
+        nonlocal worker, worker_cleanup
+        if worker_cleanup is not None:
+            return worker_cleanup
+        before = worker.poll() if worker is not None else None
+        forced = False
+        if worker is not None and before is None:
+            try:
+                worker.send_signal(signal.SIGTERM)
+                worker.wait(timeout=10)
+            except Exception:
+                forced = True
+                worker.kill()
+                worker.wait(timeout=5)
+        log_text = worker_log.read_text(encoding="utf-8", errors="replace") if worker_log.exists() else ""
+        worker_cleanup = {
+            "role": "storage",
+            "command": "task_worker.py --roles storage (test-isolated; no --once)",
+            "pid": worker.pid if worker is not None else None,
+            "was_alive_before_cleanup": before is None and worker is not None,
+            "exit_code": worker.returncode if worker is not None else None,
+            "forced_kill": forced,
+            "log_file": worker_log.name,
+            "log_bytes": len(log_text.encode("utf-8")),
+            "log_tail": log_text[-4000:],
+        }
+        return worker_cleanup
+
     process = psutil.Process(server.pid)
     session = requests.Session()
     result: dict[str, object] = {
-        "image_count": IMAGE_COUNT,
+        "image_count": image_count,
         "workspace": str(workspace),
         **metrics,
     }
     try:
         wait_for_server(session, base_url, server)
+        with worker_log.open("w", encoding="utf-8") as worker_handle:
+            worker = subprocess.Popen(
+                [
+                    sys.executable, "task_worker.py", "--data-dir", str(data_root),
+                    "--roles", "storage", "--worker-id",
+                    f"zip-10k-acceptance-storage-{os.getpid()}-{args.port}",
+                ],
+                cwd=repo_root, env=env, stdout=worker_handle,
+                stderr=subprocess.STDOUT, text=True,
+            )
+        result["storage_worker_shared_data_root"] = (
+            Path(env["MC_TRAIN_DATA_DIR"]).resolve() == data_root.resolve()
+        )
+        result["storage_worker_started_at"] = time.time()
+        result["storage_worker_pid"] = worker.pid
+        result["storage_worker_alive_for_preflight"] = worker.poll() is None
+        if worker.poll() is not None:
+            raise RuntimeError("storage Worker exited before multipart acceptance: "
+                               + worker_log.read_text(encoding="utf-8", errors="replace")[-2000:])
         rss_baseline_mb, fd_baseline = process_resources(process)
         fd_baseline_snapshot = fd_snapshot(process)
         result["rss_baseline_mb"] = round(rss_baseline_mb, 3)
@@ -271,57 +361,192 @@ def main() -> None:
 
         create_project = session.post(
             f"{base_url}/api/projects",
-            json={"name": "zip-10k-processing-acceptance", "description": "", "labels": []},
+            json={
+                "name": "zip-10k-processing-acceptance",
+                "description": "",
+                "labels": [{"code": "object", "display_name": "object"}],
+            },
             timeout=30,
         )
         create_project.raise_for_status()
         project_id = create_project.json()["id"]
         result["project_id"] = project_id
 
-        upload_result: dict[str, object] = {}
         upload_ping_latencies: list[float] = []
         upload_ping_failures = 0
+        zip_size = zip_path.stat().st_size
+        zip_digest = hashlib.sha256(zip_path.read_bytes()).hexdigest()
+        fingerprint = f"acceptance:{zip_size}:{zip_digest}"
+        session_payload = {
+            "file_name": zip_path.name,
+            "file_size": zip_size,
+            "fingerprint": fingerprint,
+            "part_size": 8 * 1024 * 1024,
+        }
 
-        def do_upload():
-            started = time.perf_counter()
-            try:
-                with zip_path.open("rb") as stream:
-                    response = session.post(
-                        f"{base_url}/api/v19/projects/{project_id}/datasets/default/import/jobs",
-                        files={"file": (zip_path.name, stream, "application/zip")},
-                        timeout=300,
+        upload_started = time.perf_counter()
+        create_started = time.perf_counter()
+        create_upload = session.post(
+            f"{base_url}/api/v19/projects/{project_id}/datasets/default/import/uploads",
+            json=session_payload,
+            timeout=30,
+        )
+        create_upload.raise_for_status()
+        multipart = create_upload.json()
+        multipart_create_seconds = time.perf_counter() - create_started
+        upload_id = str(multipart["upload_id"])
+        part_size = int(multipart["part_size"])
+        total_parts = int(multipart["total_parts"])
+        completed_parts = {int(value) for value in multipart.get("completed_parts") or []}
+        part_seconds: list[float] = []
+        resume_verified = False
+
+        with zip_path.open("rb") as stream:
+            for part_number in range(total_parts):
+                if part_number in completed_parts:
+                    continue
+                offset = part_number * part_size
+                stream.seek(offset)
+                payload = stream.read(min(part_size, zip_size - offset))
+                part_started = time.perf_counter()
+                part_response = session.put(
+                    f"{base_url}/api/v19/projects/{project_id}/import/uploads/{upload_id}/parts/{part_number}",
+                    data=payload,
+                    headers={"Content-Type": "application/octet-stream"},
+                    timeout=120,
+                )
+                part_response.raise_for_status()
+                part_seconds.append(time.perf_counter() - part_started)
+
+                try:
+                    _, latency = timed_get(session, f"{base_url}/api/projects", timeout=5.0)
+                    upload_ping_latencies.append(latency)
+                except Exception:
+                    upload_ping_failures += 1
+
+                # Exercise the real resume seam after at least one durable part:
+                # the same fingerprint must resolve to the same upload session and
+                # expose the already committed part instead of starting over.
+                if not resume_verified:
+                    resumed = session.post(
+                        f"{base_url}/api/v19/projects/{project_id}/datasets/default/import/uploads",
+                        json=session_payload,
+                        timeout=30,
                     )
-                upload_result["http_seconds"] = time.perf_counter() - started
-                upload_result["status_code"] = response.status_code
-                upload_result["body"] = response.json()
-            except BaseException as error:
-                upload_result["error"] = repr(error)
+                    resumed.raise_for_status()
+                    resumed_body = resumed.json()
+                    if str(resumed_body.get("upload_id") or "") != upload_id:
+                        raise AssertionError("multipart resume returned a different upload_id")
+                    if part_number not in {int(value) for value in resumed_body.get("completed_parts") or []}:
+                        raise AssertionError("multipart resume did not expose the committed part")
+                    resume_verified = True
 
-        upload_thread = threading.Thread(target=do_upload, daemon=True)
-        upload_thread.start()
-        while upload_thread.is_alive():
+        finalize_started = time.perf_counter()
+        complete = session.post(
+            f"{base_url}/api/v19/projects/{project_id}/import/uploads/{upload_id}/complete",
+            timeout=30,
+        )
+        if complete.status_code not in {200, 202}:
+            raise RuntimeError(f"multipart complete status={complete.status_code} body={complete.text[:500]}")
+        finalize_deadline = time.monotonic() + 300
+        job = None
+        while time.monotonic() < finalize_deadline:
             try:
-                _, latency = timed_get(session, f"{base_url}/api/projects", timeout=5.0)
+                response, latency = timed_get(
+                    session,
+                    f"{base_url}/api/v19/projects/{project_id}/import/jobs/{upload_id}",
+                    timeout=10.0,
+                )
                 upload_ping_latencies.append(latency)
             except Exception:
                 upload_ping_failures += 1
-            time.sleep(0.05)
-        upload_thread.join()
-        if upload_result.get("error"):
-            raise RuntimeError(f"upload failed: {upload_result['error']}")
-        if int(upload_result.get("status_code") or 0) >= 400:
-            raise RuntimeError(f"upload status={upload_result.get('status_code')} body={upload_result.get('body')}")
-        job = dict(upload_result["body"])
-        job_id = job["id"]
+                time.sleep(0.1)
+                continue
+            body = response.json()
+            state = str(body.get("status") or "").lower()
+            if state == "failed":
+                raise RuntimeError(f"multipart finalize failed: {body.get('error') or body.get('message')}")
+            if state == "selecting":
+                job = body
+                break
+            time.sleep(0.1)
+        if job is None:
+            raise TimeoutError("multipart ZIP did not reach selecting state within 300s")
+
+        raw_job_path = data_root / "projects" / project_id / "import_jobs" / upload_id / "job.json"
+        raw_job = json.loads(raw_job_path.read_text(encoding="utf-8"))
+        finalize_owner = str(raw_job.get("finalize_execution_owner") or "")
+        finalize_task_id = str(raw_job.get("finalize_task_id") or "")
+        finalize_artifact = (
+            data_root / "task_runtime" / "artifacts" / finalize_task_id / "finalize" / "result.json"
+        )
+        artifact_deadline = time.monotonic() + 10
+        while not finalize_artifact.is_file() and time.monotonic() < artifact_deadline:
+            time.sleep(0.02)
+        finalize_result = (
+            json.loads(finalize_artifact.read_text(encoding="utf-8")) if finalize_artifact.is_file() else {}
+        )
+        worker_alive_at_selecting = worker.poll() is None
+        result["multipart_finalize_owner"] = finalize_owner
+        result["multipart_finalize_task_id"] = finalize_task_id
+        result["multipart_finalize_result"] = {
+            "execution_owner": finalize_result.get("execution_owner"),
+            "upload_id_matches": finalize_result.get("upload_id") == upload_id,
+            "project_id_matches": finalize_result.get("project_id") == project_id,
+            "task_id_matches": finalize_result.get("finalize_task_id") == finalize_task_id,
+            "job_status": finalize_result.get("job_status"),
+            "scan_ready": finalize_result.get("scan_ready"),
+            "attempt": finalize_result.get("attempt"),
+            "worker_id": finalize_result.get("worker_id"),
+            "worker_pid": finalize_result.get("worker_pid"),
+        }
+        result["storage_worker_alive_at_selecting"] = worker_alive_at_selecting
+        if finalize_owner != "worker" or not finalize_task_id:
+            raise RuntimeError(f"multipart finalize was not admitted to storage Worker: {raw_job}")
+        if finalize_result.get("execution_owner") != "worker" or finalize_result.get("scan_ready") is not True:
+            raise RuntimeError(f"missing real Worker finalize artifact: {finalize_result}")
+        if finalize_result.get("upload_id") != upload_id or finalize_result.get("project_id") != project_id:
+            raise RuntimeError("Worker finalize artifact identity mismatch")
+        if not worker_alive_at_selecting:
+            raise RuntimeError("storage Worker exited before multipart selecting")
+        if args.preflight:
+            result["preflight_only"] = True
+            result["worker_process"] = stop_storage_worker()
+            result["server_process"] = stop_server()
+            output = json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True)
+            print("ZIP_10K_PREFLIGHT=" + json.dumps(result, ensure_ascii=False, sort_keys=True))
+            if args.output:
+                args.output.parent.mkdir(parents=True, exist_ok=True)
+                args.output.write_text(output + "\n", encoding="utf-8")
+            return
+
+        preview_response = session.get(
+            f"{base_url}/api/v19/projects/{project_id}/import/jobs/{upload_id}",
+            params={"include_images": "true", "image_limit": 500},
+            timeout=30,
+        )
+        preview_response.raise_for_status()
+        preview_job = preview_response.json()
+        upload_total_seconds = time.perf_counter() - upload_started
+        finalize_seconds = time.perf_counter() - finalize_started
+        job_id = upload_id
         result.update(
             {
                 "job_id": job_id,
-                "create_http_seconds": round(float(upload_result["http_seconds"]), 6),
+                "upload_protocol": "multipart",
+                "multipart_upload_id": upload_id,
+                "multipart_part_size": part_size,
+                "multipart_total_parts": total_parts,
+                "multipart_resume_verified": resume_verified,
+                "multipart_create_seconds": round(multipart_create_seconds, 6),
+                "multipart_part_seconds": [round(value, 6) for value in part_seconds],
+                "multipart_finalize_seconds": round(finalize_seconds, 6),
+                "create_http_seconds": round(upload_total_seconds, 6),
                 "server_upload_seconds": float(job.get("upload_seconds") or 0),
                 "server_scan_seconds": float(job.get("scan_seconds") or 0),
                 "create_image_count": int(job.get("image_count") or 0),
-                "create_preview_count": len(job.get("images") or []),
-                "create_images_truncated": bool(job.get("images_truncated")),
+                "create_preview_count": len(preview_job.get("images") or []),
+                "create_images_truncated": bool(preview_job.get("images_truncated")),
                 "upload_ping_samples": len(upload_ping_latencies),
                 "upload_ping_failures": upload_ping_failures,
                 "upload_ping_p50_ms": round(median(upload_ping_latencies) * 1000, 3) if upload_ping_latencies else 0.0,
@@ -330,14 +555,38 @@ def main() -> None:
             }
         )
 
+        external_classes = list(job.get("external_classes") or [])
+        if not bool(job.get("label_confirmation_required")):
+            raise AssertionError("YOLO 10k acceptance must require explicit label confirmation")
+        if not any(
+            str(row.get("class_id")) == "0" and str(row.get("name") or "") == "object"
+            for row in external_classes
+        ):
+            raise AssertionError(f"unexpected external classes: {external_classes!r}")
+        result["label_confirmation_required"] = True
+        result["external_classes"] = external_classes
+
         start_started = time.perf_counter()
+        start_payload = {
+            "selected_paths": [],
+            "label_mapping": {"0": "object"},
+            # The ZIP start contract requires an explicit sample purpose for an
+            # annotated dataset; without it the API answers 422.
+            "sample_type": "positive",
+            "intended_label_codes": ["object"],
+        }
         start_response = session.post(
             f"{base_url}/api/v19/projects/{project_id}/import/jobs/{job_id}/start",
-            json={"selected_paths": []},
+            json=start_payload,
             timeout=30,
         )
         start_seconds = time.perf_counter() - start_started
-        start_response.raise_for_status()
+        if start_response.status_code >= 400:
+            # Surface the authoritative error instead of a bare status code.
+            raise AssertionError(
+                "import start rejected: HTTP "
+                f"{start_response.status_code} {start_response.text[:2000]}"
+            )
         result["start_http_seconds"] = round(start_seconds, 6)
         result["start_status"] = start_response.json().get("status")
 
@@ -364,7 +613,11 @@ def main() -> None:
             body = response.json()
             progress = float(body.get("progress") or 0.0)
             if progress + 1e-9 < last_progress:
-                raise AssertionError(f"progress regressed: {last_progress} -> {progress}")
+                raise AssertionError(
+                    f"progress regressed: {last_progress} -> {progress}; "
+                    f"HTTP {response.status_code}, job={body.get('id')!r}, "
+                    f"status={body.get('status')!r}, phase={body.get('phase')!r}"
+                )
             last_progress = progress
             progress_values.append(progress)
             observed_updates.add(str(body.get("updated_at") or ""))
@@ -394,7 +647,7 @@ def main() -> None:
         result.update(
             {
                 "worker_wall_seconds": round(worker_wall_seconds, 6),
-                "images_per_second": round(IMAGE_COUNT / worker_wall_seconds, 3),
+                "images_per_second": round(image_count / worker_wall_seconds, 3),
                 "terminal_status": terminal_job.get("status"),
                 "terminal_progress": float(terminal_job.get("progress") or 0.0),
                 "server_processing_seconds": float(terminal_job.get("processing_seconds") or 0.0),
@@ -449,13 +702,17 @@ def main() -> None:
         assertions = {
             "terminal_done": terminal_job.get("status") == "done",
             "progress_100": float(terminal_job.get("progress") or 0.0) == 100.0,
-            "create_10k": result["create_image_count"] == IMAGE_COUNT,
+            "create_10k": result["create_image_count"] == image_count,
+            "multipart_protocol": result["upload_protocol"] == "multipart",
+            "multipart_resume": result["multipart_resume_verified"] is True,
+            "multipart_parts_complete": result["multipart_total_parts"] >= 1 and len(result["multipart_part_seconds"]) <= result["multipart_total_parts"],
+            "manual_label_confirmation": result["label_confirmation_required"] is True,
             "bounded_create_preview": result["create_preview_count"] <= 500 and result["create_images_truncated"] is True,
-            "report_truth": result["report_imported_images"] == IMAGE_COUNT and result["report_annotated_images"] == IMAGE_COUNT and result["report_boxes"] == IMAGE_COUNT,
-            "material_truth": result["material_total"] == IMAGE_COUNT and result["material_boxes"] == IMAGE_COUNT and result["material_annotated"] == IMAGE_COUNT,
-            "annotation_truth": result["annotation_total"] == IMAGE_COUNT and result["annotation_annotated"] == IMAGE_COUNT and result["annotation_boxes"] == IMAGE_COUNT,
-            "stored_file_truth": result["upload_file_count"] == IMAGE_COUNT,
-            "manifest_truth": result["scan_manifest_count"] == IMAGE_COUNT,
+            "report_truth": result["report_imported_images"] == image_count and result["report_annotated_images"] == image_count and result["report_boxes"] == image_count,
+            "material_truth": result["material_total"] == image_count and result["material_boxes"] == image_count and result["material_annotated"] == image_count,
+            "annotation_truth": result["annotation_total"] == image_count and result["annotation_annotated"] == image_count and result["annotation_boxes"] == image_count,
+            "stored_file_truth": result["upload_file_count"] == image_count,
+            "manifest_truth": result["scan_manifest_count"] == image_count,
             "hot_job_bounded": result["job_json_bytes"] < 64 * 1024,
             "progress_is_live": result["observed_job_updates"] >= 10 and result["observed_progress_values"] >= 10,
             "start_is_background": result["start_http_seconds"] < 5.0,
@@ -468,6 +725,8 @@ def main() -> None:
         }
         result["assertions"] = assertions
         result["acceptance_passed"] = all(assertions.values())
+        result["worker_process"] = stop_storage_worker()
+        result["server_process"] = stop_server()
 
         output = json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True)
         print("ZIP_10K_ACCEPTANCE=" + json.dumps(result, ensure_ascii=False, sort_keys=True))
@@ -483,16 +742,20 @@ def main() -> None:
             session.close()
         except Exception:
             pass
-        if server.poll() is None:
-            try:
-                server.send_signal(signal.SIGTERM)
-                server.wait(timeout=10)
-            except Exception:
-                server.kill()
-                server.wait(timeout=5)
+        try:
+            stop_storage_worker()
+        except Exception as error:
+            print(f"ZIP_10K_STORAGE_WORKER_CLEANUP_ERROR: {error}")
+        try:
+            stop_server()
+        except Exception as error:
+            print(f"ZIP_10K_SERVER_CLEANUP_ERROR: {error}")
         if server_log.exists():
             print("ZIP_10K_SERVER_LOG_TAIL")
             print(server_log.read_text(encoding="utf-8", errors="replace")[-8000:])
+        if worker_log.exists():
+            print("ZIP_10K_STORAGE_WORKER_LOG_TAIL")
+            print(worker_log.read_text(encoding="utf-8", errors="replace")[-4000:])
 
 
 if __name__ == "__main__":

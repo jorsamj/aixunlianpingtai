@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -14,6 +15,7 @@ from .training_label_tasks import _install_scoped_training_hooks
 
 
 _RECOVERABLE_STAGES = {"final_validation", "post_training"}
+logger = logging.getLogger(__name__)
 _FALSE_FINAL_VALIDATION_HANDSHAKE = (
     "final validation process exited without a trusted completion handshake"
 )
@@ -108,15 +110,22 @@ def _trusted_retry_candidate(context, data_dir: Path) -> dict[str, Any] | None:
     if not assigned_device:
         return None
 
+    old_resource_context = context.artifacts.read_json(
+        context.task.task_id,
+        "resource-context.json",
+        default={},
+    )
+    resource_context = dict(old_resource_context) if isinstance(old_resource_context, Mapping) else {}
+    resource_context.update(
+        gpu_uuid=assignment.get("gpu_uuid"),
+        reserved_bytes=assignment.get("reserved_bytes"),
+        recovery=True,
+    )
     resource_context_ref = "recovery-resource-context.json"
     context.artifacts.atomic_write_json(
         context.task.task_id,
         resource_context_ref,
-        {
-            "gpu_uuid": assignment.get("gpu_uuid"),
-            "reserved_bytes": assignment.get("reserved_bytes"),
-            "recovery": True,
-        },
+        resource_context,
     )
 
     payload = context.artifacts.read_json(
@@ -151,6 +160,7 @@ def _trusted_retry_candidate(context, data_dir: Path) -> dict[str, Any] | None:
 
     return {
         "failure": dict(failure),
+        "checkpoint_sha256": expected_sha,
         "project": project,
         "job_file": job_file,
         "job": dict(job),
@@ -421,6 +431,17 @@ class RecoveryHardenedLabelContractTrainingHandler(HardenedLabelContractTraining
             return super().recover(context)
 
         project = candidate["project"]
+        execution_ref = f"checkpoint-recovery-{context.execution_generation}.json"
+        execution = {
+            "task_id": context.task.task_id,
+            "project_id": context.task.project_id,
+            "attempt": context.execution_generation,
+            "checkpoint_sha256": candidate["checkpoint_sha256"],
+        }
+        try:
+            context.artifacts.atomic_write_json(context.task.task_id, execution_ref, execution)
+        except OSError:
+            logger.warning("Unable to persist checkpoint execution evidence", exc_info=True)
         job = _reconcile_successful_final_validation(
             job_file=candidate["job_file"],
             expected_task_id=context.task.task_id,
@@ -462,6 +483,15 @@ class RecoveryHardenedLabelContractTrainingHandler(HardenedLabelContractTraining
         )
         if isinstance(contract, Mapping) and contract:
             self._persist_result_contract(context, project, contract)
+        status, result_ref = outcome
+        try:
+            context.artifacts.atomic_write_json(
+                context.task.task_id,
+                execution_ref,
+                {**execution, "result_status": status.value, "result_ref": result_ref},
+            )
+        except OSError:
+            logger.warning("Unable to persist checkpoint completion evidence", exc_info=True)
         return outcome
 
 

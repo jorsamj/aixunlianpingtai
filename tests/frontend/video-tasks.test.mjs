@@ -53,6 +53,7 @@ test('persistent public statuses drive polling and result counts', () => {
     video_name: 'demo.mp4', mode: 'fixed_count', fixed_count: 8,
   });
   assert.equal(task.extractedFrames, 8);
+  assert.equal(task.progressKnown, false);
   assert.equal(task.samplingText, '固定抽取 8 帧');
   assert.equal(task.statusText, '已完成');
 });
@@ -65,6 +66,8 @@ test('queued video row preserves durable resource queue position', () => {
     resource_queue_position: 3, resource_queue_position_exact: true,
   });
   assert.equal(task.runtimeText, '资源队列第 3 位');
+  assert.equal(task.progressKnown, true);
+  assert.equal(task.progress, 0);
   const html = finalVideoRowRenderer()(task);
   assert.match(html, /资源队列第 3 位/);
 });
@@ -121,7 +124,23 @@ test('video task canonical task_status wins and inexact rank is not rendered as 
   });
   assert.equal(task.status, 'WAITING_RESOURCE');
   assert.equal(task.progress_percent, 14);
+  assert.equal(task.progressKnown, true);
   assert.equal(isActiveVideoTask(task), true);
   assert.match(task.runtimeText, /VIDEO_WORKER_BUSY/);
   assert.doesNotMatch(task.runtimeText, /资源队列第 6 位/);
+});
+
+
+test('video delta patch keeps task and progress DOM identity contract', () => {
+  const source = fs.readFileSync(new URL('../../static/app.js', import.meta.url), 'utf8');
+  const start = source.indexOf('function videoTaskRow424(t)');
+  const end = source.indexOf('window.refreshVideo424Delta', start);
+  assert.ok(start >= 0 && end > start);
+  const block = source.slice(start, end);
+  assert.match(block, /data-progress=/);
+  assert.match(block, /style="transform:scaleX/);
+  assert.match(block, /function patchVideoRow424\(current,next\)/);
+  assert.match(block, /currentBar\.style\.transform=nextBar\.style\.transform/);
+  assert.doesNotMatch(block, /old\.replaceWith\(next\)/);
+  assert.doesNotMatch(block, /progress424"><i style="width:/);
 });

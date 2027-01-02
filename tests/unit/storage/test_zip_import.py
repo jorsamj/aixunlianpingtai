@@ -397,7 +397,7 @@ def test_encrypted_and_unsupported_compression_fail_preflight(tmp_path, monkeypa
     monkeypatch.setattr(zip_import.zipfile.ZipFile, "infolist", infolist)
     with pytest.raises(UnsafeArchive) as captured:
         run_extract(archive, tmp_path / "target")
-    assert captured.value.code == "ZIP_INVALID_ARCHIVE"
+    assert captured.value.code == ("ZIP_UNSUPPORTED_COMPRESSION" if field=="compress_type" else "ZIP_INVALID_ARCHIVE")
     assert not (tmp_path / "target").exists()
 
 
@@ -565,6 +565,34 @@ def test_untrusted_completed_record_is_reextracted(tmp_path, mismatch):
     assert report.members["a.txt"] == record("a.txt", data)
 
 
+def test_unrecorded_member_from_an_unpersisted_batch_is_reextracted(tmp_path, monkeypatch):
+    """Batch checkpointing persists every N members, so a crash can leave files
+    that were written but never recorded. A resumed run must trust only verified
+    records, re-extract the unrecorded members and still publish the full set."""
+    first, second, third = b"persisted before the batch", b"written but unrecorded", b"never written"
+    archive = make_zip(tmp_path, [("a.txt", first), ("b.txt", second), ("c.txt", third)])
+    root = tmp_path / "target"
+    payload = task_directory(root) / "payload"
+    payload.mkdir(parents=True)
+    (payload / "a.txt").write_bytes(first)
+    (payload / "b.txt").write_bytes(b"partial bytes from the interrupted batch")
+    opened = []
+    original_open = zipfile.ZipFile.open
+
+    def open_member(stream, member, *args, **kwargs):
+        opened.append(member.filename)
+        return original_open(stream, member, *args, **kwargs)
+
+    monkeypatch.setattr(zip_import.zipfile.ZipFile, "open", open_member)
+    report = run_extract(archive, root, completed={"a.txt": asdict(record("a.txt", first))})
+    assert opened == ["b.txt", "c.txt"]
+    assert report.published and report.extracted_files == 3
+    assert report.members["b.txt"] == record("b.txt", second)
+    assert (root / PREFIX / "b.txt").read_bytes() == second
+    assert (root / PREFIX / "a.txt").read_bytes() == first
+    assert not task_directory(root).exists()
+
+
 @pytest.mark.parametrize("crash_after_publish", [False, True])
 def test_process_death_can_recover_using_verified_records_and_owner_marker(tmp_path, monkeypatch, crash_after_publish):
     data = b"completed before process death"
@@ -693,3 +721,27 @@ def test_public_errors_do_not_expose_absolute_server_paths(tmp_path, monkeypatch
         assert str(path) not in " ".join(str(value) for value in public.values())
     if failure == "replace_error":
         assert error.__cause__ is original_error
+
+@pytest.mark.parametrize('method', [9,93])
+def test_compression_diagnostic_counts_every_affected_file_before_extraction(tmp_path, monkeypatch, method):
+    archive=make_zip(tmp_path,[('supported.txt',b'ok'),('a.txt',b'a'),('b.txt',b'b')])
+    original=zipfile.ZipFile.infolist
+    def infolist(stream):
+        entries=original(stream)
+        for item in entries[1:]: item.compress_type=method
+        return entries
+    monkeypatch.setattr(zipfile.ZipFile,'infolist',infolist)
+    with pytest.raises(zip_import.UnsupportedZipCompression) as captured:
+        run_extract(archive,tmp_path/'target')
+    assert str(method) in str(captured.value)
+    assert '2' in str(captured.value) and 'Deflate' in captured.value.solution
+    assert captured.value.context['affected_files']==2
+    assert not (tmp_path/'target').exists()
+
+@pytest.mark.parametrize('method',[zipfile.ZIP_STORED,zipfile.ZIP_DEFLATED,zipfile.ZIP_BZIP2,zipfile.ZIP_LZMA])
+def test_existing_zip_codecs_keep_directory_and_payload_semantics(tmp_path, method):
+    archive=make_zip(tmp_path,[('images/unannotated.jpg',b'image-payload'),('labels/a.txt',b'0 .5 .5 .2 .2')],compression=method)
+    root=tmp_path/'target'
+    run_extract(archive,root)
+    assert (root/PREFIX/'images/unannotated.jpg').read_bytes()==b'image-payload'
+    assert (root/PREFIX/'labels/a.txt').read_bytes()==b'0 .5 .5 .2 .2'

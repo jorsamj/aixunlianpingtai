@@ -1,0 +1,49 @@
+[Unit]
+Description=MagicMind controlled container runner
+Documentation=file:/opt/magicmind-runner/app/deploy/cambricon/README.md
+After=local-fs.target
+
+[Service]
+Type=simple
+# Install a root-owned copy of the repository under /opt/magicmind-runner/app;
+# never point ExecStart at a vipuser-writable development checkout.
+#
+# Authorization chain A (vipuser/Worker -> runner Unix Socket):
+#   User=magicmind-runner UID must equal profile.container_user UID.
+#   Group=magicmind-callers GID must equal profile.runner_socket_gid and the
+#   GID in profile.container_user.  vipuser is a member of magicmind-callers;
+#   the runner socket is 0660 magicmind-runner:magicmind-callers.
+#   Per-request output directories are 0770 with the same UID/GID mapping and
+#   artifacts are 0640 so only the mapped container/runner identity and the
+#   receiver/caller group can write/collect them.
+# Authorization chain B (runner service -> independent Docker Socket):
+#   magicmind-runner is in magicmind-docker (GID == profile.docker_socket_gid),
+#   which owns the independent Docker Socket 0660 root:magicmind-docker.
+#   vipuser is NOT in magicmind-docker.  Do not add platform accounts to it.
+User=magicmind-runner
+Group=magicmind-callers
+SupplementaryGroups=magicmind-docker
+WorkingDirectory=/opt/magicmind-runner/app
+Environment=PYTHONPATH=/opt/magicmind-runner/app
+ExecStart=/opt/magicmind-runner/venv/bin/python -s -m platform_core.cambricon_runner --profile /etc/magicmind-runner/profile.json --allowed-uid 1001
+Environment=PYTHONDONTWRITEBYTECODE=1
+UMask=0077
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX
+ReadOnlyPaths=/opt/magicmind-runner /etc/magicmind-runner
+ReadWritePaths=/var/lib/magicmind-platform/data /run/magicmind-runner
+RuntimeDirectory=magicmind-runner
+RuntimeDirectoryMode=0750
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

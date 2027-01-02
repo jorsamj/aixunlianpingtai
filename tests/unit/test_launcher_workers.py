@@ -68,6 +68,22 @@ def test_background_registry_owns_resource_discovery_but_not_training(tmp_path):
     assert "discovery" in registration.roles
 
 
+def test_the_default_background_worker_can_run_both_evaluation_kinds(tmp_path):
+    """A registered role that the supervisor never starts can never claim a task."""
+    registration = resolve_worker_registration(tmp_path, set(BACKGROUND_ROLES))
+
+    assert TaskKind.MOTHER_MODEL_EVALUATION in registration.handlers
+    assert TaskKind.MODEL_EVALUATION in registration.handlers
+    assert {"model-evaluation", "mother-model-evaluation"}.issubset(
+        set(BACKGROUND_ROLES))
+    assert {"mother-model-evaluation", "model-evaluation"}.issubset(
+        set(registration.roles))
+    # The mother-model evaluation worker must advertise its own claim capability.
+    from platform_core.mother_model_evaluation_tasks import CAPABILITY
+
+    assert CAPABILITY in registration.capabilities
+
+
 def test_task_worker_all_role_runtime_delegates_to_isolated_supervisor(monkeypatch, tmp_path):
     captured = {}
 
@@ -101,12 +117,13 @@ def test_task_worker_all_role_runtime_delegates_to_isolated_supervisor(monkeypat
     assert captured["once"] is False
 
 
-def test_training_only_registry_cannot_claim_non_training_task_kinds(tmp_path):
+def test_training_only_registry_owns_supported_training_capabilities(tmp_path):
     registration = resolve_worker_registration(tmp_path, {"training"})
 
     assert set(registration.handlers) == {TaskKind.TRAINING}
     assert registration.roles == frozenset({"training"})
     assert "training.ultralytics" in registration.capabilities
+    assert "training.paddle" not in registration.capabilities
 
 
 def test_scheduler_default_idle_poll_supports_subsecond_claim_cycle():

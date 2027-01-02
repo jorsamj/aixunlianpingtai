@@ -17,3 +17,10 @@ test('model publish updates algorithm versions and pending state locally', () =>
   assert.equal(app.includes("state.pending=(state.pending||[]).filter(x=>x.name!==name&&(!r.version.model_key||x.model_key!==r.version.model_key))"), true);
   assert.equal(app.includes("state.assigningModel=null;closeModal();render();toast('已发布为算法版本')"), true);
 });
+
+test('pending models are read as bounded server pages', () => {
+  assert.equal(app.includes("publish/pending?page=${state.pendingPage||1}&page_size=200"), true);
+  assert.equal(app.includes("window.loadPendingPage=async delta=>"), true);
+  assert.equal(app.includes("state.pendingHasNext=Boolean(page?.has_next)"), true);
+  assert.equal(app.includes("state.pendingTotal=pendingPage?.total??state.pending.length"), true);
+});
