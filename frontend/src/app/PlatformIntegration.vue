@@ -176,17 +176,60 @@ async function toggleMapping(row:{key:string;label:string;enabled:boolean}){
  }catch(e){writeError.value=`映射保存失败：${e instanceof Error?e.message:'未知错误'}`}
  finally{saving.value=false}
 }
-const mappingEdit=ref<{key:string;platform:string;chip:string;chips:Record<string,string>;advanced:boolean;advancedJson:string;revision:number;catalogRevision?:number}|null>(null),mappingSaving=ref(false);
+const mappingEdit=ref<{key:string;platform:string;chip:string;chips:Record<string,string>;advanced:boolean;advancedJson:string;revision:number;catalogRevision?:number}|null>(null),mappingSaving=ref(false),mappingDraftNotice=ref('');
 function parseChipMappings(text:string):Record<string,string>{
  const parsed=JSON.parse(text||'{}');
  if(!parsed||typeof parsed!=='object'||Array.isArray(parsed)||Object.values(parsed).some(value=>typeof value!=='string'))throw new Error('芯片绑定必须是本地ID到远端ID的字符串对象');
  return Object.fromEntries(Object.entries(parsed as Record<string,string>).sort(([left],[right])=>left.localeCompare(right)));
 }
-function editMapping(row:{key:string}){
- const current=publish.value?.config?.target_mappings?.[row.key]||{};
+function editMapping(row:{key:string},prefill?:TargetMapping){
+ const current=prefill||publish.value?.config?.target_mappings?.[row.key]||{};
  const config=publish.value?.config||{};
  const chips={...current.chip_mappings||{}};
+ mappingDraftNotice.value='';
  mappingEdit.value={key:row.key,platform:String(current.compute_platform_id||''),chip:String(current.chip_code||''),chips,advanced:false,advancedJson:JSON.stringify(chips,null,2),revision:Number(config.mapping_revision||0),catalogRevision:publish.value?.local_catalog?.revision};
+}
+function adoptLegacyProposal(row:{key:string},proposal:{local_vendor_id?:string;status?:string;mapping?:TargetMapping}){
+ if(proposal.status!=='READY'||!proposal.mapping)return;
+ editMapping(row,{...proposal.mapping,local_vendor_id:proposal.local_vendor_id||row.key.slice(7)});
+ mappingDraftNotice.value='已放入旧绑定草稿，尚未保存；请核对本地目录与外部平台后明确保存。';
+}
+async function restoreMappingDraft(){
+ const edit=mappingEdit.value,config=publish.value?.config;
+ if(!edit||!config)return;
+ if(Number(config.mapping_revision||0)!==edit.revision){
+  writeError.value='交付映射已被其他操作更新；请先重新加载最新配置并核对差异，不能静默覆盖。';
+  return;
+ }
+ const history=Array.isArray(config.mapping_history)?config.mapping_history:[];
+ const previous=history.length?history[history.length-1] as {revision?:number;target_mappings?:Record<string,TargetMapping>}:null;
+ const restored=previous?.target_mappings?.[edit.key];
+ if(!previous||!restored){writeError.value='上一版交付映射不包含当前映射，无法安全恢复草稿。';return}
+ edit.platform=String(restored.compute_platform_id||'');
+ edit.chip=String(restored.chip_code||'');
+ edit.chips={...restored.chip_mappings||{}};
+ edit.advancedJson=JSON.stringify(edit.chips,null,2);
+ edit.advanced=false;
+ mappingDraftNotice.value=`已恢复上一版（revision ${previous.revision??'未提供'}）当前映射为草稿，尚未保存；其他厂商映射未改动。`;
+ writeError.value='';
+}
+async function reloadMappingConfig(){
+ const edit=mappingEdit.value;
+ if(!edit)return;
+ try{
+  const body=await request<PublishConfigBody>('/api/v64/external-publish/config',{signal:controller.signal});
+  if(body?.ok!==true||!body.config)throw new Error('交付映射配置响应格式无效');
+  publish.value=body;
+  edit.revision=Number(body.config.mapping_revision||0);
+  edit.catalogRevision=body.local_catalog?.revision;
+  const current=body.config.target_mappings?.[edit.key]||{};
+  if(edit.key.startsWith('vendor:')&&String(current.compute_platform_id||'')&&
+    (String(current.compute_platform_id||'')!==edit.platform||
+     JSON.stringify(current.chip_mappings||{})!==JSON.stringify(edit.chips))){
+    mappingDraftNotice.value='已重新加载当前字典与配置；服务端映射与当前草稿存在差异，请核对后决定是否保存。';
+  }else mappingDraftNotice.value='已重新加载最新配置版本；请核对草稿后明确保存。';
+  writeError.value='';
+ }catch(cause){writeError.value=`重新加载配置失败：${browseError(cause)}`}
 }
 function setChipBinding(localId:string,value:string){
  const edit=mappingEdit.value;if(!edit)return;
@@ -214,7 +257,7 @@ async function saveMappingEdit(){
  try{
   let chipMappings:Record<string,string>;
   try{chipMappings=edit.advanced?parseChipMappings(edit.advancedJson):Object.fromEntries(Object.entries(edit.chips).map(([localId,remoteId])=>[localId,String(remoteId||'').trim()]).filter(([,remoteId])=>remoteId).sort(([left],[right])=>left.localeCompare(right)));}catch(e){throw new Error(`芯片绑定 JSON 无效：${e instanceof Error?e.message:'格式错误'}`)}
-  const body:Record<string,unknown>={expected_revision:edit.revision,target_mappings:{[edit.key]:{...current,compute_platform_id:edit.platform.trim(),chip_code:edit.chip.trim(),chip_mappings:chipMappings}}};
+  const body:Record<string,unknown>={expected_revision:edit.revision,target_mappings:{[edit.key]:{...current,compute_platform_id:edit.platform.trim(),chip_code:edit.chip.trim(),chip_mappings:chipMappings,...(edit.key.startsWith('vendor:')?{local_vendor_id:edit.key.slice(7)}:{})}}};
   if(edit.catalogRevision!==undefined)body.expected_catalog_revision=edit.catalogRevision;
   const saved=await request<{ok:boolean;config:Record<string,unknown>}>(`/api/v64/external-publish/config`,{method:'PUT',body:JSON.stringify(body)});
   if(saved?.ok!==true||!saved.config)throw new Error('映射保存结果未返回权威配置，请刷新核对');
@@ -298,7 +341,7 @@ const cacheFacts=computed<[string,unknown][]>(()=>{
  return [['主数据同步时间',date(value.synced_at)],['主数据摘要',value.master_data_digest],['算法品目',value.category_count],['算法产品',value.product_count],['分析方式',value.analysis_count],['算力环境',value.compute_platform_count]];
 });
 const endpointRows=computed(()=>Object.entries(config.value?.endpoints||{}).map(([key,path])=>({key,path})));
-const mappingLabels:Record<string,string>={original:'通用原始模型',onnx:'通用 ONNX',paddle_inference:'Paddle Inference',tensorrt:'NVIDIA TensorRT',ascend:'华为昇腾',rockchip:'瑞芯微',sophon:'算能'};
+const mappingLabels:Record<string,string>={original:'通用原始模型',onnx:'通用 ONNX',paddle_inference:'Paddle Inference',tensorrt:'NVIDIA TensorRT',ascend:'华为昇腾',rockchip:'瑞芯微',sophon:'算能',cambricon:'寒武纪 MagicMind'};
 const mappingStatus:Record<string,string>={BOUND:'已绑定',DISABLED:'已停用',INVALID:'映射无效',UNBOUND:'未绑定',REVIEW:'待核对',READY:'可采用'};
 function platformIndex(rows:ComputePlatformRow[]){
  const index=new Map<string,ComputePlatformRow>();
@@ -328,26 +371,72 @@ function chipLabel(localId:string){
 }
 const mappingRows=computed(()=>{
  const mappings=publish.value?.config?.target_mappings||{};
- const keys=[...new Set([...Object.keys(mappingLabels),...Object.keys(mappings)])];
+ const vendors=publish.value?.local_catalog?.vendors||[];
+ const keys:string[]=[...Object.keys(mappingLabels)];
+ for(const vendor of vendors)if(!keys.includes('vendor:'+vendor.id))keys.push('vendor:'+vendor.id);
+ for(const key of Object.keys(mappings))if(!keys.includes(key))keys.push(key);
  return keys.map(key=>{
   const mapping=mappings[key]||{};
-  const vendor=key.startsWith('vendor:')?(publish.value?.local_catalog?.vendors||[]).find(row=>row.id===key.slice(7)):undefined;
+  const vendor=key.startsWith('vendor:')?vendors.find(row=>row.id===key.slice(7)):undefined;
   const chips=Object.entries(mapping.chip_mappings||{}).map(([localId,remoteId])=>({localId,local:chipLabel(localId),remote:platformPath(remoteId)}));
-  const diagnostic=vendor?(publish.value?.mapping_diagnostics?.vendors||{})[vendor.id]:undefined;
-  return {key,label:mappingLabels[key]||vendor?.name||key,enabled:mapping.enabled!==false,platform:platformPath(mapping.compute_platform_id),chip:mapping.chip_code||'',chips,diagnostic};
+  const diagnostic=vendor?((publish.value?.mapping_diagnostics?.vendors||{})[vendor.id]||{status:'UNBOUND',reason:'待配置'}):undefined;
+  const proposal=key.startsWith('vendor:')?(publish.value?.mapping_diagnostics?.legacy_proposals||[]).find(item=>item.local_vendor_id===key.slice(7)):undefined;
+  const configured=!!mapping.compute_platform_id||Object.keys(mapping.chip_mappings||{}).length>0;
+  return {key,label:mappingLabels[key]||vendor?.name||key,enabled:mapping.enabled!==false,
+   configured,isVendor:!!key.startsWith('vendor:'),vendorDisabled:vendor?.enabled===false,
+   platform:configured?platformPath(mapping.compute_platform_id):'待配置',chip:mapping.chip_code||'',chips,diagnostic,proposal};
  });
 });
 const mappingEditLabel=computed(()=>mappingRows.value.find(row=>row.key===mappingEdit.value?.key)?.label||mappingEdit.value?.key||'');
 const platformOptions=computed(()=>(publish.value?.compute_platforms||[]).map(row=>({value:String(row.computePlatformId??row.id??''),label:String(row.computePlatformName??row.name??row.code??row.id??'')})).filter(row=>row.value));
 const platformChoiceOptions=computed(()=>[...platformIndex(publish.value?.compute_platforms||[]).keys()].map(id=>({value:id,label:platformPath(id)})));
+const platformRows=computed(()=>publish.value?.compute_platforms||[]);
+function platformParentId(row:ComputePlatformRow){return String(row.parentId??'').trim().replace(/^(0|-1)$/,'')}
+function platformNodeActive(row:ComputePlatformRow){return String(row.delFlag??'0')!=='1'}
+function platformNodeId(row:ComputePlatformRow){return String(row.computePlatformId??row.id??'').trim()}
+function platformHasChildren(id:string){return platformRows.value.some(row=>platformParentId(row)===id)}
+const editPlatformOptions=computed(()=>{
+ const edit=mappingEdit.value;if(!edit)return[];
+ const vendorRow=edit.key.startsWith('vendor:');
+ const rows=platformRows.value.filter(row=>platformNodeActive(row)&&
+   (!vendorRow||!platformParentId(row)||platformNodeId(row)===edit.platform)&&platformNodeId(row));
+ const options=rows.map(row=>({value:platformNodeId(row),label:platformPath(platformNodeId(row))}));
+ if(edit.platform&&!options.some(option=>option.value===edit.platform))
+  options.unshift({value:edit.platform,label:`原配置 ID ${edit.platform}（当前字典缺失或失效，需重新确认）`});
+ return options;
+});
+function platformChildChoices(parent:string){
+ if(!parent)return[] as {value:string;label:string}[];
+ const rows=platformRows.value.filter(row=>{
+  if(!platformNodeActive(row)||platformNodeId(row)===parent||platformHasChildren(platformNodeId(row)))return false;
+  let current=row;const seen=new Set<string>();
+  for(let depth=0;depth<8;depth+=1){
+   const up=platformParentId(current);
+   if(!up||seen.has(up))return false;
+   if(up===parent)return true;
+   seen.add(up);
+   const next=platformIndex(platformRows.value).get(up);
+   if(!next)return false;
+   current=next;
+  }
+  return false;
+ });
+ return rows.map(row=>({value:platformNodeId(row),label:platformPath(platformNodeId(row))}));
+}
+const editChildChoices=computed(()=>platformChildChoices(mappingEdit.value?.platform||''));
+const editChipSelections=computed(()=>mappingEdit.value?.chips||{});
 const editableChips=computed(()=>{
  const edit=mappingEdit.value;if(!edit)return[];
  const vendorId=edit.key.startsWith('vendor:')?edit.key.slice(7):'';
  const catalog=publish.value?.local_catalog?.chips||[];
- const rows=vendorId
-  ?catalog.filter(chip=>chip.enabled!==false&&chip.vendor_id===vendorId)
-  :catalog.filter(chip=>Object.prototype.hasOwnProperty.call(edit.chips,chip.id));
- return rows.map(chip=>({id:chip.id,label:chipLabel(chip.id)}));
+ const list=vendorId?catalog.filter(chip=>chip.vendor_id===vendorId):
+   catalog.filter(chip=>Object.prototype.hasOwnProperty.call(edit.chips,chip.id));
+ return list.map(chip=>({id:chip.id,label:chipLabel(chip.id)+(chip.enabled===false?' · 已停用（历史绑定只读）':''),disabled:chip.enabled===false}));
+});
+const editableHistoricalChips=computed(()=>{
+ const edit=mappingEdit.value;if(!edit)return[];
+ const known=new Set((publish.value?.local_catalog?.chips||[]).map(chip=>chip.id));
+ return Object.entries(edit.chips).filter(([id])=>!known.has(id)).map(([id,remote])=>({id,remote:platformPath(remote)}));
 });
 const chipOptions=computed(()=>[...new Set(Object.values(publish.value?.chip_dictionary||{}).flat().filter(value=>typeof value==='string'))].sort());
 const mappingFacts=computed<[string,unknown][]>(()=>{
@@ -467,11 +556,11 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
    <template v-if="publish?.config">
     <details><summary>查看映射版本和接口</summary><ReadOnlyFacts :fields="mappingFacts"/></details>
     <el-table :data="mappingRows" row-key="key" size="small" empty-text="尚无映射配置">
-     <el-table-column label="交付目标" min-width="160"><template #default="{row}"><strong class="mapping-target" :title="row.label===row.key?row.label:`${row.label} (${row.key})`">{{ row.label }}</strong><small class="mapping-availability">{{ row.enabled?'已启用':'已停用' }}</small></template></el-table-column>
+     <el-table-column label="交付目标" min-width="160"><template #default="{row}"><strong class="mapping-target" :title="row.label===row.key?row.label:`${row.label} (${row.key})`">{{ row.label }}</strong><small class="mapping-availability">{{ row.vendorDisabled?'本地厂商已停用（历史保留）':!row.configured?'待配置':row.enabled?'已启用':'已停用' }}</small></template></el-table-column>
      <el-table-column label="畅联云算力环境" min-width="170"><template #default="{row}">{{ row.platform }}<small v-if="row.chip">固定芯片编码 {{ row.chip }}</small></template></el-table-column>
      <el-table-column label="芯片绑定（本地 → 远端）" min-width="185"><template #default="{row}"><template v-if="row.chips.length"><p v-for="chip in row.chips" :key="chip.localId">{{ chip.local }} → {{ chip.remote }}</p></template><span v-else>未绑定芯片</span></template></el-table-column>
      <el-table-column label="映射诊断" min-width="150"><template #default="{row}"><el-tag v-if="row.diagnostic" :title="row.diagnostic.status" :type="row.diagnostic.status==='BOUND'?'success':row.diagnostic.status==='DISABLED'?'info':'warning'">{{ mappingStatus[row.diagnostic.status]||'状态待核对' }}</el-tag><small>{{ row.diagnostic?.reason||'未提供诊断' }}</small></template></el-table-column>
-     <el-table-column label="操作" width="152" fixed="right"><template #default="{row}"><el-button link :disabled="saving" @click="toggleMapping(row)">{{ row.enabled?'停用映射':'启用映射' }}</el-button><el-button link :disabled="saving" @click="editMapping(row)">编辑目标</el-button></template></el-table-column>
+     <el-table-column label="操作" width="230" fixed="right"><template #default="{row}"><el-button link :disabled="saving||row.vendorDisabled||!row.configured" @click="toggleMapping(row)">{{ row.enabled?'停用映射':'启用映射' }}</el-button><el-button link :disabled="saving||row.vendorDisabled" @click="editMapping(row)">编辑目标</el-button><el-button v-if="row.proposal?.status==='READY'" link :disabled="saving||row.vendorDisabled" @click="adoptLegacyProposal(row,row.proposal)">采用旧绑定</el-button></template></el-table-column>
     </el-table>
     <template v-if="(publish.mapping_diagnostics?.legacy_proposals||[]).length">
      <h3>历史映射迁移建议（仅提示，不自动采用）</h3>
@@ -564,7 +653,7 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
    <header><h2>新畅联迁移</h2><router-link :to="{name:'external-migration',params:{projectId}}">打开迁移工作台</router-link></header>
   </section>
  </section>
- <el-dialog align-center :model-value="!!mappingEdit" title="编辑交付映射" width="min(560px,95vw)" :close-on-click-modal="!mappingSaving" @close="mappingEdit=null"><template v-if="mappingEdit"><p>正在编辑交付目标 <strong>{{mappingEditLabel}}</strong></p><label>畅联云算力环境<el-select v-model="mappingEdit.platform" filterable allow-create default-first-option aria-label="算力环境" placeholder="选择或输入算力环境 ID"><el-option v-for="row in platformOptions" :key="row.value" :label="row.label" :value="row.value"/></el-select></label><label>固定芯片编码<el-select v-model="mappingEdit.chip" filterable allow-create default-first-option aria-label="固定芯片编码" placeholder="选择或输入芯片编码"><el-option v-for="code in chipOptions" :key="code" :label="code" :value="code"/></el-select></label><div class="chip-binding"><div class="chip-binding-head"><strong>芯片绑定</strong><small>本地芯片 → 畅联云算力环境</small><el-button link @click="toggleAdvanced">{{mappingEdit.advanced?'返回选择器':'高级 JSON'}}</el-button></div><el-input v-if="mappingEdit.advanced" v-model="mappingEdit.advancedJson" type="textarea" :rows="5" aria-label="芯片绑定 JSON" placeholder='{"local-chip":"remote-id"}'/><template v-else><p v-if="!editableChips.length" class="platform-note">本地字典没有可绑定的芯片，请先在“算力环境”维护厂商与芯片。</p><div v-for="chip in editableChips" :key="chip.id" class="chip-binding-row"><span>{{chip.label}}</span><el-select :model-value="mappingEdit.chips[chip.id]||''" filterable clearable aria-label="远端算力环境" placeholder="未绑定" @update:model-value="onChipBindingChange(chip.id,$event)"><el-option v-for="option in platformChoiceOptions" :key="option.value" :label="option.label" :value="option.value"/></el-select></div></template></div><details class="mapping-edit-technical"><summary>技术标识</summary><p>映射键 <code>{{mappingEdit.key}}</code> · 映射 revision {{mappingEdit.revision}}</p></details><p v-if="writeError" role="alert">{{writeError}}</p><div class="preview-actions"><el-button :disabled="mappingSaving" @click="mappingEdit=null">取消</el-button><el-button type="primary" :loading="mappingSaving" @click="saveMappingEdit">保存映射</el-button></div></template></el-dialog>
+ <el-dialog align-center :model-value="!!mappingEdit" title="编辑交付映射" width="min(560px,95vw)" :close-on-click-modal="!mappingSaving" @close="mappingEdit=null"><template v-if="mappingEdit"><p>正在编辑交付目标 <strong>{{mappingEditLabel}}</strong></p><label>畅联云算力环境<el-select v-model="mappingEdit.platform" filterable allow-create default-first-option aria-label="算力环境" placeholder="选择或输入算力环境 ID"><el-option v-for="row in editPlatformOptions" :key="row.value" :label="row.label" :value="row.value"/></el-select></label><label>固定芯片编码<el-select v-model="mappingEdit.chip" filterable allow-create default-first-option aria-label="固定芯片编码" placeholder="选择或输入芯片编码"><el-option v-for="code in chipOptions" :key="code" :label="code" :value="code"/></el-select></label><div class="chip-binding"><div class="chip-binding-head"><strong>芯片绑定</strong><small>本地芯片 → 畅联云算力环境</small><el-button link @click="toggleAdvanced">{{mappingEdit.advanced?'返回选择器':'高级 JSON'}}</el-button></div><el-input v-if="mappingEdit.advanced" v-model="mappingEdit.advancedJson" type="textarea" :rows="5" aria-label="芯片绑定 JSON" placeholder='{"local-chip":"remote-id"}'/><template v-else><p v-if="!editableChips.length" class="platform-note">本地字典没有可绑定的芯片，请先在“算力环境”维护厂商与芯片。</p><div v-for="chip in editableChips" :key="chip.id" class="chip-binding-row"><span>{{chip.label}}</span><el-select :model-value="editChipSelections[chip.id]||''" filterable clearable :disabled="chip.disabled" aria-label="远端算力环境" placeholder="未绑定" @update:model-value="onChipBindingChange(chip.id,$event)"><el-option v-if="editChipSelections[chip.id]&&!editChildChoices.some(option=>option.value===editChipSelections[chip.id])" :label="platformPath(editChipSelections[chip.id])" :value="editChipSelections[chip.id]"/><el-option v-for="option in editChildChoices" :key="option.value" :label="option.label" :value="option.value"/></el-select></div><div v-for="chip in editableHistoricalChips" :key="'history:'+chip.id" class="chip-binding-row"><span>历史芯片 ID {{chip.id}}（本地记录缺失）</span><code>{{chip.remote}}</code></div></template></div><details class="mapping-edit-technical"><summary>技术标识</summary><p>映射键 <code>{{mappingEdit.key}}</code> · 映射 revision {{mappingEdit.revision}}</p></details><p v-if="mappingDraftNotice" role="status">{{mappingDraftNotice}}</p><div v-if="(publish?.config?.mapping_history||[]).length" class="preview-actions"><el-button size="small" :disabled="mappingSaving" @click="restoreMappingDraft">恢复上一版当前映射为草稿</el-button><el-button size="small" :disabled="mappingSaving" @click="reloadMappingConfig">重新加载最新配置</el-button></div><p v-if="writeError" role="alert">{{writeError}}</p><div class="preview-actions"><el-button :disabled="mappingSaving" @click="mappingEdit=null">取消</el-button><el-button type="primary" :loading="mappingSaving" @click="saveMappingEdit">保存映射</el-button></div></template></el-dialog>
 </template>
 
 <style scoped>
