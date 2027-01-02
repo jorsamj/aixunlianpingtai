@@ -29,15 +29,19 @@ test('native service nodes page exposes the authorized node management actions',
  await expect(page.locator('#workspace-page-actions').getByRole('button',{name:'新增节点'})).toBeEnabled();
  const card=page.getByRole('article',{name:'边缘测试节点',exact:true});
  await expect(card).toContainText('在线');
- await expect(card).toContainText('2026-11-24T06:00:00Z');
- await expect(card.getByLabel('当前有效能力')).toContainText('conversion');
- await expect(card).toContainText('最近一次心跳上报缺少磁盘信息');
+ await expect(card).toContainText('边缘测试节点');
+ await expect(card).not.toContainText('最近一次心跳上报缺少磁盘信息');
+ await card.getByRole('button',{name:'查看详情',exact:true}).click();
+ const detailDialog=page.getByRole('dialog',{name:'节点详情 · 边缘测试节点',exact:true});
+ await expect(detailDialog).toBeVisible();
+ await expect(detailDialog).toContainText('2026-11-24T06:00:00Z');
+ await expect(detailDialog.getByLabel('当前有效能力')).toContainText('conversion');
+ await expect(detailDialog).toContainText('最近一次心跳上报缺少磁盘信息');
+ await expect(detailDialog).toContainText('persist-task-1');
+ await expect(detailDialog.getByText('Linux / aarch64',{exact:true})).toBeVisible();
+ await detailDialog.getByRole('button',{name:'关闭',exact:true}).click();
+ await expect(detailDialog).toBeHidden();
   const nodeSelect=page.getByRole('combobox',{name:'选择操作节点',exact:true});
-  await card.locator('summary').first().focus();
-  await page.keyboard.press('Enter');
-  await expect(card).toContainText('persist-task-1');
-  await card.getByText('连接与版本详情',{exact:true}).click();
-  await expect(card.getByText('Linux / aarch64',{exact:true})).toBeVisible();
   await expect(card).not.toHaveAttribute('aria-current','true');
   await card.focus();await page.keyboard.press('Enter');
   await expect(card).toHaveAttribute('aria-current','true');
@@ -46,11 +50,7 @@ test('native service nodes page exposes the authorized node management actions',
   await page.keyboard.press('Space');
   await expect(card).toHaveAttribute('aria-current','true');
   await page.keyboard.press('Tab');
-  await expect(card.locator('summary').first()).toBeFocused();
-  expect(await card.locator('summary').first().evaluate(element=>(element.parentElement as HTMLDetailsElement|null)?.open===true)).toBe(true);
-  await page.keyboard.press('Shift+Tab');
-  await expect(card).toBeFocused();
-  await expect(card).toHaveAttribute('aria-current','true');
+  await expect(card.getByRole('button',{name:'查看详情',exact:true})).toBeFocused();
  for(const name of ['连接测试','轮换令牌','编辑节点','删除节点','新增节点']){
   await expect(page.getByRole('button',{name,exact:true})).toBeVisible();
  }
