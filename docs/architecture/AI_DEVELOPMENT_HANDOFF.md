@@ -1,5 +1,19 @@
 # AI 开发接续入口
 
+## 2027-01-02 · CL-R4 第五阶段第三轮最终缓存时序及任务身份收尾（基线 `478fb32a3`）
+
+- **实现提交**：`2a9b25f2e`（同一任务旧响应时序保护、跨接口任务观察、取消/超时/作用域失配保护、共享 `MATERIAL_IMPORT` 身份校验与定向反例）。分支 `feature/external-algorithm-publishing`；`VERSION.txt` 保持 `42.24.615`；未改后端 API/权限/DB Schema/Task 安全核心/正式 GT/转换核心/ZIP 核心/CI Workflow/AGENTS/四份受保护文档。
+- **P5-LAST-01（同一任务迟到响应破坏缓存保护）**：根因是旧实现只隔离账号/项目 `scopeVersion`，同一作用域内同一任务的多个读取/确认请求没有请求发起顺序或写操作边界；旧读取晚于新读取或晚于确认/重试返回时仍会执行 `observeReadSuccess`/`observeMutationSuccess`，导致 SUCCEEDED 后旧 RUNNING 重新 begin pending，或确认 RUNNING 后旧 AWAITING_CONFIRMATION 提前 complete pending；另外 `withRequestDeadline` 超时/取消只拒绝外层 Promise，底层操作继续时旧实现未检查内部 `signal.aborted`，迟到响应仍能写入观察。修复：
+  - `http.ts` 为每次 `request` 分配请求起始序号 `observationSequence`；按 `projectId:taskId` 维护同一作用域内任务观察顺序状态，所有 `storage-imports/{id}`、通用 `tasks/{id}`、`tasks` 列表、`material-batches` 详情/列表/by-request、`import/jobs` 列表/详情共享同一任务身份。
+  - 读取响应只在 `requestSeq >= mutationBoundarySeq` 且 `requestSeq >= lastReadSeq` 时生效；旧读取被拒绝。成功确认/重试/创建等 mutation 响应分配新的 `mutationBoundarySeq` 并重置读取序号，使此前发起的读取不能覆盖新周期；较旧的 mutation 响应由 `lastMutationRequestSeq` 拒绝。
+  - 读取失败（非取消/超时）推进 `lastReadSeq` 作为顺序边界，但不写入任何成功/终止状态；旧读取仍被拒绝，后续更高序号真实终态仍可解除保护。取消、超时、内部 signal 已中止或作用域版本失效的响应不写任务观察状态。
+  - 合法新确认或 retry 后仍可重新登记 pending（不设永久终态黑名单）；不同任务 A/B 使用独立 key；同一任务跨接口共用时序，不维护互相冲突的独立状态。
+  - 顺序状态仅在当前作用域有效，作用域版本改变即清空；同一作用域内按 LRU 上限 512 个任务键淘汰，避免无限增长。
+  - 修复前实测：A `accepted true` → `SUCCEEDED false` → 迟到旧 `RUNNING` 后 pending 变 true；B 确认 `RUNNING true` → 迟到旧 `AWAITING_CONFIRMATION` 后变 false；C 正式 storage-imports `SUCCEEDED false` → 迟到通用 `tasks/T RUNNING` 后变 true；本轮 7 个新增反例先全部失败。修复后 A 迟到 RUNNING 保持 false，B 迟到 AWAITING 保持 true，C 迟到通用 RUNNING 保持 false；D 旧终态不解除 retry 新周期，取消/超时/失败场景与后续真实终态均通过。
+- **P5-LAST-02（存储导入 kind 与正式页面不一致）**：新增共享纯函数 `frontend/src/app/task-identity.ts:isMaterialImportTask(value, projectId, expectedTaskId?)`，`StorageImport.vue:validTask` 与 `http.ts` 的 storage-imports scan/confirm/`storage-imports/{id}` 读取统一使用：要求响应为对象、`task_id` 非空字符串、`project_id` 精确匹配当前项目、`kind==='MATERIAL_IMPORT'`，预期任务 ID 存在时还必须匹配；错误/缺失/空/大小写异常 kind 或错误 task/project 均不登记、不解除、不创建无关 pending。未给所有接口强加不存在的字段：generic `tasks` 仍只接受 `MATERIAL_BATCH`/`MATERIAL_IMPORT` 且校验 id/project；import job/material-batch 保持既有合同。补齐 `storage-import.spec.ts` 仅缺 kind 的 fixture。实测错误 kind 不清 pending（修复前 false/错误解除），缺失/空/小写 kind、错误 task_id、错误 project_id、缺少 task_id 均安全拒绝；正确 `MATERIAL_IMPORT` 与身份可解除；错误 kind 的活动响应不再新建 pending；`tasks/U` 的 TRAINING 终态不能解除存储导入 U；confirm 错误 kind 不清原保护。
+- **定向验证（LOCALLY_VERIFIED）**：`npm.cmd run build` **BUILD_EXIT=0**（vue-tsc、Vite、Vue 离线校验、独立 SPA 构建与离线校验）；`workspace-read-cache.spec.ts` **17 passed**（新增 LAST-01 A～H 与 LAST-02 A～E 反例全部覆盖）；`native-cache-integrity-clr4.spec.ts` **5 passed**（公共池 r1→r2→返回、revision=4、分类强制刷新、403/500、缓存复用保持）；`storage-import.spec.ts` + `native-zip-import-ownership.spec.ts` **22 passed**。合计本轮本地定向 **44 passed，0 failed，0 skipped**（不含未执行套件）。未新增页面或截图；未重复执行未受影响的节点/质量/转换视觉用例。
+- **边界与后续**：真实 storage-import 页面已继续使用 `freshSignal`/abort/validTask 取消与身份保护；共享 HTTP 观察不再依赖页面取消才能避免乱序。若用户离开所有任务观察入口，pending 仍按上一轮策略保守真实 GET 直到观察终态或作用域变化；未新增轮询/第二套任务系统。最终提交推送后按最终准确 SHA 单次查询 CI；`gh` 未认证时如实记录 `CI_QUERY_BLOCKED`。真实硬件/板端 `HARDWARE_PENDING`，真实存储导入/生产/SDK `NOT_VERIFIED`。
+
 ## 2027-01-02 · CL-R4 第五阶段第二轮最终定向收尾修复（基线 `70684cbc6`）
 
 - **实现提交**：`171467332`（公共池权威读取回写缓存、强制刷新替换在途请求、revision family 失效、索引身份与 catalog 隔离）、`29e6c5a23`（存储导入读取观察、异步任务真实身份核验与完整生命周期闭环、同账号跨项目 pending 保留、账号/项目作用域版本防护）、`cb534c3fe`（转换记录日期组整体换行、final-02 证据路径隔离）。分支 `feature/external-algorithm-publishing`；`VERSION.txt` 保持 `42.24.615`；未改后端 API/权限/数据库 Schema/Task 安全核心/正式 GT/转换核心/CI Workflow/AGENTS/四份受保护未跟踪文档。
