@@ -1,5 +1,21 @@
 # AI 开发接续入口
 
+## 2027-01-02 · CL-R4 第五阶段第五轮转换环境发现测试时序收尾（基线 `8266d3201`）
+
+- **实现提交**：`5fa32c3c9`（仅修改 `frontend/tests/native-conversion-discovery.spec.ts`：统一候选完整用例改用可控时钟并显式等待检测/资源状态完成，增加资源证据失效后重新读取恢复、相同资源证据后台刷新及 final-05 截图）。分支 `feature/external-algorithm-publishing`；`VERSION.txt` 保持 `42.24.615`；未改任何 Vue/TypeScript 产品源码、缓存/任务身份/日期布局专项、后端 API/DB/Task/转换核心、CI Workflow、AGENTS、四份受保护文档；`EXISTING_FEATURE_PRESERVATION.md` 因无页面行为变化未改。
+- **P5-FINAL-02 根因（已用确定性反例验证）**：完整用例原先只用 `page.clock.setFixedTime(...)`，它冻结 Date 但不控制页面定时器。检测接口在约 300ms 后返回 `detection.state=checking`，页面因此通过 `useVisibleRefresh` 安排 3000ms 后台资源刷新；同一测试的资源列表 GET 固定返回 `detection.state=available`。若后台轮询在检测响应后、分页候选读取后以及最终点击编辑前触发，资源 `checking→available` 使 `resourceSnapshotFingerprints` 中资源指纹发生变化，`resourceStillMatches` 判定原候选证据失效，`discoveryCandidateActive` 为 false，页面显示“关联资源证据已变化，…请重新读取环境信息”，编辑按钮禁用。CI 慢速执行时更容易在翻页返回后触发；本地普通执行通常先完成点击或轮询先发生，因此未直接超时，但安全保护本身是正确的。
+- **确定性复现证据**：在原失败用例中临时使用 `page.clock.install` 并在翻页返回第一页后手动 `page.clock.runFor(3000)` 触发一次后台轮询，得到：
+  - `P5-RACE-REPRO {"count":100,"disabled":true,"stale":1}`
+  - 与 CI 失败状态一致：100 条分页候选保留、出现关联资源证据变化提示、编辑已登记资源按钮为 disabled；未发生任何 PUT/POST/detect 写操作。该确定性反例证明原测试存在时序竞争，而非产品安全保护缺失；临时诊断代码未提交。
+- **测试时序修复**：
+  - 完整用例改用 `page.clock.install({time:...})` 控制页面定时器；新增资源列表 GET 计数。
+  - 点击检测后不再使用 `waitForTimeout(350)`，改为等待真实界面状态 `检测中`；随后显式推进一次 `page.clock.runFor(3000)`，等待资源 GET 计数 +1 且界面进入 `工具检测通过`，确保后续候选读取绑定已稳定的 available 资源指纹。
+  - 后续 101 条分页、编辑弹窗、409 修改配置拒绝、合法保存、候选头、禁用后保存拒绝、无副作用等原断言全部保留并通过。
+  - 既有后台轮询交叉用例（poll-before-page / page-before-poll）保留原断言并扩展：证据失效后编辑禁用、截图；点击“读取环境信息”重新绑定最新资源证据后 100 条分页保留、警告消失、编辑恢复可用、弹窗可打开并取消，无写操作。
+  - 新增“相同资源证据后台刷新”用例：`checking` 资源在分页请求期间经受控后台轮询返回相同内容，分页 1 条/100 条、筛选、编辑资格保留，不误报证据变化，无写操作。
+- **本地验证（LOCALLY_VERIFIED）**：`npx playwright test tests/native-conversion-discovery.spec.ts --reporter=line` **8 passed，0 failed**；其中原失败用例 **1 passed**，后台轮询交叉两用例 **2 passed**，相同证据刷新 **1 passed**。仅修改测试文件，按本轮指令未重复执行前端构建；未运行完整 Playwright/全仓 pytest/全量 Node。截图（本地未提交）：`artifacts/test-runs/CL-R4-P5/final-05-resource-evidence-changed-disabled.png`、`final-05-recovered-candidate-editable.png`、`final-05-edit-dialog-open-1440x900.png`。
+- **CI 与边界**：基线 `8266d3201` 的 Push Frontend Runtime Stabilization 失败（Run `53303957522`，Job `165075970597`，489 passed / 1 failed，失败步骤 `Focused Vue preview Chrome interactions`）记录为 `CI_FAIL`；最终提交推送后按准确 SHA 单次查询，`gh` 未认证时记录 `CI_QUERY_BLOCKED`。真实硬件/生产保持 `HARDWARE_PENDING`/`NOT_VERIFIED`。
+
 ## 2027-01-02 · CL-R4 第五阶段第四轮日期布局与 CI 收尾（基线 `b44690550`）
 
 - **实现提交**：`206d0f67c`（转换记录日期组独占整行、内部 Element Plus 包装层/原生日期输入可收缩、保留原 2px 边界断言并增强真实日期/查询/清空交互回归、final-04 截图）、`42525a6f7`（桌面维持原有 5 个等宽筛选字段列，700px 以下恢复 auto-fit）。分支 `feature/external-algorithm-publishing`；`VERSION.txt` 保持 `42.24.615`；未改缓存专项、任务身份专项、后端 API/DB/Task/转换/存储核心、CI Workflow、AGENTS、四份受保护文档。
