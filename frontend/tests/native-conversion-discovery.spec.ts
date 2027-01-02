@@ -116,9 +116,91 @@ for(const pollOrder of ['poll-before-page','page-before-poll'] as const){
   await expect(panel).toContainText('请重新读取环境信息');
   await expect(panel.getByRole('button',{name:'编辑已登记资源',exact:true}).first()).toBeDisabled();
   await expect(page.locator('.environment-summary > div').first().locator('dd')).toHaveText('1');
+  await page.screenshot({path:'../artifacts/test-runs/CL-R4-P5/final-05-resource-evidence-changed-disabled.png',animations:'disabled'});
+  // Re-reading the environment binds the retained paged candidates to the current resource evidence.
+  await panel.getByRole('button',{name:'读取环境信息',exact:true}).click();
+  await expect(panel.locator('[data-candidate-id]')).toHaveCount(100);
+  await expect(panel).toContainText('当前页显示 100 条（偏移 0，每页 100）');
+  await expect(panel).not.toContainText('关联资源证据已变化');
+  const recoveredEdit=panel.getByRole('button',{name:'编辑已登记资源',exact:true}).first();
+  await expect(recoveredEdit).toBeEnabled();
+  await page.screenshot({path:'../artifacts/test-runs/CL-R4-P5/final-05-recovered-candidate-editable.png',animations:'disabled'});
+  await recoveredEdit.click();
+  const recoveredEditor=page.getByRole('dialog',{name:'编辑部署资源',exact:true});
+  await expect(recoveredEditor).toBeVisible();
+  await recoveredEditor.getByRole('button',{name:'取消',exact:true}).click();
+  await expect(recoveredEditor).toHaveCount(0);
   expect(writes).toEqual([]);
  });
 }
+
+test('Vue discovery keeps paged candidates across unchanged background resource poll',async({page})=>{
+ await page.clock.install({time:new Date('2026-12-27T04:00:00Z')});
+ await serveApp(page);
+ const resource={id:'local-rk',name:'本机RKNN',kind:'rockchip',mode:'local',status:'ready',config_revision:'loc-1',
+  detection:{state:'checking',checked_at:'2026-12-27T03:59:00Z'}};
+ const observed='2026-12-27T00:00:00Z',expires='2026-12-29T00:00:00Z';
+ const writes:string[]=[];
+ const candidate=(id:string)=>({candidate_id:id,source:'local',mode:'local',kind:'rockchip',resource_id:'local-rk',node_id:'',environment_id:'local-rk',
+  display_name:'本机RKNN',sdk_version:'2.3.2',targets:['rockchip'],chip_capabilities:[],state:'available',reason_code:'',reason:'',
+  observed_at:observed,expires_at:expires,evidence_source:'local_cached_observation',selectable:true});
+ const payload=(query:any,items:any[],offset:number,hasMore:boolean)=>({ok:true,project_id:'p',read_only:true,observed_at:observed,
+  query:{mode:query.mode??null,kind:query.kind??'',sdk_version:query.sdk_version??'',source:query.source??'',chip:query.chip??'',precision:query.precision??'',
+   resource_id:query.resource_id??'',node_id:query.node_id??'',environment_id:query.environment_id??'',live_remote:query.live_remote??false,limit:100,offset},
+  total:101,matched:101,page:{limit:100,offset,returned:items.length,has_more:hasMore},counts:{available:items.length,checking:0,not_checked:0,expired:0,unavailable:0},
+  failures:[],target_notices:[],items});
+ let resourceRequests=0,holdResource=false;
+ let heldResourceRoute:Route|null=null;
+ let resourceGate=deferred();
+ await page.route('**/api/**',async route=>{
+  const request=route.request(),path=new URL(request.url()).pathname;
+  if(request.method()!=='GET'&&!path.includes('/conversion-environment/discover'))writes.push(request.method()+' '+path);
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+  if(path.startsWith('/api/v66/projects/')&&path.endsWith('/conversion-environment/discover')){
+   const query=request.postDataJSON();
+   if(query.chip==='paged'){
+    if((query.offset??0)>=100)return route.fulfill({json:payload(query,[candidate('ce_tail')],100,false)});
+    return route.fulfill({json:payload(query,Array.from({length:100},(_,i)=>candidate('ce_same_'+i)),0,true)});
+   }
+   return route.fulfill({json:payload(query,[],0,false)});
+  }
+  if(path==='/api/v39/deploy/resources'){
+   resourceRequests++;
+   if(holdResource){
+    holdResource=false;heldResourceRoute=route;resourceGate.resolve();
+    return;
+   }
+   return route.fulfill({json:{ok:true,items:[{...resource,detection:{...resource.detection}}]}});
+  }
+  return route.fulfill({json:{ok:true,items:[]}});
+ });
+ await page.goto('/app/#/projects/p/conversion-environment');
+ await expect.poll(()=>resourceRequests).toBe(1);
+ const panel=page.getByLabel('转换环境只读发现');
+ await panel.getByRole('textbox',{name:'按目标芯片反查',exact:true}).fill('paged');
+ await panel.getByRole('button',{name:'读取环境信息',exact:true}).click();
+ await expect(panel.locator('[data-candidate-id]')).toHaveCount(100);
+ await panel.getByRole('button',{name:'下一页',exact:true}).click();
+ await expect(panel.locator('[data-candidate-id]')).toHaveCount(1);
+ await expect(panel).toContainText('当前页显示 1 条（偏移 100，每页 100）');
+ resourceGate=deferred();holdResource=true;
+ await page.clock.runFor(3000);
+ await resourceGate.promise;
+ if(!heldResourceRoute)throw new Error('后台资源轮询未发出请求');
+ await heldResourceRoute.fulfill({json:{ok:true,items:[{...resource,detection:{...resource.detection}}]}});
+ heldResourceRoute=null;
+ await expect.poll(()=>resourceRequests).toBe(2);
+ await expect(panel.locator('[data-candidate-id]')).toHaveCount(1);
+ await expect(panel).toContainText('当前页显示 1 条（偏移 100，每页 100）');
+ await expect(panel).not.toContainText('关联资源证据已变化');
+ await expect(panel.getByRole('button',{name:'编辑已登记资源',exact:true})).toBeEnabled();
+ await panel.getByRole('button',{name:'上一页',exact:true}).click();
+ await expect(panel.locator('[data-candidate-id]')).toHaveCount(100);
+ await expect(panel.getByRole('button',{name:'编辑已登记资源',exact:true}).first()).toBeEnabled();
+ await expect(panel).not.toContainText('关联资源证据已变化');
+ expect(writes).toEqual([]);
+});
 
 test('Vue discovery rejects a linked candidate after its resource revision changes',async({page})=>{
  await page.clock.install({time:new Date('2026-12-27T04:00:00Z')});
@@ -292,8 +374,8 @@ for (const mode of ['agent', 'local'] as const) {
 
 test('conversion environment reads unified candidates without save/detect side effects',async({page})=>{
  // Keep the available candidate inside its recorded evidence window.
- await page.clock.setFixedTime(new Date('2026-12-27T00:00:00Z'));
- const writes:string[]=[];let discoverCalls=0,unrelatedResponses=0;let query:any=null,failNext=false,unrelatedRetry=false,emptyRetry=false,put:any=null,rejectedPut:any=null,agentPost:any=null;
+ await page.clock.install({time:new Date('2026-12-27T00:00:00Z')});
+ const writes:string[]=[];let discoverCalls=0,unrelatedResponses=0,resourceListReads=0;let query:any=null,failNext=false,unrelatedRetry=false,emptyRetry=false,put:any=null,rejectedPut:any=null,agentPost:any=null;
  await page.route('**/app/**',route=>{
   const name=new URL(route.request().url()).pathname.slice('/app/'.length)||'index.html';
   return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'});
@@ -385,7 +467,10 @@ test('conversion environment reads unified candidates without save/detect side e
    const body=request.postDataJSON();agentPost={headers:request.headers(),body};
    return route.fulfill({json:{id:'agent-new-1',name:body.name,kind:body.kind,mode:'agent',status:'unchecked',targets:[],remark:body.remark||'',config_revision:'agent-new-1',detection:{state:'not_checked'}}});
   }
-  if(path==='/api/v39/deploy/resources'&&request.method()==='GET')return route.fulfill({json:{ok:true,items:[{id:'local-rk',name:'本机RKNN',kind:'rockchip',mode:'local',status:'ready',config_revision:'loc-1',remark:'',targets:['rockchip'],supported_chips:['rk3588'],supported_precisions:['fp16','int8'],detection:{state:'available'}}]}});
+  if(path==='/api/v39/deploy/resources'&&request.method()==='GET'){
+   resourceListReads++;
+   return route.fulfill({json:{ok:true,items:[{id:'local-rk',name:'本机RKNN',kind:'rockchip',mode:'local',status:'ready',config_revision:'loc-1',remark:'',targets:['rockchip'],supported_chips:['rk3588'],supported_precisions:['fp16','int8'],detection:{state:'available'}}]}});
+  }
   return route.fulfill({json:{ok:true,items:[]}});
  });
  await page.goto('/app/#/projects/p/conversion-environment');
@@ -521,7 +606,12 @@ test('conversion environment reads unified candidates without save/detect side e
  await expect(panel.locator('[data-candidate-id]')).toHaveCount(3);
  await page.getByRole('button',{name:'检测',exact:true}).first().click();
  await expect(panel.locator('[data-candidate-id]')).toHaveCount(0);
- await page.waitForTimeout(350);
+ await expect(page.locator('.environment-grid')).toContainText('检测中');
+ // Let the single background resource poll settle to the stable available state before reading/paging candidates.
+ const beforePoll=resourceListReads;
+ await page.clock.runFor(3000);
+ await expect.poll(()=>resourceListReads).toBe(beforePoll+1);
+ await expect(page.locator('.environment-grid')).toContainText('工具检测通过');
  await expect(panel.locator('[data-candidate-id]')).toHaveCount(0);
  expect(writes).toEqual(['POST /api/v39/deploy/resources/local-rk/detect/start']);
  const liveToggle=panel.getByRole('checkbox',{name:'同时读取远程服务元数据（显式只读）',exact:true});
@@ -583,8 +673,12 @@ test('conversion environment reads unified candidates without save/detect side e
  await panel.getByRole('button',{name:'上一页',exact:true}).click();
  await expect.poll(()=>query).toEqual({mode:'local',kind:'rockchip',sdk_version:'2.3.2',chip:'paged'});
  await expect(panel.locator('[data-candidate-id]')).toHaveCount(100);
+ await expect(panel).not.toContainText('关联资源证据已变化');
+ await expect(panel.getByRole('button',{name:'编辑已登记资源',exact:true}).first()).toBeEnabled();
  await panel.getByRole('button',{name:'编辑已登记资源',exact:true}).first().click();
  let candidateEditor=page.getByRole('dialog',{name:'编辑部署资源',exact:true});
+ await expect(candidateEditor).toBeVisible();
+ await page.screenshot({path:'../artifacts/test-runs/CL-R4-P5/final-05-edit-dialog-open-1440x900.png',animations:'disabled'});
  await candidateEditor.getByRole('textbox',{name:'Python 路径',exact:true}).fill('/changed/python');
  await candidateEditor.getByRole('button',{name:'保存并返回',exact:true}).click();
  await expect(candidateEditor).toBeVisible();
