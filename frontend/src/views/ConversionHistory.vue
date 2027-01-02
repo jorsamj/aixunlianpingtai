@@ -372,7 +372,10 @@ onBeforeUnmount(()=>{document.removeEventListener('keydown',onDocumentKeydown);a
    <p v-if="reads.errors.externalWeights" role="alert">{{ reads.errors.externalWeights }}</p>
    <ul v-else><li v-for="weight in weightIssues" :key="weight.weight_id">{{ weight.file_name||weight.weight_id }} · {{ weight.processing_label||'状态未知' }} <span v-if="weight.processing_reason"> · {{ localizedReason(weight.processing_reason) }}</span></li></ul>
   </section>
-  <form class="browse-filters history-filters" @submit.prevent="search"><el-select v-for="[key,label] in filterFields" :key="key" v-model="filters[key]" @change="search" :aria-label="'转换'+label" :placeholder="'全部'+label"><el-option :label="'全部'+label" value=""/><el-option v-for="value in filterValues(key)" :key="value" :label="filterLabel(key,value)" :value="value"/></el-select><el-input v-model="filters.created_from" type="date" aria-label="转换开始日期" @change="search"/><el-input v-model="filters.created_to" type="date" aria-label="转换结束日期" @change="search"/><el-button native-type="submit" class="workspace-action-secondary" :loading="reads.busy.history">查询记录</el-button><el-button class="workspace-action-ghost" :icon="Refresh" :loading="reads.busy.history" @click="load(true);loadTrainingTotals()">刷新</el-button><el-button class="workspace-action-ghost" :disabled="reads.busy.history" @click="resetFilters">清空筛选</el-button></form>
+  <form class="browse-filters history-filters" @submit.prevent="search">
+   <div class="history-filter-fields"><el-select v-for="[key,label] in filterFields" :key="key" v-model="filters[key]" @change="search" :aria-label="'转换'+label" :placeholder="'全部'+label"><el-option :label="'全部'+label" value=""/><el-option v-for="value in filterValues(key)" :key="value" :label="filterLabel(key,value)" :value="value"/></el-select><el-input v-model="filters.created_from" type="date" aria-label="转换开始日期" @change="search"/><el-input v-model="filters.created_to" type="date" aria-label="转换结束日期" @change="search"/></div>
+   <div class="history-filter-actions"><el-button native-type="submit" class="workspace-action-secondary" :loading="reads.busy.history">查询记录</el-button><el-button class="workspace-action-ghost" :icon="Refresh" :loading="reads.busy.history" @click="load(true);loadTrainingTotals()">刷新</el-button><el-button class="workspace-action-ghost" :disabled="reads.busy.history" @click="resetFilters">清空筛选</el-button></div>
+  </form>
   <el-alert v-if="riskActionMessage" :title="riskActionMessage" type="info" :closable="false" data-risk-reconcile-message/>
   <el-alert v-if="reads.errors.history" :title="reads.errors.history" type="error" :closable="false"/><p v-if="reads.errors.history&&history" class="evidence-note">以下为上次成功读取的快照，不能作为最新状态，请重试刷新。</p><p v-else-if="pollError" class="evidence-note" role="status">{{pollError}} <el-button size="small" @click="load(true)">重试刷新</el-button></p><p v-else-if="reads.cached.history&&history" class="evidence-note" role="status">正在更新转换记录 · 显示上次读取结果</p><el-alert v-if="history?.complete===false" title="历史投影不完整，部分任务状态或记录未能核验。" type="warning" :closable="false"/>
   <section class="browse-panel" aria-label="版本转换记录列表" :aria-busy="reads.busy.history"><el-skeleton v-if="reads.busy.history&&!history" :rows="8" animated/>
@@ -492,8 +495,12 @@ onBeforeUnmount(()=>{document.removeEventListener('keydown',onDocumentKeydown);a
 .conversion-imports>*:not(summary){margin-inline:12px}
 .conversion-imports .table-wrap{overflow-x:auto;margin-bottom:10px}
 .conversion-weights{margin:0 0 10px}
-.history-filters{grid-template-columns:repeat(auto-fit,minmax(108px,1fr));gap:8px;padding:10px 12px;margin-bottom:10px;border-radius:var(--ui-radius-panel)}
-.history-filters .el-input,.history-filters .el-select{min-width:0}
+.history-filters{display:flex;flex-wrap:wrap;align-items:flex-end;gap:8px;padding:10px 12px;margin-bottom:10px;border-radius:var(--ui-radius-panel)}
+.history-filter-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(108px,1fr));gap:8px;flex:1 1 520px;min-width:0}
+.history-filter-fields .el-input,.history-filter-fields .el-select{min-width:0;width:100%}
+.history-filter-actions{display:flex;align-items:center;gap:6px;flex:0 0 auto;flex-wrap:nowrap}
+.history-filter-actions .el-button{margin:0}
+@media(max-width:760px){.history-filter-actions{flex-wrap:wrap}}
 .conversion-progress-cell{display:flex;align-items:center;gap:8px;min-width:0}
 .conversion-progress-cell :deep(.el-progress){flex:1;min-width:40px}
 .conversion-progress-cell span{flex:none;min-width:34px;text-align:right;font-size:12px;font-variant-numeric:tabular-nums;color:var(--ui-text)}

@@ -1,0 +1,62 @@
+import {expect,test} from '@playwright/test';
+import {resolve} from 'node:path';
+
+test('conversion history dialog keeps filter actions together and multiple long record states readable',async({page})=>{
+ await page.route('**/app/**',route=>{
+  const path=new URL(route.request().url()).pathname.slice(5)||'index.html';
+  return route.fulfill({path:resolve('../static/vue-app',path),contentType:path.endsWith('.js')?'text/javascript':path.endsWith('.css')?'text/css':'text/html'});
+ });
+ const algorithm={id:'a',name:'超长算法名称用于验证转换历史弹窗的长名称展示与布局稳定性',algorithm_type:'yolo_ultralytics',source_type:'local',trainable:true,version_count:1,current_version_id:'v',current_version:{id:'v',version_name:'版本 V1'},editable:true};
+ const version={id:'v',algorithm_id:'a',version_name:'超长版本名称 V1.2027.01.02 试验发布候选',training_status:'SUCCEEDED',framework:'ultralytics',has_model:true};
+ const base={task_id:'task',task_status:'SUCCEEDED',durable_status:'SUCCEEDED',conversion_status:'completed',validation_status:'passed',numeric_status:'matched',publication_status:'recorded',
+  runtime_verified:false,hardware_verified:false,source_name:algorithm.name,resource_name:'超长资源名称转换节点与执行环境',worker_id:'worker-1',
+  created_at:'2026-11-24T08:00:00',started_at:'2026-11-24T08:01:00',finished_at:'2026-11-24T08:05:00',
+  source_identity:{source_id:'source-1',sha256:'a'.repeat(64),algorithm_id:'a',version_id:'v'},params:{chip:'rk3588-long-chip-name',precision:'fp16'},requested_params:{},
+  execution_evidence:{node_id:'node-1'},outputs:[],outputs_truncated:false};
+ const records=[
+  {...base,id:'job-run',target:'rknn',target_name:'RKNN 长时间运行转换',status:'running',stage:'converting',progress:46,finished_at:null},
+  {...base,id:'job-wait',target:'sophon',target_name:'算能 BM1688 等待资源转换',status:'queued',stage:'waiting_resource',progress:0,finished_at:null},
+  {...base,id:'job-ok',target:'rknn',target_name:'RKNN 已完成转换',status:'done',stage:'finished',progress:100},
+  {...base,id:'job-fail',target:'cambricon',target_name:'寒武纪 MLU370 转换失败记录',status:'failed',stage:'failed',progress:62,error:'转换失败：'+'长错误信息没有换行并且包含很长的技术诊断路径 C:/very/long/path/to/conversion/workspace/model.onnx '.repeat(3)},
+  {...base,id:'job-risk',target:'sophon',target_name:'算能输出归属待确认',status:'candidate_ready',stage:'finished',progress:100,
+   sophon_risk_continuation:{available:true,confirmation:{},send:{status:'sent'},download:{status:'available',url:'/api/v39/projects/p/deploy/jobs/job-risk/download'},risk:{differences:[]}}},
+  {...base,id:'job-warn',target:'rknn',target_name:'RKNN 数值有差异候选',status:'candidate_ready',stage:'finished',progress:100,
+   sophon_quality_warning:{summary:'数值对照有差异但转换继续',differences:[],unexecuted_checks:['diagnostic_images']}},
+ ];
+ const historyPage={ok:true,project_id:'p',algorithm_id:'a',version_id:'v',version:{id:'v',version_name:version.version_name},
+  total:records.length,page:1,page_size:20,complete:true,filter_options:{status:['running','queued','done','failed','candidate_ready'],target:['rknn','sophon','cambricon'],chip:['rk3588-long-chip-name'],precision:['fp16'],csc:['0']},
+  diagnostics:[],items:records};
+ await page.route('**/api/**',route=>{
+  const req=route.request(),url=new URL(req.url()),path=url.pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'tester'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+  if(path==='/api/v12/projects/p/algorithms')return route.fulfill({json:{ok:true,project_id:'p',items:[algorithm],total:1,page:1,page_size:10,filter_options:{algorithm_type:['yolo_ultralytics'],industry:[]}}});
+  if(path==='/api/v12/projects/p/algorithms/a')return route.fulfill({json:{ok:true,project_id:'p',algorithm,items:[version],total:1,page:1,page_size:20,versions_deferred:false}});
+  if(path==='/api/v42/projects/p/algorithms/a/versions/v/deployments')return route.fulfill({json:historyPage});
+  return route.fulfill({json:{ok:true,items:[],total:0}});
+ });
+ await page.setViewportSize({width:1440,height:900});
+ await page.goto('/app/#/projects/p/algorithms');
+ await page.getByRole('link',{name:algorithm.name,exact:true}).click();
+ const row=page.getByRole('row').filter({hasText:'V1.2027.01.02'});
+ await row.getByRole('button',{name:'转换',exact:true}).click();
+ const dialog=page.getByRole('dialog',{name:'转换记录',exact:true});
+ await expect(dialog).toBeVisible();
+ await expect(dialog.getByRole('region',{name:'版本转换记录列表'})).toBeVisible();
+ await expect(dialog.getByRole('button',{name:'查看转换job-run详情',exact:true})).toBeVisible();
+ // Filter actions stay on one row instead of leaving clear-filter orphaned.
+ const actions=dialog.locator('.history-filter-actions');
+ const tops=await actions.locator('.el-button').evaluateAll(nodes=>nodes.map(node=>Math.round(node.getBoundingClientRect().top)));
+ expect(new Set(tops).size).toBe(1);
+ // Risk and long errors are real clickable text, not title-only.
+ const riskButton=dialog.locator('.conversion-row-risk').first();
+ await expect(riskButton).toBeVisible();
+ await expect(riskButton).not.toHaveAttribute('title',/.*/);
+ const errorButton=dialog.locator('.conversion-row-error').first();
+ await expect(errorButton).toBeVisible();
+ await expect(errorButton).toHaveAttribute('aria-label',/查看错误详情/);
+ const overflow=await dialog.locator('.conversion-records-table').evaluate(node=>node.scrollWidth<=node.clientWidth+2);
+ expect(overflow).toBe(true);
+ await expect(errorButton).toBeEnabled();
+ await page.screenshot({path:'../artifacts/test-runs/CL-R4-P5/conversion-multiple-records-after-1440x900.png',animations:'disabled'});
+});
