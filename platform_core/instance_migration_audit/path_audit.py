@@ -489,6 +489,60 @@ def _scan_path_sources(
                             stat["processed"] += 1
                             yield {"source": f"{sub}.job.{key}", "project_id": pid, "asset_kind": "conversion_job", "asset_id": job_id, "value": value.get(key)}
                 report(stat)
+            for folder in ("request-registrations", "request-closures"):
+                evidence_dir = project_dir / "deployment" / folder
+                if not evidence_dir.exists():
+                    continue
+                listing = list_dir_bounded(evidence_dir, root, limit=limit)
+                stat = {
+                    "source": f"projects/{pid}/deployment/{folder}", "exists": True,
+                    "status": "OK" if not listing.error else f"ERROR:{listing.error}",
+                    "found": 0, "processed": 0, "truncated": listing.truncated,
+                    "error": listing.error, "links_skipped": listing.links_skipped,
+                }
+                if listing.error:
+                    emit_finding(finding(
+                        "PATH_SOURCE_DIRECTORY_UNREADABLE",
+                        severity="UNKNOWN" if listing.error == "LINK_REJECTED" else "ERROR",
+                        project_id=pid, asset_kind="conversion_request_evidence",
+                        asset_id=f"projects/{pid}/deployment/{folder}",
+                        expected="readable conversion application evidence directory",
+                        observed=listing.error,
+                        evidence_source=f"projects/{pid}/deployment/{folder}",
+                        impact="无法核对转换申请登记/关闭证据",
+                    ))
+                for path in listing.items:
+                    if not path.name.endswith(".json"):
+                        continue
+                    stat["found"] += 1
+                    stat["processed"] += 1
+                    value, error = read_json_if_exists(path, root)
+                    if error or not isinstance(value, dict):
+                        emit_finding(finding(
+                            "CONVERSION_REQUEST_EVIDENCE_CORRUPT", severity="ERROR",
+                            project_id=pid, asset_kind="conversion_request_evidence",
+                            asset_id=path.stem,
+                            expected="valid conversion application evidence JSON object",
+                            observed=error or "not an object",
+                            evidence_source=f"projects/{pid}/deployment/{folder}/{path.name}",
+                            impact="正式申请证据损坏，不能当作普通缓存跳过",
+                        ))
+                    else:
+                        expected_schema = ("conversion-request-registration-v1"
+                                           if folder == "request-registrations"
+                                           else "conversion-request-closure-v1")
+                        if (value.get("project_id") != pid or value.get("job_id") != path.stem
+                                or value.get("schema") != expected_schema):
+                            emit_finding(finding(
+                                "CONVERSION_REQUEST_EVIDENCE_IDENTITY_MISMATCH", severity="ERROR",
+                                project_id=pid, asset_kind="conversion_request_evidence",
+                                asset_id=path.stem,
+                                expected="project_id/job_id/schema match evidence location",
+                                observed="identity mismatch",
+                                evidence_source=f"projects/{pid}/deployment/{folder}/{path.name}",
+                                impact="正式申请证据身份不一致，迁移前必须核对",
+                            ))
+                report(stat)
         report(project_report)
     else:
         report({"source": "projects/", "exists": False, "status": "ABSENT_OPTIONAL", "found": 0, "processed": 0, "truncated": False, "error": ""})

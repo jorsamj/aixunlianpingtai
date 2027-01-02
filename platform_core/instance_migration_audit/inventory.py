@@ -625,6 +625,8 @@ class Collector:
             "material": "materials", "annotation": "annotations",
             "algorithm": "algorithms", "algorithm_version": "algorithms",
             "task": "tasks", "task_artifact": "tasks", "conversion_job": "conversions",
+            "conversion_request_registration": "conversions",
+            "conversion_request_closure": "conversions",
             "model_artifact": "conversions", "publication": "publications",
             "external_weight": "external_weights", "storage_source": "storage",
             "project": "projects", "annotation_candidate": "candidates",
@@ -1013,6 +1015,8 @@ class Collector:
         self._collect_materials(project_id, project_dir)
         self._collect_annotations(project_id, project_dir)
         self._collect_conversions(project_id, project_dir)
+        if self.command != "trace":
+            self._collect_conversion_request_evidence(project_id, project_dir)
         if self.command != "trace":
             self._collect_import_workspace(project_id, project_dir)
 
@@ -2219,6 +2223,128 @@ class Collector:
                         evidence_source=safe_display_path(job_dir, self.root),
                         impact="无法核对产物来源与验证证据",
                     ))
+
+    def _collect_conversion_request_evidence(self, project_id: str, project_dir: Path) -> None:
+        """Read-only inventory of formal conversion application evidence.
+
+        Older instances may not have these directories; absence is normal and
+        never a migration failure. Records are small formal business evidence,
+        not cache; only a non-reversible digest is emitted (never actor plaintext).
+        """
+        scope = f"project:{project_id}"
+        for folder, kind, schema, stamp_key in (
+            ("request-registrations", "conversion_request_registration",
+             "conversion-request-registration-v1", "registered_at"),
+            ("request-closures", "conversion_request_closure",
+             "conversion-request-closure-v1", "closed_at"),
+        ):
+            directory = project_dir / "deployment" / folder
+            if not directory.exists():
+                continue
+            if is_link_like(directory) or not directory.is_dir():
+                self.unsupported_sections.add(kind)
+                self.emit_finding(finding(
+                    "CONVERSION_REQUEST_EVIDENCE_DIRECTORY_INVALID", severity="ERROR",
+                    project_id=project_id, asset_kind=kind, asset_id=folder,
+                    expected="authorised regular directory",
+                    observed=safe_display_path(directory, self.root),
+                    evidence_source=safe_display_path(directory, self.root),
+                ))
+                continue
+            listing = self._bounded_list(
+                directory, limit=5000, section=kind, project_id=project_id,
+                asset_kind=kind, asset_id=folder,
+            )
+            for path in listing.items:
+                if not path.name.endswith(".json"):
+                    continue
+                if is_link_like(path) or not path.is_file():
+                    self.emit_finding(finding(
+                        "CONVERSION_REQUEST_EVIDENCE_CORRUPT", severity="ERROR",
+                        project_id=project_id, asset_kind=kind, asset_id=path.stem,
+                        expected="regular JSON evidence file", observed="not a regular file",
+                        evidence_source=safe_display_path(path, self.root),
+                    ))
+                    continue
+                value, error = read_json_if_exists(path, self.root)
+                validation_error = ""
+                if error or not isinstance(value, Mapping):
+                    validation_error = error or "not an object"
+                else:
+                    required = {"schema", "project_id", "request_id", "job_id", "request_identity",
+                                "source_id", "target", "resource_id", "actor_id", stamp_key}
+                    if not required <= set(value):
+                        validation_error = "missing required identity fields"
+                    elif value.get("schema") != schema:
+                        validation_error = "schema mismatch"
+                    elif value.get("project_id") != project_id or value.get("job_id") != path.stem:
+                        validation_error = "project_id or job_id mismatch"
+                    elif not re.fullmatch(r"[A-Za-z0-9_-]{12,80}", str(value.get("request_id") or "")):
+                        validation_error = "invalid request_id"
+                    elif not re.fullmatch(r"[0-9a-f]{64}", str(value.get("request_identity") or "")):
+                        validation_error = "invalid request_identity"
+                    elif not all(isinstance(value.get(field), str) for field in
+                                 ("source_id", "target", "resource_id", "actor_id", stamp_key)):
+                        validation_error = "invalid field types"
+                    elif not all(str(value.get(field) or "").strip() for field in
+                                 ("actor_id", stamp_key, "request_id", "request_identity")):
+                        validation_error = "missing actor or timestamp identity"
+                    else:
+                        expected_job_id = hashlib.sha256(
+                            f"conversion\x00{project_id}\x00{value['request_id']}".encode("utf-8")
+                        ).hexdigest()[:24]
+                        if expected_job_id != path.stem:
+                            validation_error = "request_id/job_id digest mismatch"
+                evidence_source = safe_display_path(path, self.root)
+                asset_id = path.stem
+                if validation_error:
+                    self.emit_asset(asset_record(
+                        kind=kind, scope=scope, project_id=project_id, asset_id=asset_id,
+                        identity={
+                            "project_id": project_id, "job_id": asset_id,
+                            "record_kind": folder, "error": validation_error,
+                        },
+                        state={"readable": False, "error": validation_error},
+                        classification="must_copy",
+                        evidence_map={"record_exists": "PASS", "metadata_consistent": "FAIL"},
+                        observed_path=evidence_source,
+                    ))
+                    self.emit_finding(finding(
+                        "CONVERSION_REQUEST_EVIDENCE_CORRUPT"
+                        if error or not isinstance(value, Mapping) or validation_error in
+                        {"missing required identity fields", "schema mismatch", "invalid field types",
+                         "missing actor or timestamp identity"}
+                        else "CONVERSION_REQUEST_EVIDENCE_IDENTITY_MISMATCH",
+                        severity="ERROR", project_id=project_id,
+                        asset_kind=kind, asset_id=asset_id,
+                        expected="valid conversion application evidence",
+                        observed=validation_error, evidence_source=evidence_source,
+                        impact="正式申请登记/关闭证据损坏或身份不一致，迁移后必须保留并核对",
+                    ))
+                    continue
+                digest = sha256_text(canonical_json(dict(value)))
+                self.emit_asset(asset_record(
+                    kind=kind, scope=scope, project_id=project_id, asset_id=asset_id,
+                    identity={
+                        "project_id": project_id,
+                        "job_id": asset_id,
+                        "record_kind": folder,
+                        "request_id": str(value.get("request_id") or ""),
+                        "request_identity": str(value.get("request_identity") or ""),
+                        "source_id": str(value.get("source_id") or ""),
+                        "target": str(value.get("target") or ""),
+                        "resource_id": str(value.get("resource_id") or ""),
+                        "sha256": digest,
+                    },
+                    state={
+                        "readable": True,
+                        "schema": schema,
+                        "recorded_at": str(value.get(stamp_key) or ""),
+                    },
+                    classification="must_copy",
+                    evidence_map={"record_exists": "PASS", "metadata_consistent": "PASS"},
+                    observed_path=evidence_source,
+                ))
 
     def _version_exists(self, project_id: str, algorithm_id: str, version_id: str) -> bool:
         """Bounded read-only version lookup; cache never grows without limit."""
