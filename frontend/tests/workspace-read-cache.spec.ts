@@ -112,6 +112,409 @@ test('real material batch acceptance protects cache per task and terminal reads 
   }finally{globalThis.fetch=originalFetch;activateReadSnapshotScope('','')}
 });
 
+test('real storage import scan and confirm release cache protection only at settled states and never cache mid-task results',async()=>{
+  const originalFetch=globalThis.fetch;
+  const base='/api/v61/projects/p/storage-imports';
+  const statuses:Record<string,string>={};
+  const json=(data:unknown,status=200)=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json'}});
+  globalThis.fetch=(async(input:RequestInfo|URL,init?:RequestInit)=>{
+    const url=String(input),method=(init?.method||'GET').toUpperCase();
+    if(url===base+'/scan'&&method==='POST'){
+      const body=JSON.parse(String(init?.body||'{}'));
+      const id=String(body.marker||'T-scan');
+      statuses[id]='QUEUED';
+      return json({task_id:id,project_id:'p',kind:'MATERIAL_IMPORT',status:'QUEUED'});
+    }
+    const confirm=/\/storage-imports\/([^/]+)\/confirm$/.exec(url);
+    if(confirm&&method==='POST'){
+      const id=decodeURIComponent(confirm[1]);
+      statuses[id]='RUNNING';
+      return json({task_id:id,project_id:'p',kind:'MATERIAL_IMPORT',status:'RUNNING'});
+    }
+    const detail=/\/storage-imports\/([^/]+)$/.exec(url);
+    if(detail&&method==='GET'){
+      const id=decodeURIComponent(detail[1]);
+      return json({task_id:id,project_id:'p',kind:'MATERIAL_IMPORT',status:statuses[id]||'QUEUED'});
+    }
+    return json({detail:'unexpected'},404);
+  }) as typeof fetch;
+  try{
+    activateReadSnapshotScope('actor','p');
+    const {request}=await import('../src/app/http');
+    const signal=()=>new AbortController().signal;
+    const materials:ReadSnapshot={projectId:'p',group:'materials',identity:'page:1',ttlMs:30_000};
+    let rows=0;
+    const read=async()=>({rows:++rows});
+    // Start from a verified cache entry; task acceptance must invalidate it.
+    expect((await readSnapshot(materials,read,signal())).source).toBe('network');
+    await request(base+'/scan',{method:'POST',body:JSON.stringify({marker:'T-scan'})});
+    expect(hasPendingReadSnapshotTasks(['materials','negative-pool'],'p')).toBe(true);
+    expect(readCachedSnapshot(materials)).toBeUndefined();
+    expect(await readSnapshot(materials,read,signal())).toEqual({value:{rows:2},source:'network'});
+    expect(await readSnapshot(materials,read,signal())).toEqual({value:{rows:3},source:'network'});
+    expect(readCachedSnapshot(materials)).toBeUndefined();
+    // Running keeps the task protected.
+    statuses['T-scan']='RUNNING';
+    await request(base+'/T-scan',{signal:signal()});
+    expect(hasPendingReadSnapshotTasks(['materials','negative-pool'],'p')).toBe(true);
+    // Waiting for human confirmation has no active material writer; it must not block the project forever.
+    statuses['T-scan']='AWAITING_CONFIRMATION';
+    await request(base+'/T-scan',{signal:signal()});
+    expect(hasPendingReadSnapshotTasks(['materials','negative-pool'],'p')).toBe(false);
+    expect(await readSnapshot(materials,read,signal())).toEqual({value:{rows:4},source:'network'});
+    expect(await readSnapshot(materials,read,signal())).toEqual({value:{rows:4},source:'cache'});
+    // Confirming starts a real writer again; the old pre-confirm snapshot is invalidated.
+    await request(base+'/T-scan/confirm',{method:'POST',body:JSON.stringify({label_mapping:{},accept_quality_report:false})});
+    expect(hasPendingReadSnapshotTasks(['materials','negative-pool'],'p')).toBe(true);
+    expect(readCachedSnapshot(materials)).toBeUndefined();
+    expect(await readSnapshot(materials,read,signal())).toEqual({value:{rows:5},source:'network'});
+    expect(await readSnapshot(materials,read,signal())).toEqual({value:{rows:6},source:'network'});
+    // Terminal read releases; the first ordinary read after completion is network and establishes a new snapshot.
+    statuses['T-scan']='SUCCEEDED';
+    await request(base+'/T-scan',{signal:signal()});
+    expect(hasPendingReadSnapshotTasks(['materials','negative-pool'],'p')).toBe(false);
+    expect(await readSnapshot(materials,read,signal())).toEqual({value:{rows:7},source:'network'});
+    expect(await readSnapshot(materials,read,signal())).toEqual({value:{rows:7},source:'cache'});
+    // Every formal terminal state releases independently; intermediate task data never becomes cache truth.
+    for(const terminal of ['FAILED','CANCELLED','PARTIAL_SUCCESS','BLOCKED_BY_ENVIRONMENT','BLOCKED_BY_HARDWARE']){
+      const id='T-'+terminal;
+      await request(base+'/scan',{method:'POST',body:JSON.stringify({marker:id})});
+      expect(hasPendingReadSnapshotTasks(['materials','negative-pool'],'p')).toBe(true);
+      statuses[id]=terminal;
+      await request(base+'/'+id,{signal:signal()});
+      expect(hasPendingReadSnapshotTasks(['materials','negative-pool'],'p')).toBe(false);
+    }
+  }finally{globalThis.fetch=originalFetch;activateReadSnapshotScope('','')}
+});
+
+test('forced authoritative refresh supersedes in-flight reads and revision families retire stale snapshots',async()=>{
+  type PoolValue={rev:string;row:string};
+  const pool=(page:number,filter='q1'):ReadSnapshot=>({projectId:'p',group:'negative-pool',
+    identity:JSON.stringify(['public-pool',filter,page,48]),ttlMs:30_000});
+  const family=(force=false)=>({force,family:'public-pool',revisionOf:(value:PoolValue)=>value.rev});
+  const p1=pool(1),p2=pool(2),alpha=pool(1,'alpha'),beta=pool(1,'beta');
+  await refreshReadSnapshot(p1,async()=>({rev:'3',row:'r1'}),signal(),family());
+  await refreshReadSnapshot(p2,async()=>({rev:'3',row:'r2'}),signal(),family());
+  expect(readCachedSnapshot<PoolValue>(p1)).toEqual({rev:'3',row:'r1'});
+  expect(readCachedSnapshot<PoolValue>(p2)).toEqual({rev:'3',row:'r2'});
+  let oldStarted!:()=>void,resolveOld!:(value:PoolValue)=>void;
+  const oldStartedPromise=new Promise<void>(resolve=>{oldStarted=resolve});
+  const oldResult=refreshReadSnapshot(p1,()=>{
+    oldStarted();
+    return new Promise<PoolValue>(resolve=>{resolveOld=resolve});
+  },new AbortController().signal,family());
+  await oldStartedPromise;
+  let newStarted!:()=>void,resolveNew!:(value:PoolValue)=>void;
+  const newStartedPromise=new Promise<void>(resolve=>{newStarted=resolve});
+  const forced=refreshReadSnapshot(p1,()=>{
+    newStarted();
+    return new Promise<PoolValue>(resolve=>{resolveNew=resolve});
+  },signal(),family(true));
+  await newStartedPromise;
+  resolveNew({rev:'4',row:'latest'});
+  await expect(forced).resolves.toEqual({rev:'4',row:'latest'});
+  // The in-flight older page request resolves after the authoritative query; it cannot win.
+  resolveOld({rev:'3',row:'old'});
+  await expect(oldResult).rejects.toHaveProperty('name','AbortError');
+  expect(readCachedSnapshot<PoolValue>(p1)).toEqual({rev:'4',row:'latest'});
+  // A revision change retires sibling pages of the same public-pool family, without numeric comparison.
+  expect(readCachedSnapshot<PoolValue>(p2)).toBeUndefined();
+  // A page request already in flight when a newer revision lands also cannot write stale data.
+  let page2Started!:()=>void,resolvePage2!:(value:PoolValue)=>void;
+  const page2StartedPromise=new Promise<void>(resolve=>{page2Started=resolve});
+  const stalePage2=refreshReadSnapshot(p2,()=>{
+    page2Started();
+    return new Promise<PoolValue>(resolve=>{resolvePage2=resolve});
+  },signal(),family());
+  await page2StartedPromise;
+  await expect(refreshReadSnapshot(p1,async()=>({rev:'5',row:'newer'}),signal(),family(true))).resolves.toEqual({rev:'5',row:'newer'});
+  resolvePage2({rev:'4',row:'stale-page-two'});
+  await expect(stalePage2).resolves.toEqual({rev:'4',row:'stale-page-two'});
+  expect(readCachedSnapshot<PoolValue>(p2)).toBeUndefined();
+  // Different filters and pages have independent cache identities.
+  await refreshReadSnapshot(alpha,async()=>({rev:'5',row:'alpha-row'}),signal(),family());
+  await refreshReadSnapshot(beta,async()=>({rev:'5',row:'beta-row'}),signal(),family());
+  expect((await readSnapshot(alpha,async()=>{throw new Error('must stay cached')},signal())).value).toEqual({rev:'5',row:'alpha-row'});
+  expect((await readSnapshot(beta,async()=>{throw new Error('must stay cached')},signal())).value).toEqual({rev:'5',row:'beta-row'});
+  // Ordinary readSnapshot caching also records the family revision so a later authoritative revision retires siblings.
+  const p3=pool(3,'catalog-check'),p4=pool(4,'catalog-check');
+  await readSnapshot(p3,async()=>({rev:'7',row:'p3'}),signal(),family());
+  expect(readCachedSnapshot<PoolValue>(p3)).toEqual({rev:'7',row:'p3'});
+  await refreshReadSnapshot(p4,async()=>({rev:'8',row:'p4'}),signal(),family(true));
+  expect(readCachedSnapshot<PoolValue>(p3)).toBeUndefined();
+  expect(readCachedSnapshot<PoolValue>(p4)).toEqual({rev:'8',row:'p4'});
+  // Scope changes cancel an authoritative request and prevent it from writing into the new scope.
+  let scopedStarted!:()=>void,resolveScoped!:(value:PoolValue)=>void;
+  const scopedStartedPromise=new Promise<void>(resolve=>{scopedStarted=resolve});
+  const scoped=refreshReadSnapshot(pool(3),()=>{
+    scopedStarted();
+    return new Promise<PoolValue>(resolve=>{resolveScoped=resolve});
+  },signal(),family(true));
+  await scopedStartedPromise;
+  activateReadSnapshotScope('other-actor','p');
+  resolveScoped({rev:'9',row:'must-not-write'});
+  await expect(scoped).rejects.toHaveProperty('name','AbortError');
+  activateReadSnapshotScope('actor','p');
+  expect(readCachedSnapshot<PoolValue>(pool(3))).toBeUndefined();
+});
+
+test('real material batch, label unify, import job and generic task observations close the accepted task lifecycle',async()=>{
+  const originalFetch=globalThis.fetch;
+  const json=(data:unknown,status=200)=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json'}});
+  const batch={id:'M-by',task_id:'M-by',project_id:'p',operation:'MOVE_DATASET',status:'QUEUED'};
+  let nextBatch='M-by',mWrongReads=0,mProjectReads=0;
+  const importStates:Record<string,string>={'up-1':'done','up-2':'selecting','job-2':'SUCCEEDED','job-3':'done'};
+  globalThis.fetch=(async(input:RequestInfo|URL,init?:RequestInit)=>{
+    const url=String(input),method=(init?.method||'GET').toUpperCase();
+    if(url==='/api/v62/projects/p/material-batches'&&method==='POST'){
+      const id=nextBatch;
+      return json({...batch,id,task_id:id,status:'QUEUED'});
+    }
+    if(url==='/api/v62/projects/p/material-batches'&&method==='GET'){
+      return json({items:[{id:'M-list',task_id:'M-list',project_id:'p',status:'PARTIAL_SUCCESS'}],next_cursor:null});
+    }
+    if(url==='/api/v62/projects/p/material-batches/by-request/req-by'){
+      return json({...batch,status:'SUCCEEDED'});
+    }
+    const batchDetail=/^\/api\/v62\/projects\/p\/material-batches\/([^/]+)$/.exec(url);
+    if(batchDetail&&method==='GET'){
+      const id=decodeURIComponent(batchDetail[1]);
+      if(id==='M-wrong'){
+        const mismatch=mWrongReads++===0;
+        return json({id,task_id:mismatch?'OTHER':id,project_id:'p',status:'SUCCEEDED'});
+      }
+      if(id==='M-project'){
+        const mismatch=mProjectReads++===0;
+        return json({id,task_id:id,project_id:mismatch?'q':'p',status:'SUCCEEDED'});
+      }
+      return json({id,task_id:id,project_id:'p',status:'SUCCEEDED'});
+    }
+    if(url==='/api/v54/projects/p/labels/unify'&&method==='POST'){
+      return json({id:'U1',task_id:'U1',project_id:'p',status:'QUEUED'});
+    }
+    if(url==='/api/v19/projects/p/import/uploads/up-1/complete'&&method==='POST'){
+      return json({id:'up-1',project_id:'p',status:'running'});
+    }
+    if(url==='/api/v19/projects/p/import/uploads/up-2/complete'&&method==='POST'){
+      return json({id:'up-2',project_id:'p',status:'selecting'});
+    }
+    if(url==='/api/v19/projects/p/import/jobs/job-2/start'&&method==='POST'){
+      return json({id:'job-2',project_id:'p',status:'queued'});
+    }
+    if(url==='/api/v19/projects/p/import/jobs/job-3/start'&&method==='POST'){
+      return json({id:'job-3',project_id:'p',status:'queued'});
+    }
+    if(url==='/api/v19/projects/p/import/jobs/job-3/retry-folder-classification'&&method==='POST'){
+      return json({id:'job-3',project_id:'p',status:'done'});
+    }
+    if(url==='/api/v19/projects/p/datasets/ds-1/import/jobs'&&method==='POST'){
+      return json({id:'job-4',project_id:'p',status:'selecting'});
+    }
+    if(url==='/api/v19/projects/p/import/jobs'&&method==='GET'){
+      return json({ok:true,items:[{id:'up-1',project_id:'p',status:importStates['up-1']},{id:'job-2',project_id:'p',status:importStates['job-2']}]});
+    }
+    const importDetail=/^\/api\/v19\/projects\/p\/import\/jobs\/([^/]+)$/.exec(url);
+    if(importDetail&&method==='GET'){
+      const id=decodeURIComponent(importDetail[1]);
+      if(id==='job-2'&&importStates['job-wrong-from']==='id')return json({id:'other',project_id:'p',status:'done'});
+      if(id==='job-2'&&importStates['job-wrong-from']==='project')return json({id:'job-2',project_id:'q',status:'done'});
+      return json({id,project_id:'p',status:importStates[id]||'done'});
+    }
+    const generic=/^\/api\/v62\/projects\/p\/tasks\/([^/]+)$/.exec(url);
+    if(generic&&method==='GET'){
+      const id=decodeURIComponent(generic[1]);
+      if(id==='unrelated-task')return json({task_id:id,project_id:'p',kind:'TRAINING',status:'SUCCEEDED'});
+      return json({task_id:id,project_id:'p',kind:'MATERIAL_BATCH',status:'SUCCEEDED'});
+    }
+    if(new URL(url,'http://local').pathname==='/api/v62/projects/p/tasks'&&method==='GET'){
+      return json({items:[
+        {task_id:'unrelated-list-task',project_id:'p',kind:'TRAINING',status:'SUCCEEDED'},
+        {task_id:'M-task-list',project_id:'p',kind:'MATERIAL_BATCH',status:'SUCCEEDED'},
+      ],next_cursor:null});
+    }
+    return json({detail:'unexpected '+method+' '+url},404);
+  }) as typeof fetch;
+  try{
+    activateReadSnapshotScope('actor','p');
+    const {request}=await import('../src/app/http');
+    const signal=()=>new AbortController().signal;
+    const pending=()=>hasPendingReadSnapshotTasks(['materials','negative-pool'],'p');
+    // material-batches POST then by-request recovery read.
+    nextBatch='M-by';
+    await request('/api/v62/projects/p/material-batches',{method:'POST',body:JSON.stringify({request_id:'req-by'})});
+    expect(pending()).toBe(true);
+    await request('/api/v62/projects/p/material-batches/by-request/req-by',{signal:signal()});
+    expect(pending()).toBe(false);
+    // material-batches list and detail identity checks.
+    nextBatch='M-list';
+    await request('/api/v62/projects/p/material-batches',{method:'POST',body:'{}'});
+    expect(pending()).toBe(true);
+    await request('/api/v62/projects/p/material-batches',{signal:signal()});
+    expect(pending()).toBe(false);
+    nextBatch='M-wrong';
+    await request('/api/v62/projects/p/material-batches',{method:'POST',body:'{}'});
+    await request('/api/v62/projects/p/material-batches/M-wrong',{signal:signal()});
+    expect(pending()).toBe(true);
+    await request('/api/v62/projects/p/material-batches/M-wrong',{signal:signal()});
+    expect(pending()).toBe(false);
+    nextBatch='M-project';
+    await request('/api/v62/projects/p/material-batches',{method:'POST',body:'{}'});
+    await request('/api/v62/projects/p/material-batches/M-project',{signal:signal()});
+    expect(pending()).toBe(true);
+    await request('/api/v62/projects/p/material-batches/M-project',{signal:signal()});
+    expect(pending()).toBe(false);
+    // labels/unify returns a material-batch task; its detail read releases it.
+    await request('/api/v54/projects/p/labels/unify',{method:'POST',body:JSON.stringify({source_class_ids:[1],target_label:'human'})});
+    expect(pending()).toBe(true);
+    await request('/api/v62/projects/p/material-batches/U1',{signal:signal()});
+    expect(pending()).toBe(false);
+    // multipart complete -> active import job -> list terminal; selecting is a long human wait, not an active writer.
+    await request('/api/v19/projects/p/import/uploads/up-1/complete',{method:'POST',body:'{}'});
+    expect(pending()).toBe(true);
+    importStates['up-1']='running';
+    await request('/api/v19/projects/p/import/jobs/up-1',{signal:signal()});
+    expect(pending()).toBe(true);
+    importStates['up-1']='done';
+    await request('/api/v19/projects/p/import/jobs',{signal:signal()});
+    expect(pending()).toBe(false);
+    await request('/api/v19/projects/p/import/uploads/up-2/complete',{method:'POST',body:'{}'});
+    expect(pending()).toBe(false);
+    // job start -> wrong identity reads keep protection -> matching terminal releases.
+    await request('/api/v19/projects/p/import/jobs/job-2/start',{method:'POST',body:'{}'});
+    expect(pending()).toBe(true);
+    importStates['job-wrong-from']='id';
+    await request('/api/v19/projects/p/import/jobs/job-2',{signal:signal()});
+    expect(pending()).toBe(true);
+    importStates['job-wrong-from']='project';
+    await request('/api/v19/projects/p/import/jobs/job-2',{signal:signal()});
+    expect(pending()).toBe(true);
+    importStates['job-wrong-from']='';
+    importStates['job-2']='SUCCEEDED';
+    await request('/api/v19/projects/p/import/jobs/job-2',{signal:signal()});
+    expect(pending()).toBe(false);
+    // retry-folder-classification completes a previously active job synchronously.
+    await request('/api/v19/projects/p/import/jobs/job-3/start',{method:'POST',body:'{}'});
+    expect(pending()).toBe(true);
+    await request('/api/v19/projects/p/import/jobs/job-3/retry-folder-classification',{method:'POST',body:'{}'});
+    expect(pending()).toBe(false);
+    // selected ZIP upload waits for confirmation and does not block materials cache.
+    await request('/api/v19/projects/p/datasets/ds-1/import/jobs',{method:'POST',body:'{}'});
+    expect(pending()).toBe(false);
+    // Generic tasks/{id} only release material task kinds with matching id/project.
+    nextBatch='M-generic';
+    await request('/api/v62/projects/p/material-batches',{method:'POST',body:'{}'});
+    expect(pending()).toBe(true);
+    await request('/api/v62/projects/p/tasks/unrelated-task',{signal:signal()});
+    expect(pending()).toBe(true);
+    await request('/api/v62/projects/p/tasks/M-generic',{signal:signal()});
+    expect(pending()).toBe(false);
+    nextBatch='M-task-list';
+    await request('/api/v62/projects/p/material-batches',{method:'POST',body:'{}'});
+    expect(pending()).toBe(true);
+    await request('/api/v62/projects/p/tasks',{signal:signal()});
+    expect(pending()).toBe(false);
+  }finally{globalThis.fetch=originalFetch;activateReadSnapshotScope('','')}
+});
+
+test('concurrent storage tasks, cross-project ids, malformed auto tokens and account switches stay isolated',async()=>{
+  const originalFetch=globalThis.fetch;
+  const json=(data:unknown,status=200)=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json'}});
+  const statuses=new Map<string,string>();
+  let delayedSwitch=false,switchStarted!:()=>void,releaseSwitch!:(response:Response)=>void;
+  const switchStartedPromise=new Promise<void>(resolve=>{switchStarted=resolve});
+  globalThis.fetch=((input:RequestInfo|URL,init?:RequestInit)=>{
+    const url=String(input),method=(init?.method||'GET').toUpperCase();
+    const path=new URL(url,'http://local').pathname;
+    const scan=/^\/api\/v61\/projects\/([pq])\/storage-imports\/scan$/.exec(path);
+    if(scan&&method==='POST'){
+      const projectId=scan[1],body=JSON.parse(String(init?.body||'{}'));
+      const id=String(body.marker||'T');
+      if(id==='NO-ID')return Promise.resolve(json({project_id:projectId,status:'QUEUED'}));
+      statuses.set(`${projectId}:${id}`,'QUEUED');
+      return Promise.resolve(json({task_id:id,project_id:projectId,status:'QUEUED'}));
+    }
+    const detail=/^\/api\/v61\/projects\/([pq])\/storage-imports\/([^/]+)$/.exec(path);
+    if(detail&&method==='GET'){
+      const projectId=detail[1],id=decodeURIComponent(detail[2]);
+      const status=statuses.get(`${projectId}:${id}`)||'SUCCEEDED';
+      if(id==='SWITCH'&&delayedSwitch){
+        delayedSwitch=false;switchStarted();
+        return new Promise<Response>(resolve=>{releaseSwitch=resolve});
+      }
+      return Promise.resolve(json({task_id:id,project_id:projectId,status}));
+    }
+    return Promise.resolve(json({detail:'unexpected '+method+' '+url},404));
+  }) as typeof fetch;
+  try{
+    activateReadSnapshotScope('actor','p');
+    const {request}=await import('../src/app/http');
+    const signal=()=>new AbortController().signal;
+    const pending=(projectId='p')=>hasPendingReadSnapshotTasks(['materials','negative-pool'],projectId);
+    // A/B concurrent tasks: A terminal cannot release B; duplicate/unrelated terminals are no-ops.
+    await request('/api/v61/projects/p/storage-imports/scan',{method:'POST',body:JSON.stringify({marker:'A'})});
+    await request('/api/v61/projects/p/storage-imports/scan',{method:'POST',body:JSON.stringify({marker:'B'})});
+    expect(pending()).toBe(true);
+    statuses.set('p:A','SUCCEEDED');
+    await request('/api/v61/projects/p/storage-imports/A',{signal:signal()});
+    expect(pending()).toBe(true);
+    await request('/api/v61/projects/p/storage-imports/A',{signal:signal()});
+    expect(pending()).toBe(true);
+    await request('/api/v61/projects/p/storage-imports/unrelated',{signal:signal()});
+    expect(pending()).toBe(true);
+    statuses.set('p:B','SUCCEEDED');
+    await request('/api/v61/projects/p/storage-imports/B',{signal:signal()});
+    expect(pending()).toBe(false);
+    // Reverse completion order.
+    await request('/api/v61/projects/p/storage-imports/scan',{method:'POST',body:JSON.stringify({marker:'C'})});
+    await request('/api/v61/projects/p/storage-imports/scan',{method:'POST',body:JSON.stringify({marker:'D'})});
+    statuses.set('p:C','SUCCEEDED');statuses.set('p:D','SUCCEEDED');
+    await request('/api/v61/projects/p/storage-imports/D',{signal:signal()});
+    expect(pending()).toBe(true);
+    await request('/api/v61/projects/p/storage-imports/D',{signal:signal()});
+    expect(pending()).toBe(true);
+    await request('/api/v61/projects/p/storage-imports/C',{signal:signal()});
+    expect(pending()).toBe(false);
+    // Same task id in another project is a different token; project switches preserve the unfinished project's protection.
+    await request('/api/v61/projects/p/storage-imports/scan',{method:'POST',body:JSON.stringify({marker:'SAME'})});
+    expect(pending('p')).toBe(true);
+    activateReadSnapshotScope('actor','q');
+    await request('/api/v61/projects/q/storage-imports/scan',{method:'POST',body:JSON.stringify({marker:'SAME'})});
+    expect(pending('q')).toBe(true);
+    statuses.set('q:SAME','SUCCEEDED');
+    await request('/api/v61/projects/q/storage-imports/SAME',{signal:signal()});
+    expect(pending('q')).toBe(false);
+    activateReadSnapshotScope('actor','p');
+    expect(pending('p')).toBe(true);
+    statuses.set('p:SAME','SUCCEEDED');
+    await request('/api/v61/projects/p/storage-imports/SAME',{signal:signal()});
+    expect(pending('p')).toBe(false);
+    // Malformed acceptance without a task id remains conservatively blocked until account scope reset; real routes always carry ids.
+    await request('/api/v61/projects/p/storage-imports/scan',{method:'POST',body:JSON.stringify({marker:'NO-ID'})});
+    expect(pending('p')).toBe(true);
+    await request('/api/v61/projects/p/storage-imports/arbitrary',{signal:signal()});
+    expect(pending('p')).toBe(true);
+    activateReadSnapshotScope('other-actor','p');
+    expect(pending('p')).toBe(false);
+    // An old-account response arriving after an account switch cannot release the new account's task protection.
+    activateReadSnapshotScope('actor','p');
+    await request('/api/v61/projects/p/storage-imports/scan',{method:'POST',body:JSON.stringify({marker:'SWITCH'})});
+    expect(pending('p')).toBe(true);
+    statuses.set('p:SWITCH','SUCCEEDED');
+    delayedSwitch=true;
+    const stale=request('/api/v61/projects/p/storage-imports/SWITCH',{signal:signal()});
+    await switchStartedPromise;
+    activateReadSnapshotScope('actor-2','p');
+    await request('/api/v61/projects/p/storage-imports/scan',{method:'POST',body:JSON.stringify({marker:'SWITCH'})});
+    expect(pending('p')).toBe(true);
+    releaseSwitch(json({task_id:'SWITCH',project_id:'p',status:'SUCCEEDED'}));
+    await expect(stale).resolves.toMatchObject({task_id:'SWITCH',status:'SUCCEEDED'});
+    expect(pending('p')).toBe(true);
+    statuses.set('p:SWITCH','SUCCEEDED');
+    await request('/api/v61/projects/p/storage-imports/SWITCH',{signal:signal()});
+    expect(pending('p')).toBe(false);
+  }finally{globalThis.fetch=originalFetch;activateReadSnapshotScope('','')}
+});
+
 test('real label, dataset and storage-source mutations invalidate material catalog snapshots only for the current project',async()=>{
   const originalFetch=globalThis.fetch;
   globalThis.fetch=(async()=>new Response(JSON.stringify({ok:true}),{status:200,headers:{'Content-Type':'application/json'}})) as typeof fetch;

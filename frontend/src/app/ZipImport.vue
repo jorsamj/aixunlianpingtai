@@ -118,9 +118,10 @@ function syncJobs(){
     const id=String(job.id||'').trim();
     if(!id)continue;
     const status=String(job.status||'').trim().toLowerCase();
-    if(['done','failed','cancelled','canceled','stopped'].includes(status))
+    if(!status)continue;
+    if(['done','failed','cancelled','canceled','stopped','selecting'].includes(status))
       completeReadSnapshotTasks(['materials','negative-pool'],projectId,[id]);
-    else
+    else if(!['uploading','paused'].includes(status))
       beginReadSnapshotTask(['materials','negative-pool'],projectId,id);
   }
 }
