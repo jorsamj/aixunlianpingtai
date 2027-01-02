@@ -80,6 +80,7 @@ test('delete confirmation is bound to the original node and invalidates when sel
  await expect(cardA).toBeVisible();
  const dialogFor=()=>page.getByRole('dialog',{name:'删除节点',exact:true});
  // Switch to B during A confirmation -> zero DELETE.
+ await cardA.hover();
  await cardA.getByRole('button',{name:'删除节点 节点 A',exact:true}).click();
  await expect(dialogFor()).toContainText('删除节点登记“node-a”');
  await page.evaluate(()=>{
@@ -92,6 +93,7 @@ test('delete confirmation is bound to the original node and invalidates when sel
  await page.waitForTimeout(100);
  expect(state.writes).toEqual([]);
  // A -> B -> A during confirmation must not revive the superseded confirmation.
+ await cardA.hover();
  await cardA.getByRole('button',{name:'删除节点 节点 A',exact:true}).click();
  await page.evaluate(()=>{
   for(const label of ['节点 B','节点 A']){
@@ -105,6 +107,7 @@ test('delete confirmation is bound to the original node and invalidates when sel
  await page.waitForTimeout(100);
  expect(state.writes).toEqual([]);
  // A fresh confirmation for A sends exactly one DELETE for A.
+ await cardA.hover();
  await cardA.getByRole('button',{name:'删除节点 节点 A',exact:true}).click();
  await expect(dialogFor()).toContainText('删除节点登记“node-a”');
  await dialogFor().getByRole('button',{name:'删除',exact:true}).click();

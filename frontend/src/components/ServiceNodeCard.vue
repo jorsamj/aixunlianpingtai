@@ -31,8 +31,15 @@ const heartbeat=computed(()=>{
 });
 const gpus=computed(()=>props.node.resources?.gpu?.gpus||[]);
 const busyGpus=computed(()=>gpus.value.filter(gpu=>(gpu.utilization_percent||0)>0||(gpu.memory_used_bytes||0)>0).length);
-const workers=computed(()=>props.node.workers||[]);
+const workers=computed(()=>Array.isArray(props.node.workers)?props.node.workers:[]);
+const hasWorkerEvidence=computed(()=>Array.isArray(props.node.workers));
 const onlineWorkers=computed(()=>workers.value.filter(worker=>worker.online===true).length);
+const workerSummary=computed(()=>{
+ if(!hasWorkerEvidence.value)return '未提供 Worker 证据';
+ if(!workers.value.length)return 'Worker 0/0（已上报为空）';
+ const state=onlineWorkers.value===workers.value.length?'在线':onlineWorkers.value===0?'全部离线':'部分在线';
+ return `Worker ${onlineWorkers.value}/${workers.value.length} ${state}`;
+});
 const durableTasks=computed(()=>props.node.durable_tasks||[]);
 const reportedTasks=computed(()=>props.node.reported_active_tasks||[]);
 const nodeName=computed(()=>props.node.display_name||props.node.node_id);
@@ -68,20 +75,19 @@ const cuda=computed(()=>props.node.runtime?.cuda_available===true?'CUDA 已上�
   <div><dt>心跳</dt><dd :class="{stale:heartbeat.stale}">{{ heartbeat.text }}</dd></div>
   <div><dt>算力</dt><dd :title="gpuSummary">{{ gpuSummary }}</dd></div>
   <div><dt>CPU / 内存</dt><dd>{{ cpuText }} / {{ memoryText }}<small v-if="!node.resources?.cpu || !node.resources?.memory"> · 数据未全上报</small></dd></div>
+  <div><dt>Worker</dt><dd>{{ workerSummary }}</dd></div>
   <div><dt>任务</dt><dd>中央 {{ durableTasks.length }} · 上报 {{ reportedTasks.length }}</dd></div>
   <div v-if="node.last_error" class="node-compact-error"><dt>异常</dt><dd>存在异常，详情查看</dd></div>
  </dl>
  <div class="node-card-actions">
   <el-button class="workspace-action-soft node-detail-button" size="small" @click.stop="emit('view',node.node_id)">查看详情</el-button>
   <span class="node-card-quick" @click="openMenu">
-   <el-button size="small" :disabled="!selected" class="workspace-action-soft" :aria-label="`编辑节点 ${nodeName}`" @click.stop="emit('edit',node.node_id)">编辑</el-button>
+   <el-button size="small" class="workspace-action-soft" :aria-label="`编辑节点 ${nodeName}`" @click.stop="emit('edit',node.node_id)">编辑</el-button>
    <el-button size="small" type="danger" plain :aria-label="`删除节点 ${nodeName}`" @click.stop="emit('delete',node.node_id)">删除</el-button>
   </span>
   <OverflowActionMenu :label="`更多操作：${nodeName}`">
    <el-dropdown-item @click="emit('connect',node.node_id)">连接测试</el-dropdown-item>
    <el-dropdown-item @click="emit('rotate',node.node_id)">轮换令牌</el-dropdown-item>
-   <el-dropdown-item divided @click="emit('edit',node.node_id)">编辑节点</el-dropdown-item>
-   <el-dropdown-item @click="emit('delete',node.node_id)">删除节点</el-dropdown-item>
   </OverflowActionMenu>
  </div>
 </article>
@@ -135,9 +141,10 @@ const cuda=computed(()=>props.node.runtime?.cuda_available===true?'CUDA 已上�
 .node-card-actions .el-button{margin:0}
 .node-card-quick{display:inline-flex;align-items:center;gap:4px;transition:opacity .15s ease}
 @media(hover:hover){
- .node-card-compact .node-card-quick{opacity:.25}
- .node-card-compact:hover .node-card-quick,.node-card-compact:focus-within .node-card-quick{opacity:1}
+ .node-card-compact .node-card-quick{opacity:0;pointer-events:none}
+ .node-card-compact:hover .node-card-quick,.node-card-compact:focus-within .node-card-quick{opacity:1;pointer-events:auto}
 }
+@media(hover:none){.node-card-compact .node-card-quick{opacity:1;pointer-events:auto}}
 .node-detail-button{margin-inline-end:auto!important}
 @media(max-width:620px){.node-compact-facts{grid-template-columns:1fr 1fr}.node-card-compact{padding:12px}}
 </style>
