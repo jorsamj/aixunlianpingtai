@@ -297,6 +297,76 @@ def test_mlu370_uses_the_same_evidence_for_detection_preview_and_durable_admissi
     assert response["job"]["params"]["profile_id"] == mm.PROFILE
 
 
+def test_cambricon_preview_create_size_inheritance_manual_override_and_identity(tmp_path, monkeypatch):
+    jobs, repository = _legacy_cambricon_api_fixture(tmp_path, monkeypatch, [
+        {"id": "s4", "vendor_id": "cam", "name": "MLU370-S4", "code": "MLU370-S4",
+         "sdk_code": "mlu370-s4", "enabled": True},
+    ])
+    pt = tmp_path / "inherit.pt"
+    pt.write_bytes(b"isolated-pt-weight")
+
+    def source_for(imgsz):
+        return {**_source(pt), "kind": "algorithm_version", "_resolved_version": {
+            "id": "version-1", "version_name": "v1",
+            "training_lineage": {"parameters": {"actual": {"imgsz": imgsz, "precision": "fp16"}}},
+            "model_input_contract": {},
+        }}
+
+    base = {"source_id": "version::algorithm-a::version-1", "target": "cambricon",
+            "resource_id": "magicmind", "params": {"local_vendor_id": "cam", "local_chip_id": "s4"}}
+    monkeypatch.setattr(api, "_resolve_deploy_source", lambda *args: source_for(800))
+    from platform_core.conversion_management_service import ConversionManagementService
+    monkeypatch.setattr(ConversionManagementService, "_local_archive_identity",
+                        classmethod(lambda cls, version: ("", 0, "", "")))
+    monkeypatch.setattr(ConversionManagementService, "_conversion_source_qualified",
+                        classmethod(lambda cls, version: True))
+    monkeypatch.setattr(ConversionManagementService, "_legacy_local_qualification",
+                        classmethod(lambda cls, version: {"blocked_code": "", "blocked_message": "", "blocked_action": ""}))
+    preview = api.v39_resolve_conversion("p1", api.DeployJobReq(**base))
+    assert preview["ready"] is True, preview
+    assert preview["params"]["input_size"] == preview["params"]["input_height"] == preview["params"]["input_width"] == 800
+    omitted = api.v39_create_deploy_job("p1", api.DeployJobReq(**base, request_id="conv_size_inherit_800"))
+    assert omitted["job"]["params"]["input_size"] == omitted["job"]["params"]["input_height"] == 800
+    assert omitted["job"]["request_identity"]
+    manual = api.v39_create_deploy_job("p1", api.DeployJobReq(
+        **{**base, "params": {**base["params"], "input_size": 640}}, request_id="conv_size_manual_640"))
+    assert manual["job"]["params"]["input_size"] == manual["job"]["params"]["input_height"] == 640
+    assert manual["job"]["request_identity"] != omitted["job"]["request_identity"]
+
+    # Unsupported source extent is not falsely described as inherited 640.
+    monkeypatch.setattr(api, "_resolve_deploy_source", lambda *args: source_for(960))
+    fallback = api.v39_resolve_conversion("p1", api.DeployJobReq(**base))
+    assert fallback["ready"] is True, fallback
+    assert fallback["params"]["input_size"] == 640
+    assert "不适用于 MLU370" in fallback["parameter_sources"]["input_shape"]
+
+
+def test_cambricon_fixed_onnx_shape_rejects_other_size(tmp_path, monkeypatch):
+    jobs, repository = _legacy_cambricon_api_fixture(tmp_path, monkeypatch, [
+        {"id": "s4", "vendor_id": "cam", "name": "MLU370-S4", "code": "MLU370-S4",
+         "sdk_code": "mlu370-s4", "enabled": True},
+    ])
+    base = {"source_id": "version::algorithm-a::version-1", "target": "cambricon",
+            "resource_id": "magicmind", "params": {"local_vendor_id": "cam", "local_chip_id": "s4"}}
+    fixed640 = api.v39_resolve_conversion("p1", api.DeployJobReq(**base))
+    assert fixed640["ready"] is True
+    rejected = api.v39_resolve_conversion("p1", api.DeployJobReq(
+        **{**base, "params": {**base["params"], "input_size": 800}}))
+    assert rejected["ready"] is False
+    wide = tmp_path / "fixed-800.onnx"
+    write_isolated_onnx(wide, input_shape=[1, 3, 800, 800], output_shape=[1, 5, 13125])
+    monkeypatch.setattr(api, "_resolve_deploy_source",
+                        lambda *args: {**_source(wide), "kind": "algorithm_version"})
+    fixed800 = api.v39_resolve_conversion("p1", api.DeployJobReq(
+        **{**base, "params": {**base["params"], "input_size": 800}}))
+    assert fixed800["ready"] is True, fixed800
+    omitted = api.v39_resolve_conversion("p1", api.DeployJobReq(**base))
+    assert omitted["ready"] is True and omitted["params"]["input_size"] == 800
+    rejected640 = api.v39_resolve_conversion("p1", api.DeployJobReq(
+        **{**base, "params": {**base["params"], "input_size": 640}}))
+    assert rejected640["ready"] is False
+
+
 @pytest.mark.parametrize("sdk_result", ["valid", "no_output", "different_environment"])
 def test_magicmind_worker_records_reloaded_model_and_keeps_board_gate(tmp_path, monkeypatch, sdk_result):
     import deployment_worker as worker
