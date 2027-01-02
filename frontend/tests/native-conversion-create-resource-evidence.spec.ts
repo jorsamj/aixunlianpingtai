@@ -93,8 +93,11 @@ test('conversion create disables resources with stale/conflicting/chip/precision
   }
   if(path===root+'/resolve'){
    const body=request.postDataJSON();resolved.push(body);
-   if(body.target==='cambricon')return route.fulfill({json:{ready:true,status:'convertible',allowed_precisions:['fp16'],
-    params:{precision:'fp16',input_width:640,input_height:640,chip:'mlu370',sdk_chip_code:'mlu370',mlu_arch:'mtp_372'}}});
+   if(body.target==='cambricon'){
+    const size=Number(body.params?.input_size||640);
+    return route.fulfill({json:{ready:true,status:'convertible',allowed_precisions:['fp16'],
+     params:{precision:'fp16',input_size:size,input_width:size,input_height:size,chip:'mlu370',sdk_chip_code:'mlu370',mlu_arch:'mtp_372'}}});
+   }
    return route.fulfill({json:{ready:true,status:'convertible',allowed_precisions:['fp16','int8'],params:{}}});
   }
   if(path===root+'/job-requests'&&request.method()==='POST'){

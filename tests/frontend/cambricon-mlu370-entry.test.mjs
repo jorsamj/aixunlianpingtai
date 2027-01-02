@@ -5,11 +5,12 @@ import vm from 'node:vm';
 
 const read = path => readFileSync(new URL('../../' + path, import.meta.url), 'utf8');
 
-test('Vue and Legacy conversion creators expose one MLU370 family entry and preserve old S4 dictionary ids', () => {
+test('Vue exposes real MLU370 family dictionary models while Legacy keeps its single family entry and S4 compatibility', () => {
   const vue = read('frontend/src/app/ConversionCreate.vue');
   assert.match(vue, /function isMlu370ChipRow/);
-  assert.match(vue, /usable\.flatMap\(item=>item\.resources\)/);
-  assert.match(vue, /const selected=rows\.find\(row=>row\.id===chipId\.value&&isMlu370ChipRow\(row\)\)/);
+  assert.match(vue, /return rows\.filter\(row=>isMlu370ChipRow\(row\)\)/);
+  assert.doesNotMatch(vue, /usable\.flatMap\(item=>item\.resources\)/);
+  assert.doesNotMatch(vue, /if\(isMlu370ChipRow\(row\)\)return 'MLU370'/);
   assert.match(vue, /MLU370 离线编译/);
   assert.doesNotMatch(vue, /sdk_code\|\|candidate\.id\)\.toLowerCase\(\)!=='mlu370-s4'/);
 

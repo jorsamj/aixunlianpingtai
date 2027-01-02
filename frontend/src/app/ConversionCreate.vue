@@ -58,60 +58,76 @@ function readLegacyPending(){
     journalError.value='检测到损坏的历史转换回执，已保留原记录；请先到转换记录核对原操作。';
   }
 }
+type StoredPendingState={state:'absent'}|{state:'unreadable'}|{state:'corrupt'}|{state:'valid';value:PendingConversion};
+function parsePendingRecord(raw:string):PendingConversion{
+  const value=JSON.parse(raw) as PendingConversion|null;
+  if(!value||typeof value!=='object'||!value.requestId||value.payload?.request_id!==value.requestId||
+    !value.payload.source_id)throw new Error('pending identity invalid');
+  const phase=value.phase===undefined?'legacy':value.phase;
+  if(!['registering','registered','creating','legacy'].includes(String(phase)))throw new Error('pending phase invalid');
+  return {...value,phase};
+}
+function readPersistedPendingState():StoredPendingState{
+  let raw:string|null;
+  try{raw=sessionStorage.getItem(pendingKey)}catch{return {state:'unreadable'}}
+  if(raw===null)return {state:'absent'};
+  try{return {state:'valid',value:parsePendingRecord(raw)}}
+  catch{return {state:'corrupt'}}
+}
 function readPending():PendingConversion|null{
   try{
     if(!actorKey)throw new Error();
     readLegacyPending();
-    const raw=sessionStorage.getItem(pendingKey);
-    if(raw===null)return null;
-    const value=JSON.parse(raw) as PendingConversion|null;
-    if(!value?.requestId||value.payload?.request_id!==value.requestId||!value.payload.source_id)throw new Error();
-    if(value.phase!==undefined&&!['registering','registered','creating','legacy'].includes(String(value.phase)))throw new Error();
-    return value;
+    const stored=readPersistedPendingState();
+    if(stored.state==='absent')return null;
+    if(stored.state==='unreadable')throw new Error();
+    if(stored.state==='corrupt'){journalError.value='转换回执内容损坏，已保留原记录；请核对原操作。';return null}
+    return stored.value;
   }catch{journalError.value='无法读取转换回执记录，请先核对原操作。';return null}
-}
-function readPersistedPending():PendingConversion|null{
-  try{
-    const raw=sessionStorage.getItem(pendingKey);
-    if(raw===null)return null;
-    return JSON.parse(raw) as PendingConversion|null;
-  }catch{return null}
 }
 function samePending(left:PendingConversion|null,right:PendingConversion|null){
   return !!left&&!!right&&left.requestId===right.requestId&&
     JSON.stringify(left.payload)===JSON.stringify(right.payload);
 }
 function pendingCurrent(value:PendingConversion){
-  return samePending(pending.value,value)&&samePending(readPersistedPending(),value);
+  const stored=readPersistedPendingState();
+  return samePending(pending.value,value)&&stored.state==='valid'&&samePending(stored.value,value);
 }
 function savePending(body:ConversionJobRequest,phase:PendingConversion['phase']='registering'){
+  const existing=readPersistedPendingState();
+  if(existing.state!=='absent')
+    throw new Error(existing.state==='valid'?'已存在待处理转换回执，不能覆盖':'现有转换回执无法读取或已损坏，禁止覆盖');
   const value:PendingConversion={requestId:String(body.request_id),payload:body,createdAt:Date.now(),phase};
-  try{sessionStorage.setItem(pendingKey,JSON.stringify(value))}
-  catch{throw new Error('无法保存原请求编号，本次未提交。')}
+  try{
+    sessionStorage.setItem(pendingKey,JSON.stringify(value));
+    const stored=readPersistedPendingState();
+    if(stored.state!=='valid'||!samePending(stored.value,value))throw new Error('readback mismatch');
+  }catch{throw new Error('无法保存原请求编号，本次未提交。')}
   pending.value=value;
 }
 function updatePendingPhase(value:PendingConversion,phase:PendingConversion['phase']){
   if(!pendingCurrent(value))return false;
   const next={...value,phase};
-  try{sessionStorage.setItem(pendingKey,JSON.stringify(next))}
-  catch{return false}
+  try{
+    sessionStorage.setItem(pendingKey,JSON.stringify(next));
+    const stored=readPersistedPendingState();
+    if(stored.state!=='valid'||!samePending(stored.value,next)||stored.value.phase!==phase)return false;
+  }catch{return false}
   pending.value=next;return true;
 }
 function clearPending(expected?:PendingConversion|null){
   const target=expected??pending.value;
   if(!target)return false;
-  if(expected===undefined||expected===null){
-    // Only the exact in-memory receipt may be cleared without an expected identity.
-    if(!samePending(pending.value,target))return false;
-  }
-  const stored=readPersistedPending();
-  if(stored&&!samePending(stored,target))return false;
-  pending.value=null;
+  if(!samePending(pending.value,target))return false;
+  const stored=readPersistedPendingState();
+  if(stored.state!=='valid'||!samePending(stored.value,target))return false;
   try{
-    if(stored)sessionStorage.removeItem(pendingKey);
-    const raw=sessionStorage.getItem(pendingKey);
-    if(raw!==null){const after=JSON.parse(raw);if(samePending(after,target))sessionStorage.removeItem(pendingKey)}
-  }catch{/* storage unavailable: memory already cleared only for the exact target */}
+    sessionStorage.removeItem(pendingKey);
+    if(sessionStorage.getItem(pendingKey)!==null)return false;
+  }catch{return false}
+  const after=readPersistedPendingState();
+  if(after.state!=='absent')return false;
+  if(samePending(pending.value,target))pending.value=null;
   return true;
 }
 function responseStatus(cause:unknown){return Number((cause as {httpStatus?:number})?.httpStatus||0)}
@@ -286,13 +302,61 @@ const cambriconChoices=computed(()=>{
   }).filter(item=>item.resources.length);
 });
 const cscCapability=computed(()=>contract.value?.csc_capabilities||(target.value?catalog.value?.csc_capabilities_by_target?.[target.value]:undefined));
-const cambriconResolvedInput=computed(()=>{
-  const value=Number(contract.value?.params?.input_size??contract.value?.params?.input_height??0);
-  return [640,800].includes(value)?String(value):'';
+function cambriconEffectiveSize(values:Record<string,unknown>|undefined){
+  const params=values||{};
+  const supported=new Set([640,800]);
+  const found:number[]=[];
+  const invalid=()=>({valid:false as const,extent:'',reason:'服务端返回的输入尺寸组合不一致或不受支持'});
+  const parse=(value:unknown)=>typeInt(value);
+  const hasSize=Object.prototype.hasOwnProperty.call(params,'input_size');
+  const hasHeight=Object.prototype.hasOwnProperty.call(params,'input_height');
+  const hasWidth=Object.prototype.hasOwnProperty.call(params,'input_width');
+  if(hasSize){
+    const raw=params.input_size;
+    if(Array.isArray(raw)){
+      if(raw.length!==2)return invalid();
+      const [h,w]=raw.map(parse);
+      if(h===null||w===null||h!==w||!supported.has(h))return invalid();
+      found.push(h);
+    }else{
+      const size=parse(raw);
+      if(size===null||!supported.has(size))return invalid();
+      found.push(size);
+    }
+  }
+  if(hasHeight||hasWidth){
+    if(!hasHeight||!hasWidth)return invalid();
+    const h=parse(params.input_height),w=parse(params.input_width);
+    if(h===null||w===null||h!==w||!supported.has(h))return invalid();
+    found.push(h);
+  }
+  const unique=[...new Set(found)];
+  if(!unique.length)return {valid:false as const,extent:'',reason:'服务端未返回可核验的静态输入尺寸'};
+  if(unique.length>1)return invalid();
+  return {valid:true as const,extent:String(unique[0]),reason:''};
+}
+function typeInt(value:unknown){
+  if(typeof value==='number'&&Number.isInteger(value))return value;
+  if(typeof value==='string'&&/^\d+$/.test(value.trim()))return Number(value.trim());
+  return null;
+}
+const cambriconResolved=computed(()=>cambriconEffectiveSize(contract.value?.params));
+const cambriconResolvedInput=computed(()=>cambriconResolved.value.valid?cambriconResolved.value.extent:'');
+const cambriconSizeConflict=computed(()=>{
+  if(target.value!=='cambricon'||!contract.value?.ready)return '';
+  const resolved=cambriconResolved.value;
+  if(!resolved.valid)return resolved.reason;
+  const selected=inputSizeEdited.value?inputSize.value.trim():'';
+  if(selected&&resolved.extent!==selected)
+    return `服务端实际生效尺寸为 ${resolved.extent} × ${resolved.extent}，与所选 ${selected} × ${selected} 不一致；请重新解析或重新选择。`;
+  return '';
 });
+const contractPassed=computed(()=>!!contract.value?.ready&&!cambriconSizeConflict.value&&
+  contractSignature.value===formSignature());
 const inputSizeDisplay=computed(()=>{
   if(target.value!=='cambricon')return inputSize.value;
-  return inputSize.value.trim()||cambriconResolvedInput.value||'640';
+  if(inputSizeEdited.value)return inputSize.value.trim();
+  return cambriconResolvedInput.value;
 });
 const inputSizeError=computed(()=>{
   const raw=inputSize.value.trim();
@@ -303,7 +367,7 @@ const inputSizeError=computed(()=>{
   return Number.isInteger(value)&&value>=32&&value<=8192&&value%32===0?'':'输入尺寸必须为 32 的倍数，范围 32 到 8192；留空则按版本/ONNX 推断';
 });
 const formSignature=()=>JSON.stringify([sourceId.value,target.value,vendorId.value,chipId.value,resourceId.value,precisionEdited.value?precision.value:'',target.value==='cambricon'?(inputSizeEdited.value?inputSize.value.trim():''):inputSize.value.trim(),advanced.value]);
-const canSubmit=computed(()=>!!contract.value?.ready&&contractSignature.value===formSignature()&&confirmed.value&&!submitting.value&&!resolving.value);
+const canSubmit=computed(()=>contractPassed.value&&confirmed.value&&!submitting.value&&!resolving.value);
 const SENSITIVE_FIELD=/token|secret|password|passwd|authorization|cookie|api[_-]?key|signature|credential|access_key|security-token|ossaccesskeyid/i;
 function redactText(value:string){
   const text=value
@@ -570,7 +634,15 @@ async function resolveNow(){
   try{
     const result=await resolveConversion(projectId,{source_id:sourceId.value,target:target.value,resource_id:resourceId.value,params:params()},current.signal);
     if(current.signal.aborted||ticket!==contractTicket||signature!==formSignature())return;
-    contract.value=result;contractSignature.value=signature;resetParameterDisplay();
+    const sizeMismatch=target.value==='cambricon'&&result.ready
+      ? (()=>{
+          const resolvedSize=cambriconEffectiveSize(result.params);
+          if(!resolvedSize.valid)return resolvedSize.reason;
+          const selected=inputSizeEdited.value?inputSize.value.trim():'';
+          return selected&&resolvedSize.extent!==selected?'size-mismatch':'';
+        })()
+      : '';
+    contract.value=result;contractSignature.value=sizeMismatch?'':signature;resetParameterDisplay();
     const resolved=String(result.params?.precision||'');
     if(result.ready&&!precisionEdited.value&&resolved&&precisionOptions.value.includes(resolved))precision.value=resolved;
     if(result.ready&&target.value==='cambricon'&&!inputSizeEdited.value){
@@ -638,8 +710,14 @@ function validateRecoveryResponse(value:any,requestId:string,payload:ConversionJ
   if(!value.found&&value.job!==undefined&&value.job!==null)throw new Error('转换请求核验响应身份不一致');
   return value;
 }
+function anyMutationBusy(){return submitting.value||verifying.value||retrying.value||closing.value}
 async function ensureRegistered(value:PendingConversion,signal:AbortSignal){
+  if(!value.phase||value.phase==='legacy'){
+    notice.value='历史转换回执仅支持只读核对，不能补登记或重试创建。';
+    return false;
+  }
   if(value.phase==='registered'||value.phase==='creating')return true;
+  if(value.phase!=='registering')return false;
   const registered=await registerConversionRequest(projectId,value.payload,signal);
   if(controller.signal.aborted)return false;
   if(!pendingCurrent(value)){notice.value='当前申请已变化，请重新核对待处理任务。';return false}
@@ -649,9 +727,9 @@ async function ensureRegistered(value:PendingConversion,signal:AbortSignal){
 }
 async function closePending(){
   const value=pending.value;
-  if(!value||closing.value||verifying.value||retrying.value)return '';
-  if(!value.phase||value.phase==='legacy'){
-    error.value='历史转换回执缺少正式申请人身份，只允许只读核验。';
+  if(!value||anyMutationBusy())return '';
+  if(!value.phase||!['registered','creating'].includes(value.phase)){
+    error.value='当前申请尚未完成登记或属于历史回执，只允许只读核验，不能解除。';
     return '';
   }
   closing.value=true;error.value='';notice.value='';
@@ -718,7 +796,7 @@ async function resolveRejectedCreate(value:PendingConversion,cause:unknown){
 }
 async function verifyPending(){
   const value=pending.value;
-  if(!value||verifying.value||retrying.value||closing.value)return;
+  if(!value||anyMutationBusy())return;
   verifying.value=true;error.value='';notice.value='';
   try{
     const signal=mutationSignal();
@@ -753,13 +831,19 @@ async function verifyPending(){
 }
 async function retryPending(){
   const value=pending.value;
-  if(!value||retrying.value||verifying.value||closing.value)return;
+  if(!value||anyMutationBusy())return;
+  if(!value.phase||value.phase==='legacy'){
+    error.value='历史转换回执缺少正式申请人身份，只允许只读核对，不能重试创建。';
+    return;
+  }
   retrying.value=true;error.value='';notice.value='';
   try{
     const signal=mutationSignal();
     await verifySession(signal);
+    if(controller.signal.aborted)return;
     if(!pendingCurrent(value)){notice.value='当前申请已变化，请重新核对待处理任务。';return}
     if(!(await ensureRegistered(value,signal))||controller.signal.aborted)return;
+    if(!pendingCurrent(value)){notice.value='当前申请已变化，请重新核对待处理任务。';return}
     if(!pendingCurrent(value)){notice.value='当前申请已变化，请重新核对待处理任务。';return}
     const job=await createConversionJob(projectId,value.payload,signal);
     if(controller.signal.aborted)return;
@@ -784,7 +868,7 @@ async function retryPending(){
   }finally{retrying.value=false}
 }
 async function submit(){
-  if(journalError.value||pending.value||!canSubmit.value)return;
+  if(journalError.value||pending.value||!canSubmit.value||anyMutationBusy())return;
   const signature=formSignature();
   const body:ConversionJobRequest={source_id:sourceId.value,target:target.value,resource_id:resourceId.value,
     params:params(),dataset_id:'default',calibration_split:'train',calibration_count:100,request_id:newConversionRequestId()};
@@ -953,9 +1037,9 @@ watch(formSignature,scheduleResolve);
     <p role="status">{{ notice || (pending.phase==='registering' ? '转换申请身份尚未完成登记，请核验后继续。' : pending.phase==='registered' ? '转换申请已登记，尚未确认创建结果，请核验或按原请求安全重试。' : '转换请求尚未确认，请核验原请求。') }}</p>
     <details><summary>原请求编号</summary><span>{{ pending.requestId }}</span> · {{ new Date(pending.createdAt).toLocaleString() }} · 阶段：{{ pending.phase==='registering'?'登记待确认':pending.phase==='registered'?'已登记待创建':pending.phase==='creating'?'创建结果未知':'历史回执只读核对' }}</details>
     <div class="pending-actions">
-     <el-button size="small" :loading="verifying" :disabled="retrying||closing" @click="verifyPending">{{ pending.phase==='registering'?'核验申请身份':'核验原请求' }}</el-button>
-     <el-button size="small" :loading="retrying" :disabled="verifying||closing" @click="retryPending">按原请求安全重试</el-button>
-     <el-button v-if="pending.phase&&!['legacy','registering'].includes(pending.phase)" size="small" type="warning" plain :loading="closing" :disabled="verifying||retrying" @click="closePending">解除原申请</el-button>
+     <el-button size="small" :loading="verifying" :disabled="anyMutationBusy()&&!verifying" @click="verifyPending">{{ pending.phase==='registering'?'核验申请身份':'核验原请求' }}</el-button>
+     <el-button v-if="pending.phase!=='legacy'" size="small" :loading="retrying" :disabled="anyMutationBusy()&&!retrying" @click="retryPending">按原请求安全重试</el-button>
+     <el-button v-if="pending.phase&&!['legacy','registering'].includes(pending.phase)" size="small" type="warning" plain :loading="closing" :disabled="anyMutationBusy()&&!closing" @click="closePending">解除原申请</el-button>
     </div>
    </section>
    <el-alert v-if="journalError" :title="journalError" type="warning" :closable="false"/>
@@ -1072,7 +1156,7 @@ watch(formSignature,scheduleResolve);
         </el-select>
        </label>
        <label v-if="target==='cambricon'">输入尺寸
-        <el-select :model-value="inputSizeDisplay" aria-label="输入尺寸" popper-class="conversion-options"
+        <el-select :model-value="inputSizeDisplay" placeholder="待解析" aria-label="输入尺寸" popper-class="conversion-options"
           @change="(value:unknown)=>{inputSize=String(value);inputSizeEdited=true;confirmed=false}">
          <el-option value="640" label="640 × 640"/>
          <el-option value="800" label="800 × 800"/>
@@ -1106,15 +1190,15 @@ watch(formSignature,scheduleResolve);
      </div>
      <p v-if="resolving" class="check-status" role="status">正在检查配置…</p>
      <p v-else-if="!requiredReady()" class="check-status">完成必填配置后自动检查。</p>
-     <p v-else-if="contract?.ready" class="check-status success" role="status"><el-icon><CircleCheck/></el-icon>配置通过</p>
-     <dl v-if="contract?.ready&&(contract.params?.precision||contract.params?.input_width)" class="conversion-effective" aria-label="本次生效参数">
-      <div v-if="contract.params?.precision"><dt>生效精度</dt><dd>{{ String(contract.params.precision).toUpperCase() }}</dd></div>
-      <div v-if="contract.params?.input_width"><dt>输入尺寸</dt><dd>{{ contract.params.input_width }}<template v-if="contract.params?.input_height"> × {{ contract.params.input_height }}</template></dd></div>
+     <p v-else-if="contractPassed" class="check-status success" role="status"><el-icon><CircleCheck/></el-icon>配置通过</p>
+     <dl v-if="contractPassed&&(contract?.params?.precision||contract?.params?.input_width)" class="conversion-effective" aria-label="本次生效参数">
+      <div v-if="contract?.params?.precision"><dt>生效精度</dt><dd>{{ String(contract.params.precision).toUpperCase() }}</dd></div>
+      <div v-if="contract?.params?.input_width"><dt>输入尺寸</dt><dd>{{ contract.params.input_width }}<template v-if="contract?.params?.input_height"> × {{ contract.params.input_height }}</template></dd></div>
      </dl>
-     <p v-if="contractError||(contract&&!contract.ready)" class="check-status conversion-error" role="alert">{{ contractError||'配置未通过' }}</p>
+     <p v-if="contractError||(contract&&!contract.ready)||cambriconSizeConflict" class="check-status conversion-error" role="alert">{{ contractError||cambriconSizeConflict||'配置未通过' }}</p>
      <div v-if="contract?.precision_adjustment_reason" class="conversion-muted">{{ contract.precision_adjustment_reason }}</div>
      <ul v-if="contractErrorFacts.length" class="contract-errors"><li v-for="(message,index) in contractErrorFacts" :key="index">{{ message }}</li></ul>
-     <el-button v-if="contractError||contract&&!contract.ready" link type="primary" :disabled="resolving" @click="resolveNow">重新检查</el-button>
+     <el-button v-if="contractError||contract&&!contract.ready||cambriconSizeConflict" link type="primary" :disabled="resolving" @click="resolveNow">重新检查</el-button>
      <details v-if="contract||resource||cscCapability" class="conversion-disclosure diagnostics">
       <summary>实际参数与技术详情</summary>
       <template v-if="contract">
@@ -1154,7 +1238,7 @@ watch(formSignature,scheduleResolve);
    </div>
   </div>
   <footer class="conversion-footer">
-   <el-checkbox v-model="confirmed" :disabled="!!pending||!contract?.ready||contractSignature!==formSignature()">我已核对源模型、转换资源和解析参数。</el-checkbox>
+   <el-checkbox v-model="confirmed" :disabled="!!pending||!contractPassed">我已核对源模型、转换资源和解析参数。</el-checkbox>
    <div>
     <el-button v-if="embedded" :disabled="submitting" @click="back">关闭</el-button>
     <el-button type="primary" :loading="submitting" :disabled="!!journalError||!!pending||!canSubmit" @click="submit">创建转换任务</el-button>
