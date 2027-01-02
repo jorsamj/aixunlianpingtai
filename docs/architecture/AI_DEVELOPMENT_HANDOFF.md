@@ -4514,3 +4514,12 @@ C/最终见本节所在提交及交付消息：推理/模型 6、数据集导出
 - **FIX-08**：训练 username 旧键 Node 只读恢复合同 + Chrome created/deleted/released/not_created/in_progress/unknown/损坏/核验期间替换/精确清除测试通过；详情 Chrome 覆盖排队/运行/终态/缺失/倒置时间戳/重复数值差异与硬件未验证。
 - **本地验证**：后端 25 passed（conversion idempotency 15 + cambricon 10）；Node 28 passed；Playwright 定向 9 + 2 + 3 + 2 通过，`playwright.config.mjs` 映射真实后端用例 1 passed；`npm.cmd run build` 真实 `BUILD_EXIT_CODE=0`。
 - **未验证边界**：真实 SDK 800 编译/板端/生产迁移/外部发送仍 `SDK_REAL_NOT_VERIFIED`/`HARDWARE_PENDING`/`NOT_VERIFIED`；CI 查询因 gh 未认证 `BLOCKED`。
+
+## 2027-01-02 · CL-R4 最终三项定向补漏（基线 `3985ea420`）
+
+- **实现提交**：`dbf74846e`（四出口统一关闭证据校验与四出口冲突矩阵/重初始化测试）、`63282a6ff`（clearPending 失败真实处理、证据冲突码不自动解除、重新登记后会话语义核验及 Chrome 反例）。VERSION 保持 `42.24.615`；未改 AGENTS、CI、Schema、Task 安全核心、受保护文档或已完成模块。
+- **FINAL-CONV-01**：`_validate_closed_conversion_evidence` 统一校验 job.json/准备目录/Task 并存冲突、登记缺失/损坏、project/request/job/request_identity/actor 一致及冲突 admission；查询、重复关闭、重新登记、重新创建四个出口在判断 `closed=true`/`CONVERSION_REQUEST_CLOSED` 前均走同一校验；测试覆盖登记缺失/损坏/摘要与账号不一致/冲突 admission/Task/准备目录/job+closure/正常对照/重建 service，并断言不改写或删除证据、不创建任务。
+- **FINAL-CONV-02**：所有清理出口按 `clearPending` 返回值区分服务端创建/关闭与本地清理结果；创建成功清理失败保留真实任务身份、显示“查看已创建任务”、不导航不重复 POST；关闭成功清理失败提示服务器已解除但本地清理失败，不宣称解锁完成；A/B 替换不删除 B；storage removeItem 抛错/无效、getItem 抛错、JSON 损坏与证据冲突错误码均定向覆盖；证据冲突码不再自动调用关闭接口。
+- **FINAL-CONV-03**：重新登记发生网络请求时在返回后重新校验服务端登录会话、当前组件/请求、持久化与内存回执及不可变 payload；账号变化、组件卸载/项目导航、回执替换均不发送创建 POST、不清他人回执；无登记网络请求时不重复读取会话；移除重复 pendingCurrent 判断；正常重新登记创建成功。
+- **本地验证**：后端 `test_conversion_create_idempotency.py` 16 passed；`native-conversion-clr4.spec.ts` 12 passed；`native-conversion-create-resource-evidence.spec.ts` 1 passed；`native-conversion-history.spec.ts` 指定 2 passed；`npm.cmd run build` 真实 `BUILD_EXIT_CODE=0`。
+- **未验证边界**：真实 SDK/硬件/生产/外部发送保持 `SDK_REAL_NOT_VERIFIED`/`HARDWARE_PENDING`/`NOT_VERIFIED`；新 SHA CI 因 gh 未认证待项目指挥官独立查询。
