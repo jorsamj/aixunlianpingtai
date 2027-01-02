@@ -58,7 +58,7 @@ test('formal material library separates sample scope from valid status tabs and 
  await page.goto('/app/#/projects/p/materials?sample_kind=positive');
  await page.setViewportSize({width:1440,height:900});
  await expect(page.getByRole('heading',{name:'素材库',exact:true}).first()).toBeVisible();
- await page.screenshot({path:'../artifacts/test-runs/CL-R4-P5/final-02-material-positive-1440x900.png',animations:'disabled'});
+ await page.screenshot({path:'../artifacts/test-runs/CL-R4-P5/final-06-material-positive-1440x900.png',animations:'disabled'});
  await expect(page.getByRole('tab',{name:'正样本',exact:true})).toHaveCount(0);
  await expect(page.getByRole('tab',{name:'负样本',exact:true})).toHaveCount(0);
  for(const name of ['全部','未检查','已处理'])await expect(page.getByRole('tab',{name,exact:true})).toBeVisible();
@@ -69,13 +69,21 @@ test('formal material library separates sample scope from valid status tabs and 
  await expect(page.getByRole('navigation',{name:'素材库样本分类'}).getByRole('link',{name:'正样本',exact:true})).toHaveAttribute('aria-current','page');
  expect(requests.some(url=>url.pathname==='/api/v61/projects/p/materials'&&url.searchParams.get('sample_kind')==='positive')).toBe(true);
 
+ let positiveTabs=page.locator('.material-library').getByRole('tablist',{name:'素材状态',exact:true});
+ expect(await positiveTabs.getByRole('tab').allTextContents()).toEqual(['全部','未检查','已处理']);
+ await positiveTabs.getByRole('tab',{name:'未检查',exact:true}).click();
+ await expect(page).toHaveURL(/sample_kind=positive/);
+ await expect(positiveTabs.getByRole('tab',{name:'全部',exact:true})).toBeVisible();
+ await positiveTabs.getByRole('tab',{name:'全部',exact:true}).click();
+ await expect(page).toHaveURL(/sample_kind=positive/);
+ await expect(positiveTabs.getByRole('tab')).toHaveCount(3);
  await scope.getByRole('button',{name:'查看全部素材',exact:true}).click();
  await expect.poll(()=>page.url()).not.toContain('sample_kind=positive');
  await expect(scope).toContainText('当前范围：全部素材');
  await expect(page.getByRole('navigation',{name:'素材库样本分类'}).getByRole('link',{name:'正样本',exact:true})).not.toHaveAttribute('aria-current','page');
  for(const name of ['全部','待标注','待审核','已标注','未检查','已处理'])await expect(page.getByRole('tab',{name,exact:true})).toBeVisible();
  await expect.poll(()=>requests.some(url=>url.pathname==='/api/v61/projects/p/materials'&&!url.searchParams.get('sample_kind'))).toBe(true);
- await page.screenshot({path:'../artifacts/test-runs/CL-R4-P5/final-02-material-all-1440x900.png',animations:'disabled'});
+ await page.screenshot({path:'../artifacts/test-runs/CL-R4-P5/final-06-material-all-1440x900.png',animations:'disabled'});
 
  // Historical incompatible deep link is preserved, explained and can be normalized explicitly.
  const before=requests.length;
@@ -93,7 +101,7 @@ test('formal material library separates sample scope from valid status tabs and 
  await page.goto('/app/#/projects/p/materials?sample_kind=negative');
  await page.setViewportSize({width:1440,height:900});
  await expect(scope).toContainText('当前范围：已确认负样本');
- await page.screenshot({path:'../artifacts/test-runs/CL-R4-P5/final-02-material-negative-1440x900.png',animations:'disabled'});
+ await page.screenshot({path:'../artifacts/test-runs/CL-R4-P5/final-06-material-negative-1440x900.png',animations:'disabled'});
  await expect(page.getByRole('navigation',{name:'素材库样本分类'}).getByRole('link',{name:'负样本',exact:true})).toHaveAttribute('aria-current','page');
  await expect(page.getByRole('tab',{name:'待标注',exact:true})).toHaveCount(0);
  await expect.poll(()=>requests.some(url=>url.pathname==='/api/v61/projects/p/materials'&&url.searchParams.get('sample_kind')==='negative')).toBe(true);

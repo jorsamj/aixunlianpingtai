@@ -230,7 +230,13 @@ test('final material library keeps the compact product workflow and captures evi
   await expect(page.getByRole('button',{name:'上传素材',exact:true})).toBeVisible();
   await expect(page.getByRole('button',{name:'更多操作',exact:true})).toBeVisible();
   for(const name of ['上传图片','上传 ZIP','正式上传图片','原生标签管理','完整素材管理','素材治理工作台'])await expect(page.getByText(name,{exact:true})).toHaveCount(0);
-  for(const name of ['全部素材','待标注','待审核','已标注','未检查','已处理'])await expect(page.getByRole('tab',{name,exact:true})).toBeVisible();
+  const statusTabs=page.locator('.material-library').getByRole('tablist',{name:'素材状态',exact:true});
+  await expect(statusTabs).toHaveCount(1);
+  await expect(statusTabs.getByRole('tab')).toHaveCount(6);
+  expect(await statusTabs.getByRole('tab').allTextContents()).toEqual(['全部','待标注','待审核','已标注','未检查','已处理']);
+  await expect(statusTabs.getByRole('tab',{name:'正样本',exact:true})).toHaveCount(0);
+  await expect(statusTabs.getByRole('tab',{name:'负样本',exact:true})).toHaveCount(0);
+  await expect(page.locator('.material-scope-bar')).toContainText('当前范围：全部素材');
   await waitVisibleImages(page,'.material-card .media-scroll');
   await expect.poll(()=>page.locator('.material-card img').first().evaluate(img=>img.naturalWidth)).toBeGreaterThan(0);
   expect(await page.locator('.material-results.grid').evaluate(node=>getComputedStyle(node).gridTemplateColumns.split(' ').length)).toBe(5);
@@ -264,10 +270,10 @@ test('final material library keeps the compact product workflow and captures evi
   }
   await page.getByRole('button',{name:'标准',exact:true}).click();
   await waitVisibleImages(page,'.material-card .media-scroll');
-  await page.getByRole('tab',{name:'已标注',exact:true}).click();
+  await statusTabs.getByRole('tab',{name:'已标注',exact:true}).click();
   await expect(page.locator('.material-card')).toHaveCount(4);
   await waitVisibleImages(page,'.material-card .media-scroll');
-  await page.getByRole('tab',{name:'全部素材',exact:true}).click();
+  await statusTabs.getByRole('tab',{name:'全部',exact:true}).click();
   await expect(page.locator('.material-card')).toHaveCount(12);
   await waitVisibleImages(page,'.material-card .media-scroll');
   await page.locator('.filter-trigger').click();
@@ -498,7 +504,7 @@ function expectCardGeometrySame(before,after,label){
   expect(after.document.scrollWidth).toBeLessThanOrEqual(after.document.clientWidth+1);
 }
 
-test('material cache echo restores filter, scroll and verified selection before background refresh completes',async({page,request})=>{
+test('material cache echo restores filter, scroll and verified selection before background refresh completes',async({page,request},info)=>{
   test.setTimeout(120000);
   const project=await createMaterialEvidenceProject(request);
   await page.setViewportSize({width:1366,height:768});
@@ -529,6 +535,12 @@ test('material cache echo restores filter, scroll and verified selection before 
   let held=false,release;
   const gate=new Promise(resolve=>{release=resolve});
   const pattern=new RegExp(`/api/v61/projects/${project.id}/materials\\?`);
+  const writes=[];
+  page.on('request',request=>{
+    if(!['POST','PUT','PATCH','DELETE'].includes(request.method()))return;
+    const path=new URL(request.url()).pathname;
+    if(!/\/annotation-selections\/summary$/.test(path))writes.push(`${request.method()} ${path}`);
+  });
   let completed=false;
   try{
     await page.route(pattern,async route=>{
@@ -546,10 +558,25 @@ test('material cache echo restores filter, scroll and verified selection before 
     await expect(page).toHaveURL(/\/materials\?query=/);
     await expect.poll(()=>page.evaluate(()=>Math.round(window.scrollY))).toBe(savedScroll);
     await expect(page.getByText('正在更新素材 · 显示上次读取结果')).toBeVisible();
+    // The cached rows are display-only until the authority read verifies selection.
+    await expect(page.locator('.material-card.is-selected')).toHaveCount(0);
+    await expect(page.locator('.material-bulk-bar')).toHaveCount(0);
+    await expect(cards.first().locator('.material-card-check')).toBeDisabled();
+    await expect(cards.first().locator('.material-card-actions .workspace-action-soft')).toBeDisabled();
+    const selectionTools=page.locator('.selection-tools');
+    for(const name of ['多选','选择本页','反选本页'])await expect(selectionTools.getByRole('button',{name,exact:true})).toBeDisabled();
+    await page.screenshot({path:info.outputPath('final-06-p1z02-held-authority-1366x768.png'),animations:'disabled'});
+    expect(writes).toEqual([]);
     release();
     await page.unroute(pattern);
     await expect(page.locator('.material-results')).toHaveAttribute('aria-busy','false',{timeout:30000});
     await expect(page.locator('.material-card.is-selected')).toHaveCount(1);
+    await expect(cards.first().locator('.material-card-check')).toBeEnabled();
+    await expect(selectionTools.getByRole('button',{name:'多选',exact:true})).toBeEnabled();
+    await expect(selectionTools.getByRole('button',{name:'选择本页',exact:true})).toBeEnabled();
+    await expect(selectionTools.getByRole('button',{name:'反选本页',exact:true})).toBeEnabled();
+    await page.screenshot({path:info.outputPath('final-06-p1z02-verified-selection-1366x768.png'),animations:'disabled'});
+    expect(writes).toEqual([]);
     completed=true;
   }finally{
     if(!completed)release();
@@ -602,8 +629,17 @@ test('material card states keep geometry stable from hover to selection and clea
   expect(states.selected.cards[5].actionsOpacity).toBe('1');
   expect(states.selected.cards[5].namePaddingRight).toBe('104px');
   for(const index of [4,6]){
-    await cards.nth(index).hover();
-    await cards.nth(index).locator('.material-card-check').click();
+    const card=cards.nth(index);
+    if(index===6){
+      // The sticky bottom dock overlays the center of the second row. Hover the
+      // visible top area so a normal pointer interaction does not auto-scroll.
+      const box=await card.boundingBox();
+      expect(box,`material card ${index} visible`).toBeTruthy();
+      await card.hover({position:{x:Math.floor(box.width/2),y:20}});
+    }else{
+      await card.hover();
+    }
+    await card.locator('.material-card-check').click();
   }
   await page.mouse.move(1,1);
   await expect(page.locator('.material-card.is-selected')).toHaveCount(3);
