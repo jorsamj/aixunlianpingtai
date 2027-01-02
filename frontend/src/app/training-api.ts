@@ -634,6 +634,23 @@ async function legacyTaskRecovery(receipt: TrainingCreationReceipt, scope: strin
 }
 
 /**
+ * Read-only inspection of a legacy username-scoped receipt. It never clears a
+ * key, never releases an identity and never writes to sessionStorage.
+ */
+export async function inspectLegacyTrainingReceipt(
+  projectId: string, receipt: TrainingCreationReceipt, signal?: AbortSignal,
+): Promise<TrainingCreationRecoveryResult> {
+  if (receipt.projectId !== projectId || !receipt.algorithmId || !isCanonicalTrainingTaskId(receipt.taskId)) {
+    throw new Error('训练历史回执身份不完整，无法核对');
+  }
+  const url = '/api/v62/projects/' + encodeURIComponent(projectId)
+    + '/training-create-recovery/' + encodeURIComponent(receipt.taskId)
+    + '?algorithm_id=' + encodeURIComponent(receipt.algorithmId);
+  const body = await request<unknown>(url, {signal, cache: 'no-store'});
+  return validatedRecoveryDecision(body, receipt);
+}
+
+/**
  * Query the formal recovery owner for the current pending creation receipt.
  * Read-only: caller decides whether the receipt may be cleared from the
  * server-owned state; malformed/identity-mismatched answers keep it pending.

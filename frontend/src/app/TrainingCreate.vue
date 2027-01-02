@@ -52,6 +52,74 @@ const legacyReceiptScope=JSON.stringify(source
   ? [workspace.username,projectId,algorithmId,source.actionId,source.candidateSetId]
   : [workspace.username,projectId,algorithmId]);
 const legacyReceiptWarning=ref(false);
+const hasCurrentReceipt=ref(false);
+const legacyReceipt=ref<{raw:string;key:string;receipt:{projectId:string;algorithmId:string;taskId:string}}|null>(null);
+const legacyState=ref<'idle'|'checking'|'created'|'released'|'deleted'|'not_created'|'in_progress'|'unknown'|'invalid'>('idle');
+const legacyMessage=ref('');
+const legacyDecision=ref<any>(null);
+const legacyBlocking=computed(()=>legacyReceiptWarning.value&&!hasCurrentReceipt.value&&
+  !['created','released','deleted'].includes(legacyState.value));
+const legacyClearable=computed(()=>['created','released','deleted'].includes(legacyState.value)&&
+  legacyDecision.value?.canClearPending===true);
+function readLegacyTrainingReceipt(){
+  legacyReceiptWarning.value=false;legacyReceipt.value=null;legacyState.value='idle';legacyMessage.value='';
+  legacyDecision.value=null;
+  const key='training-create-pending:'+legacyReceiptScope;
+  let raw:string|null=null;
+  try{raw=sessionStorage.getItem(key)}catch{
+    legacyReceiptWarning.value=true;legacyState.value='invalid';
+    legacyMessage.value='无法读取历史训练回执，已保持安全阻断。';return;
+  }
+  if(raw===null)return;
+  legacyReceiptWarning.value=true;
+  try{
+    const value=JSON.parse(raw) as Record<string,unknown>|null;
+    if(!value||value.projectId!==projectId||value.algorithmId!==algorithmId||
+      typeof value.taskId!=='string'||!/^train_[A-Za-z0-9]+$/.test(value.taskId))throw new Error();
+    legacyReceipt.value={raw,key,receipt:{projectId,algorithmId,taskId:value.taskId}};
+    legacyMessage.value='检测到旧版本训练回执；请先只读核对原任务，再决定是否清除已确认结束的本地旧回执。';
+  }catch{
+    legacyState.value='invalid';
+    legacyMessage.value='历史训练回执已损坏或身份不完整，已保留原记录；不会覆盖或删除。';
+  }
+}
+async function checkLegacyTrainingReceipt(){
+  const legacy=legacyReceipt.value;
+  if(!legacy||legacyState.value==='checking')return;
+  legacyState.value='checking';legacyMessage.value='';legacyDecision.value=null;
+  try{
+    const decision=await trainingApi.inspectLegacyTrainingReceipt(projectId,legacy.receipt,controller.signal);
+    if(controller.signal.aborted)return;
+    if(sessionStorage.getItem(legacy.key)!==legacy.raw)throw new Error('历史回执已变化，请重新核对');
+    legacyDecision.value=decision;
+    const state=String(decision.state||'unknown');
+    legacyState.value=(['created','released','deleted','not_created','in_progress','unknown'].includes(state)?state:'unknown') as any;
+    if(state==='created'){
+      legacyMessage.value='已核对到原训练任务，可查看原任务；确认后可清除该本地旧回执。';
+    }else if(state==='released'||state==='deleted'){
+      legacyMessage.value=decision.message||'原申请已正式结束，可确认后清除该本地旧回执。';
+    }else if(state==='not_created'){
+      legacyMessage.value='原训练任务尚未创建；历史回执缺少服务端申请人归属，不提供自动释放或清除，请保留并核对。';
+    }else{
+      legacyMessage.value=decision.message||'原申请仍在处理或结果未知，已保留原回执，请稍后重新检查。';
+    }
+  }catch(cause){
+    if(controller.signal.aborted)return;
+    legacyState.value='unknown';
+    legacyMessage.value=`核对失败：${(cause as Error)?.message||'读取失败'}。原历史回执已保留。`;
+  }
+}
+function clearLegacyTrainingReceipt(){
+  const legacy=legacyReceipt.value;
+  if(!legacy||!legacyClearable.value)return;
+  try{
+    if(sessionStorage.getItem(legacy.key)!==legacy.raw)throw new Error();
+    sessionStorage.removeItem(legacy.key);
+    if(sessionStorage.getItem(legacy.key)!==null)throw new Error();
+    legacyReceiptWarning.value=false;legacyReceipt.value=null;legacyState.value='idle';
+    legacyDecision.value=null;legacyMessage.value='已清除已确认原任务的本地旧训练回执。';
+  }catch{legacyMessage.value='旧回执未清除成功，请刷新后重新核对。'}
+}
 const choosingAlgorithm=ref(!algorithmId);
 function switchAlgorithm(id:string){if(props.embedded){emit('algorithm',id);return;}void router.push({path:`/projects/${encodeURIComponent(projectId)}/training/create`,query:{algorithm:id}});}
 const controller=new AbortController();
@@ -1008,8 +1076,9 @@ async function load(){
  // Receipt/journal protection is established synchronously before any network
  // wait, so loading optimizations can never open a duplicate-create window.
  try{
-  if(trainingApi.pendingTrainingCreation(projectId,receiptScope))stage.value='unknown';
-  legacyReceiptWarning.value=sessionStorage.getItem('training-create-pending:'+legacyReceiptScope)!==null;
+  if(trainingApi.pendingTrainingCreation(projectId,receiptScope)){stage.value='unknown';hasCurrentReceipt.value=true}
+  else hasCurrentReceipt.value=false;
+  readLegacyTrainingReceipt();
  }catch(journalError){stage.value='unknown';error.value=(journalError as Error).message;}
  assetError.value='';baseError.value='';optionsError.value='';sourceError.value='';
  void refreshTrainingDevices(epoch);
@@ -1076,7 +1145,7 @@ function restoreTrainingDraft(){
  }catch{/* Unreadable local drafts cannot override verified initialization. */}
 }
 function inspect(){
- if(busy.value||legacyReceiptWarning.value||stage.value!=='idle')return;
+ if(busy.value||legacyBlocking.value||stage.value!=='idle')return;
  try{
   assertFinalActionReady();
   requireConfirmedOutputLabels();
@@ -1166,7 +1235,7 @@ function assertBackgroundScopeCurrent(){
  }
 }
 async function submit(){
- if(busy.value||legacyReceiptWarning.value||!finalConfirm.value||stage.value!=='idle')return;
+ if(busy.value||legacyBlocking.value||!finalConfirm.value||stage.value!=='idle')return;
  try{assertFinalActionReady();assertBackgroundScopeCurrent();}catch(cause){finalConfirm.value=false;error.value=(cause as Error).message;return;}
  if(JSON.stringify(draft)!==previewSignature.value){finalConfirm.value=false;error.value='草稿已变化，请重新预览确认';return;}
  const signature=JSON.stringify(draft);
@@ -1288,7 +1357,15 @@ void load();
   <TrainingAlgorithmPicker v-if="!source||!algorithmId" v-model="choosingAlgorithm"
     :project-id="projectId" :algorithm-id="algorithmId" @select="switchAlgorithm"/>
   <el-alert v-if="inheritedBaseVersion&&externalAlgorithm" title="新畅联正式 PT 预训练" type="info" :closable="false">当前基座来自该算法最新正式有效 PT，将以预训练权重重新开始训练，不执行断点恢复；类别顺序已由服务端核验。</el-alert>
-<el-alert v-if="legacyReceiptWarning" class="training-journal-warning" type="warning" :closable="false" title="检测到无法确认账号的旧训练回执。请先在训练任务中核对原操作。"/>
+<section v-if="legacyReceiptWarning" class="training-journal-warning" aria-label="历史训练回执核对">
+  <el-alert :title="legacyMessage||'检测到旧版本训练回执，请先核对原操作。'" type="warning" :closable="false"/>
+  <div class="pending-actions" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
+    <el-button v-if="legacyReceipt" size="small" :loading="legacyState==='checking'" @click="checkLegacyTrainingReceipt">核对历史回执</el-button>
+    <a v-if="legacyState==='created'&&legacyDecision?.task?.task_id"
+      :href="`/app/#/projects/${encodeURIComponent(projectId)}/training/tasks?task=${encodeURIComponent(legacyDecision.task.task_id)}`">查看原训练任务</a>
+    <el-button v-if="legacyClearable" size="small" @click="clearLegacyTrainingReceipt">清除已确认原任务的本地旧回执</el-button>
+  </div>
+</section>
 <el-alert v-if="error&&!finalConfirm" :title="error" type="error" :closable="false"/><el-alert v-if="notice&&!error&&!finalConfirm" :title="notice" type="success" :closable="false" role="status"/><div v-if="stage==='unknown'" class="training-recovery-panel" role="status" data-training-recovery><h3>训练创建结果待核验</h3><p>{{ recoveryResult?.message || '训练创建请求结果尚未确认，系统不会自动重复创建；请核验原任务状态。' }}</p><p v-if="recoveryResult">原任务 {{ recoveryResult.receipt.taskId }} · 状态 {{ recoveryStateLabel(recoveryResult.state) }}<template v-if="recoveryResult.prepareStatus"> · 准备任务 {{ recoveryResult.prepareStatus }}</template></p><p v-if="recoveryResult?.state==='not_created'">后端未发现原任务，但必须先完成未创建身份解除。解除操作不会自动发起新训练，成功后可使用新的任务 ID 重新确认。</p><p v-else-if="recoveryResult?.state==='in_progress'||recoveryResult?.state==='unknown'">原任务尚未完成或无法可靠判断，当前禁止重复创建；请稍后再次核验，不会自动轮询。</p><p v-else-if="recoveryResult?.state==='deleted'">原任务已删除，但活动准备或保护尚未解除，当前不能重新创建。</p><div v-if="recoveryResult?.state==='not_created'" class="recovery-actions"><el-button type="primary" :disabled="busy" :loading="busy" @click="releaseCreationIdentity">解除未创建记录</el-button><small>将退役原任务 {{ recoveryResult.receipt.taskId }}，不会复用该任务 ID 发起新训练。</small></div><el-button v-if="!embedded" size="small" :disabled="busy" @click="emit('cancel')">关闭</el-button></div><div v-if="baseBlocked&&!error" class="base-block" role="alert"><el-alert :title="baseBlocked.message" type="warning" :closable="false"/><p class="base-block-code">错误码：{{baseBlocked.code}}</p><p v-if="baseBlocked.solution" class="base-block-solution">{{baseBlocked.solution}}</p><p class="base-block-actions">可核对真实状态：<a :href="algorithmsRoute">算法库中的版本与 PT 记录</a><a :href="environmentsRoute">训练环境与母模型校验</a><a v-if="externalAlgorithm" :href="platformIntegrationRoute">平台对接重新同步</a></p></div><el-button v-if="error&&!busy&&!finalConfirm" size="small" @click="load">重新读取初始化</el-button><!-- The draft owns training-parameter validation (inspect/submit + server admission). Native
      constraint validation must never block the submit event: Element Plus renders number inputs with
      step="1", so decimal custom hyper-parameters (lr0, lrf, momentum…) inside the collapsed advanced
@@ -1443,13 +1520,13 @@ void load();
 </div>
 <TrainingCreationConfirmation :open="finalConfirm" :busy="busy" :groups="confirmGroups" :preview="preview" :error="error"
  @dismiss="finalConfirm=false" @confirm="submit" @closed="focusReceiptRecovery"/>
-<footer v-if="!embedded"><el-button v-if="stage==='unknown'" ref="receiptRecoveryButton" :disabled="busy" :loading="busy" @click="recover">核验原任务结果</el-button><el-button type="primary" native-type="submit" :disabled="busy||!ready||legacyReceiptWarning||stage==='unknown'||stage==='created'">核验并创建训练</el-button><a v-if="stage==='created'" :href="'/app/#/projects/'+encodeURIComponent(projectId)+'/training/tasks?task='+encodeURIComponent(taskId)">查看训练任务</a><span v-if="taskId">任务 {{taskId}} · {{stageLabel}}</span></footer></el-form><el-dialog append-to-body :model-value="!!picker" title="选择训练素材" width="min(1180px, calc(100vw - 24px))" align-center :close-on-click-modal="false" @close="closeMaterialPicker"><TrainingMaterials v-if="picker" :key="picker" :applying="!!pickerApply" :apply-error="pickerError" :project-id="projectId" :draft-scope="draftScope" :identity="identity" :role="picker==='test'?'test':'train'" :pool-only="picker==='negative'" :positive-only="picker==='train'" :explicit-only="picker==='robustness'" :hide-full-workbench="!!source" :train-scope="{reference:draft.trainSelectionRef,ids:draft.materialIds,count:draft.trainSelectionCount}" :allowed-reference="picker==='robustness'?draft.trainSelectionRef:undefined" :allowed-ids="picker==='robustness'&&!draft.trainSelectionRef?draft.materialIds:undefined" :initial="picker==='robustness'?{ids:draft.robustness_policy.selection.image_ids||[],count:draft.robustness_policy.selection.image_ids?.length||0}:picker==='train'?positive:picker==='negative'?negative:test" @confirm="selected" @cancel="closeMaterialPicker"/></el-dialog></div><footer v-if="embedded" class="creation-footer">
+<footer v-if="!embedded"><el-button v-if="stage==='unknown'" ref="receiptRecoveryButton" :disabled="busy" :loading="busy" @click="recover">核验原任务结果</el-button><el-button type="primary" native-type="submit" :disabled="busy||!ready||legacyBlocking||stage==='unknown'||stage==='created'">核验并创建训练</el-button><a v-if="stage==='created'" :href="'/app/#/projects/'+encodeURIComponent(projectId)+'/training/tasks?task='+encodeURIComponent(taskId)">查看训练任务</a><span v-if="taskId">任务 {{taskId}} · {{stageLabel}}</span></footer></el-form><el-dialog append-to-body :model-value="!!picker" title="选择训练素材" width="min(1180px, calc(100vw - 24px))" align-center :close-on-click-modal="false" @close="closeMaterialPicker"><TrainingMaterials v-if="picker" :key="picker" :applying="!!pickerApply" :apply-error="pickerError" :project-id="projectId" :draft-scope="draftScope" :identity="identity" :role="picker==='test'?'test':'train'" :pool-only="picker==='negative'" :positive-only="picker==='train'" :explicit-only="picker==='robustness'" :hide-full-workbench="!!source" :train-scope="{reference:draft.trainSelectionRef,ids:draft.materialIds,count:draft.trainSelectionCount}" :allowed-reference="picker==='robustness'?draft.trainSelectionRef:undefined" :allowed-ids="picker==='robustness'&&!draft.trainSelectionRef?draft.materialIds:undefined" :initial="picker==='robustness'?{ids:draft.robustness_policy.selection.image_ids||[],count:draft.robustness_policy.selection.image_ids?.length||0}:picker==='train'?positive:picker==='negative'?negative:test" @confirm="selected" @cancel="closeMaterialPicker"/></el-dialog></div><footer v-if="embedded" class="creation-footer">
  <el-button class="creation-cancel" :disabled="stage==='checking'" @click="emit('cancel')">{{stage==='created'?'关闭':'取消'}}</el-button>
  <el-button v-if="step>1&&stage==='idle'" :disabled="busy||!ready" @click="changeStep(step-1)">上一步</el-button>
  <el-button v-if="step<3" type="primary" :disabled="busy||!ready" @click="changeStep(step+1)">下一步</el-button>
  <el-button v-else-if="stage==='unknown'" ref="receiptRecoveryButton" :disabled="busy" :loading="busy" @click="recover">核验原任务结果</el-button>
  <el-button v-else-if="stage==='created'" type="primary" :disabled="busy" @click="emit('viewTask',taskId)">查看训练任务</el-button>
- <el-button v-else type="primary" native-type="submit" :form="formId" :disabled="busy||!ready||legacyReceiptWarning">核验并创建训练</el-button>
+ <el-button v-else type="primary" native-type="submit" :form="formId" :disabled="busy||!ready||legacyBlocking">核验并创建训练</el-button>
  <span v-if="taskId" role="status">任务 {{taskId}} · {{stageLabel}}</span>
 </footer></section></template>
 <style scoped>

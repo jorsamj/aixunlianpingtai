@@ -21,6 +21,9 @@ const verdictLabels:Record<string,string>={consistent:'一致',matched:'一致',
 const verdictLabel=(value?:string)=>{const raw=String(value||'');return verdictLabels[raw.toLowerCase()]||raw||'未提供'};
 const displayTime=(value?:string)=>{if(!value)return '未提供';const date=new Date(value);return Number.isNaN(date.getTime())?value:date.toLocaleString('zh-CN',{hour12:false,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'})};
 const controller=new AbortController(),reads=useReadScope(controller);
+const nowMs=ref(Date.now());
+let clockTimer:number|undefined;
+const ACTIVE_JOB_STATES=new Set(['queued','pending','waiting','waiting_resource','running','preparing','converting','recovering','starting','uploading','downloading','validating','stopping','cancel_requested']);
 const detailTabs=[
  {id:'result',label:'转换结果'}, {id:'quality',label:'质量验证'}, {id:'logs',label:'执行日志'},
 ] as const;
@@ -121,7 +124,7 @@ function applyLoadedJob(value:ConversionJobDetail){
   job.value=value;
   return true;
 }
-onBeforeUnmount(()=>{alive=false;stopPolling();controller.abort()});
+onBeforeUnmount(()=>{alive=false;stopPolling();controller.abort();if(clockTimer!==undefined){window.clearInterval(clockTimer);clockTimer=undefined}});
 function fact(value:unknown):string{
   if(value===null||value===undefined||value==='')return '未提供';
   if(Array.isArray(value)||typeof value==='object'){
@@ -686,6 +689,7 @@ async function confirmStop(){
   }
 }
 onMounted(()=>{
+  clockTimer=window.setInterval(()=>{if(ACTIVE_JOB_STATES.has(status.value.toLowerCase()))nowMs.value=Date.now()},1000);
   void loadJob();
   if(!props.embedded||activeTab.value==='logs')void loadLog();
   restoreNumericIntent();restoreSophonIntent();restoreQualityIntent();
@@ -772,15 +776,36 @@ const hardwareLabel=computed(()=>{
 const supportsBoardVerification=computed(()=>['rockchip','rknn'].includes(String(job.value?.target||'').toLowerCase())&&
   ['done','blocked_by_hardware'].includes(status.value.toLowerCase()));
 const eligibilityLabel=computed(()=>quality.value?.formal_activation_eligible===true?'允许正式交付/激活':'不允许（未满足正式交付准入）');
-const durationLabel=computed(()=>{
-  const start=job.value?.started_at?new Date(job.value.started_at).getTime():NaN;
-  const end=job.value?.finished_at?new Date(job.value.finished_at).getTime():NaN;
-  if(!Number.isFinite(start)||!Number.isFinite(end)||end<start)return '未提供';
-  const seconds=Math.round((end-start)/1000),minutes=Math.floor(seconds/60),hours=Math.floor(minutes/60);
+function timestampMs(value?:string){
+  if(!value)return null;
+  const ms=new Date(value).getTime();
+  return Number.isFinite(ms)?ms:null;
+}
+function elapsedText(ms:number){
+  const seconds=Math.max(0,Math.floor(ms/1000)),minutes=Math.floor(seconds/60),hours=Math.floor(minutes/60);
   if(seconds<60)return `${seconds} 秒`;
   if(minutes<60)return `${minutes} 分 ${seconds%60} 秒`;
   return `${hours} 小时 ${minutes%60} 分`;
+}
+const durationLabel=computed(()=>{
+  const created=timestampMs(job.value?.created_at),start=timestampMs(job.value?.started_at),end=timestampMs(job.value?.finished_at);
+  const active=ACTIVE_JOB_STATES.has(status.value.toLowerCase());
+  if(active){
+    if(start!==null&&nowMs.value>=start)return `${elapsedText(nowMs.value-start)}（自开始时间起，含等待/重试，不代表有效执行时间）`;
+    if(created!==null&&nowMs.value>=created)return `${elapsedText(nowMs.value-created)}（自然经过时间，尚未开始）`;
+    return '未提供';
+  }
+  if(start!==null&&end!==null&&end>=start)return elapsedText(end-start);
+  if(start===null||end===null)return '未提供';
+  return '时间戳异常，无法计算';
 });
+const queueWaitLabel=computed(()=>{
+  const created=timestampMs(job.value?.created_at),start=timestampMs(job.value?.started_at);
+  if(created===null||start===null)return '未提供';
+  if(start<created)return '时间戳异常，无法计算';
+  return elapsedText(start-created);
+});
+const etaLabel=computed(()=>'暂无法估算');
 const overviewFacts=computed<[string,unknown][]>(()=>[
   ['转换状态',conversionStatusLabel(job.value?.status)],
   ['阶段',conversionStageLabel(job.value?.stage)],
@@ -788,6 +813,8 @@ const overviewFacts=computed<[string,unknown][]>(()=>[
   ['源模型',job.value?.source_name||job.value?.source_id||'未提供'],
   ['进度',progressLabel.value],
   ['耗时',durationLabel.value],
+  ['创建后等待（按时间戳）',queueWaitLabel.value],
+  ['剩余时间',etaLabel.value],
   ['创建时间',displayTime(job.value?.created_at)],
   ['完成时间',displayTime(job.value?.finished_at)],
   ['质量准入',eligibilityLabel.value],
@@ -843,8 +870,35 @@ const unregistered=computed(()=>quality.value?.unregistered_outputs||[]);
 const progressFacts=computed<[string,unknown][]>(()=>[
   ['目标格式',targetLabel.value],
   ['耗时',durationLabel.value],
+  ['创建后等待（按时间戳）',queueWaitLabel.value],
+  ['剩余时间',etaLabel.value],
   ['产物数量',outputs.value.length?`${outputs.value.length} 个`:'未提供产物记录'],
 ]);
+const numericResultFacts=computed<[string,unknown][]>(()=>{
+ const entry=numericResult.value,result=entry?.result;
+ if(!entry||!result)return [];
+ const scalar=(value:unknown)=>{
+  if(value===undefined)return '未提供';
+  if(value===null)return 'null';
+  if(Array.isArray(value))return value.length>20?`${value.slice(0,20).map(item=>typeof item==='object'?JSON.stringify(item):String(item)).join('、')}…（共 ${value.length} 项）`
+    :value.map(item=>typeof item==='object'?JSON.stringify(item):String(item)).join('、');
+  if(typeof value==='object')return Object.entries(value as Record<string,unknown>).slice(0,20).map(([key,item])=>`${key}=${typeof item==='object'?JSON.stringify(item):String(item)}`).join('；');
+  return String(value);
+ };
+ const facts:[string,unknown][]=[
+  ['验证任务 ID',entry.id],['验证任务状态',entry.task.status],['阶段',entry.task.phase],
+  ['报告结论',result.verdict],['原始张量结论',result.raw_verdict],['检测框比较',result.detection_status],
+  ['验证协议',result.protocol],['实际样本数',result.sample_count],
+  ['使用真实标注',result.ground_truth_used===undefined?'未提供':result.ground_truth_used?'是':'否'],
+  ['硬件验证',result.hardware_verified===undefined?'未提供':result.hardware_verified?'已验证':'未验证'],
+  ['绑定状态',result.binding_status],['身份状态',result.identity_status],
+  ['过期/失效原因',(result as Record<string,unknown>).stale_reason??(result as Record<string,unknown>).stale_error],
+  ['错误',result.error||entry.task.error],
+ ];
+ for(const [key,value] of Object.entries(result.summary||{}))facts.push([`汇总 · ${key}`,scalar(value)]);
+ for(const [key,value] of Object.entries(result.sample_set||{}))facts.push([`样本集 · ${key}`,scalar(value)]);
+ return facts.filter(([,value])=>value!==undefined&&value!=='');
+});
 function downloadUrl(output:ConversionJobOutput){
   const rel=String(output.rel||'');
   if(!rel)return '';
@@ -987,8 +1041,9 @@ function downloadUrl(output:ConversionJobOutput){
    </div>
    <el-alert v-if="reads.errors.numericResult" :title="reads.errors.numericResult" type="error" :closable="false"/>
    <div v-if="numericResult">
-    <ReadOnlyFacts :fields="[['验证任务 ID',numericResult.id],['验证任务状态',numericResult.task.status],['阶段',numericResult.task.phase],['原始张量结论',numericResult.result?.raw_verdict],['检测框比较',numericResult.result?.detection_status],['报告结论',numericResult.result?.verdict],['实际样本数',numericResult.result?.sample_count],['错误',numericResult.result?.error||numericResult.task.error]]"/>
-    <p v-if="numericResult.result?.detection_status==='unavailable'" class="evidence-note">当前报告仅提供数值对照，检测框一致性未验证。</p>
+    <ReadOnlyFacts :fields="numericResultFacts"/>
+    <p v-if="numericResult.result?.detection_status==='unavailable'" class="evidence-note">检测框比较未执行：当前报告仅提供数值对照，不代表检测一致性通过。</p>
+    <p v-if="numericResult.result?.hardware_verified===undefined" class="evidence-note">硬件验证：未提供证据，不能视为已通过。</p>
     <el-button :loading="reads.busy.numericResult" @click="readNumericResult(numericResult.id)">刷新验证报告</el-button>
    </div>
    <header class="card-head numeric-history-head">
