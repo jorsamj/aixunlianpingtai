@@ -1931,6 +1931,22 @@ def _external_publish_actor(request: Request, project_id: str) -> Dict[str, Any]
     return {'actor_id': _authorize_external_publish_actor(actor_id, project_id)}
 
 
+def _conversion_request_actor(request: Request, project_id: str) -> str:
+    """Resolve the verified login identity for conversion application ownership."""
+    get_project(project_id)
+    if _auth_test_bypass_enabled():
+        return json.dumps(['test', 'isolated-test-runtime'], ensure_ascii=False)
+    claims = getattr(request.state, 'changlian_user', None)
+    if claims is None:
+        claims = _verify_browser_session(request.cookies.get(SESSION_COOKIE_NAME, ''))
+    username = str((claims or {}).get('username') or '').strip()
+    if not username:
+        raise HTTPException(401, detail={'code': 'AUTH_REQUIRED',
+                                          'message': '请先登录平台后操作转换申请'})
+    return json.dumps([str((claims or {}).get('provider') or 'changlian'), username],
+                      ensure_ascii=False)
+
+
 def _migration_center_operator(request: Request) -> str:
     """Operator-only history migration; login alone is not an admin grant.
 
@@ -13859,6 +13875,7 @@ def _conversion_contract_for_source(project_id, source, resource, params, target
 
 app.include_router(create_conversion_management_router_3(
     _conversion_management_service, actor_provider=_external_publish_actor,
+    request_actor=_conversion_request_actor,
 ))
 
 

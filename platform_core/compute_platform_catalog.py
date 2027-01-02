@@ -244,9 +244,27 @@ def resolve_conversion_contract(catalog, *, vendor_id, chip_id, resource, versio
     result["precision_adjustment_reason"] = "已根据芯片能力调整转换精度" if result["precision_adjusted"] else ""
     if precision not in allowed: return reject("not_convertible","所选精度不受此芯片及SDK支持："+precision)
     if precision=="int8" and target=="sophon": return reject("not_convertible","Sophon INT8仍须冻结校准与质量验收，不允许通过字典绕过")
+    cambricon_default_source = defaults.get("input_size_source") or ""
     if not any(key in values for key in ("input_height","input_width","input_size")):
         if target == "cambricon":
-            values.update(input_height=640,input_width=640)
+            from .detect_contract import SUPPORTED_EXTENTS
+            raw_default = defaults.get("input_size")
+            inherited = (
+                raw_default if type(raw_default) is int and raw_default in SUPPORTED_EXTENTS
+                else raw_default[0] if (isinstance(raw_default, (list, tuple))
+                                        and len(raw_default) == 2
+                                        and raw_default[0] == raw_default[1]
+                                        and type(raw_default[0]) is int
+                                        and raw_default[0] in SUPPORTED_EXTENTS) else None
+            )
+            if inherited is not None:
+                values.update(input_height=inherited, input_width=inherited)
+            else:
+                values.update(input_height=640, input_width=640)
+                if raw_default not in (None, "", 640, [640, 640], (640, 640)):
+                    cambricon_default_source = (
+                        f"{cambricon_default_source or '来源尺寸'}不适用于 MLU370 静态输入，采用合法默认 640"
+                    )
         else:
             values.update(input_height=defaults["input_height"],input_width=defaults["input_width"])
     values.update(chip=sdk,precision=precision,local_vendor_id=vendor_id,local_chip_id=chip_id,
@@ -262,7 +280,7 @@ def resolve_conversion_contract(catalog, *, vendor_id, chip_id, resource, versio
     result.update(ready=True,status="convertible",params=values,
                   calibration_required=precision=="int8",
                   parameter_sources={"precision":"用户自定义" if params.get("precision") else "源训练实际精度" if source_precision in allowed and len(allowed)>1 else "SDK/芯片约束",
-                                     "input_shape":"用户自定义" if any(k in params for k in ("input_size","input_width","input_height")) else defaults["input_size_source"],
+                                     "input_shape":"用户自定义" if any(k in params for k in ("input_size","input_width","input_height")) else cambricon_default_source,
                                      "batch":"SDK/芯片约束","preprocessing":"用户自定义" if params.get("preprocessing") else "训练成果继承" if inherited_preprocessing else "厂商默认"})
     return result
 

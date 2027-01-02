@@ -1,6 +1,7 @@
 """P0: a lost conversion-create HTTP response must not create a second job."""
 from platform_core.conversion_management_service import ConversionManagementService
 
+import json
 import pytest
 from fastapi import HTTPException
 
@@ -80,6 +81,206 @@ def test_conversion_request_id_requires_safe_token():
 def test_legacy_conversion_request_id_is_optional():
     assert _request().request_id
     assert api.DeployJobReq(source_id="src", target="onnx", resource_id="local").request_id == ""
+
+
+def _conversion_service(monkeypatch, tmp_path):
+    monkeypatch.setattr(api, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(api, "get_project", lambda _: {"id": "p1"})
+    return api._conversion_management_service()
+
+
+def _close_error(caught):
+    detail = caught.value.detail
+    return detail.get("code") if isinstance(detail, dict) else detail
+
+
+def test_conversion_request_registration_close_and_late_create_rejected(monkeypatch, tmp_path):
+    service = _conversion_service(monkeypatch, tmp_path)
+    actor = '["local","alice"]'
+    other = '["local","bob"]'
+    request = _request()
+    registered = service.v39_register_conversion_request("p1", request, actor_id=actor)
+    assert registered["state"] == "registered"
+    assert registered["request_identity"]
+
+    again = service.v39_register_conversion_request("p1", request, actor_id=actor)
+    assert again["state"] == "existing"
+    with pytest.raises(HTTPException) as raised:
+        service.v39_register_conversion_request("p1", request, actor_id=other)
+    assert raised.value.status_code == 409
+    assert _close_error(raised) == "CONVERSION_REQUEST_NOT_OWNER"
+    with pytest.raises(HTTPException) as raised:
+        service.v39_register_conversion_request(
+            "p1", request.model_copy(update={"params": {"opset": 13}}), actor_id=actor)
+    assert _close_error(raised) == "CONVERSION_REQUEST_IDENTITY_CONFLICT"
+
+    with pytest.raises(HTTPException) as raised:
+        service.v39_close_conversion_request("p1", request.request_id, request, actor_id=other)
+    assert _close_error(raised) == "CONVERSION_REQUEST_NOT_OWNER"
+
+    closed = service.v39_close_conversion_request("p1", request.request_id, request, actor_id=actor)
+    assert closed == {"ok": True, "state": "closed", "closed": True, "idempotent": False}
+    repeated = service.v39_close_conversion_request("p1", request.request_id, request, actor_id=actor)
+    assert repeated == {"ok": True, "state": "closed", "closed": True, "idempotent": True}
+    status = service.v39_conversion_job_by_request("p1", request.request_id)
+    assert status == {"ok": True, "found": False, "pending": False, "closed": True}
+
+    submitted = []
+
+    def create(project_id, payload):
+        submitted.append(payload.request_id)
+        return {"ok": True, "job": {"id": "unexpected"}}
+
+    monkeypatch.setattr(ConversionManagementService, "_v39_create_deploy_job_with_version_fence",
+                        staticmethod(create))
+    with pytest.raises(HTTPException) as raised:
+        service.v39_create_deploy_job("p1", request, actor_id=actor)
+    assert raised.value.status_code == 409
+    assert _close_error(raised) == "CONVERSION_REQUEST_CLOSED"
+    with pytest.raises(HTTPException) as raised:
+        service.v39_create_deploy_job("p1", request)
+    assert _close_error(raised) == "CONVERSION_REQUEST_CLOSED"
+    assert submitted == []
+
+
+def test_conversion_close_returns_created_not_closed(monkeypatch, tmp_path):
+    service = _conversion_service(monkeypatch, tmp_path)
+    actor = '["local","alice"]'
+    request = _request()
+
+    def create(project_id, payload):
+        job = {
+            "id": service._deploy_request_job_id(project_id, payload.request_id),
+            "project_id": project_id, "request_id": payload.request_id,
+            "request_identity": service._deploy_request_identity(payload),
+            "status": "queued", "source_id": payload.source_id,
+        }
+        service._write_deploy_job(project_id, job)
+        return {"ok": True, "job": job}
+
+    monkeypatch.setattr(ConversionManagementService, "_v39_create_deploy_job_with_version_fence",
+                        staticmethod(create))
+    monkeypatch.setattr(ConversionManagementService, "_overlay_durable_deploy_job", staticmethod(lambda job: job))
+    created = service.v39_create_deploy_job("p1", request, actor_id=actor)
+    assert created["ok"] is True
+    response = service.v39_close_conversion_request("p1", request.request_id, request, actor_id=actor)
+    assert response["state"] == "created" and response["closed"] is False
+    assert response["job"]["id"] == created["job"]["id"]
+    assert service.v39_conversion_job_by_request("p1", request.request_id)["found"] is True
+
+
+def test_conversion_close_blocks_preparation_directory_without_deleting(monkeypatch, tmp_path):
+    service = _conversion_service(monkeypatch, tmp_path)
+    actor = '["local","alice"]'
+    request = _request()
+    service.v39_register_conversion_request("p1", request, actor_id=actor)
+    directory = service._deploy_job_dir("p1", service._deploy_request_job_id("p1", request.request_id))
+    (directory / "source").mkdir(parents=True)
+    marker = directory / "source" / "part.bin"
+    marker.write_bytes(b"evidence")
+    with pytest.raises(HTTPException) as raised:
+        service.v39_close_conversion_request("p1", request.request_id, request, actor_id=actor)
+    assert raised.value.status_code == 409
+    assert _close_error(raised) == "CONVERSION_REQUEST_NOT_CLOSABLE"
+    assert marker.read_bytes() == b"evidence"
+    assert service.v39_conversion_job_by_request("p1", request.request_id)["pending"] is True
+
+
+def test_conversion_registration_cannot_claim_historical_job_or_evidence(monkeypatch, tmp_path):
+    service = _conversion_service(monkeypatch, tmp_path)
+    actor = '["local","alice"]'
+    request = _request()
+    job_id = service._deploy_request_job_id("p1", request.request_id)
+    service._write_deploy_job("p1", {
+        "id": job_id, "project_id": "p1", "request_id": request.request_id,
+        "request_identity": service._deploy_request_identity(request), "status": "queued",
+    })
+    with pytest.raises(HTTPException) as raised:
+        service.v39_register_conversion_request("p1", request, actor_id=actor)
+    assert _close_error(raised) == "CONVERSION_REQUEST_HISTORICAL_UNBOUND"
+    existing = service.v39_close_conversion_request("p1", request.request_id, request, actor_id=actor)
+    assert existing["state"] == "created" and existing["closed"] is False
+    assert not (service.dependencies.deploy_root("p1") / "request-closures" / f"{job_id}.json").exists()
+
+
+def test_conversion_closure_corrupt_and_coexistence_block_all_exits(monkeypatch, tmp_path):
+    service = _conversion_service(monkeypatch, tmp_path)
+    actor = '["local","alice"]'
+    request = _request()
+    service.v39_register_conversion_request("p1", request, actor_id=actor)
+    service.v39_close_conversion_request("p1", request.request_id, request, actor_id=actor)
+    job_id = service._deploy_request_job_id("p1", request.request_id)
+    service._write_deploy_job("p1", {
+        "id": job_id, "project_id": "p1", "request_id": request.request_id,
+        "request_identity": service._deploy_request_identity(request), "status": "queued",
+    })
+    for call in (
+        lambda: service.v39_conversion_job_by_request("p1", request.request_id),
+        lambda: service.v39_close_conversion_request("p1", request.request_id, request, actor_id=actor),
+        lambda: service.v39_create_deploy_job("p1", request, actor_id=actor),
+    ):
+        with pytest.raises(HTTPException) as raised:
+            call()
+        assert raised.value.status_code == 409
+        assert _close_error(raised) == "CONVERSION_REQUEST_EVIDENCE_CONFLICT"
+    closure_path = service._conversion_record_path(service.dependencies.deploy_root("p1"), job_id, "request-closures")
+    closure_path.write_text("{broken", encoding="utf-8")
+    (service._deploy_job_dir("p1", job_id) / "job.json").unlink()
+    for call in (
+        lambda: service.v39_conversion_job_by_request("p1", request.request_id),
+        lambda: service.v39_close_conversion_request("p1", request.request_id, request, actor_id=actor),
+        lambda: service.v39_create_deploy_job("p1", request, actor_id=actor),
+    ):
+        with pytest.raises(HTTPException) as raised:
+            call()
+        assert raised.value.status_code == 409
+        assert _close_error(raised) == "CONVERSION_REQUEST_CLOSURE_CORRUPT"
+
+
+def test_conversion_close_write_failure_preserves_original_request(monkeypatch, tmp_path):
+    service = _conversion_service(monkeypatch, tmp_path)
+    actor = '["local","alice"]'
+    request = _request()
+    service.v39_register_conversion_request("p1", request, actor_id=actor)
+
+    def fail_write(*args, **kwargs):
+        raise HTTPException(status_code=500, detail={"code": "CONVERSION_REQUEST_RECORD_WRITE_FAILED"})
+
+    monkeypatch.setattr(ConversionManagementService, "_write_conversion_record", staticmethod(fail_write))
+    with pytest.raises(HTTPException) as raised:
+        service.v39_close_conversion_request("p1", request.request_id, request, actor_id=actor)
+    assert raised.value.status_code == 500
+    status = service.v39_conversion_job_by_request("p1", request.request_id)
+    assert status == {"ok": True, "found": False, "pending": False}
+
+
+def test_conversion_close_blocked_by_version_admission_regardless_of_request_source(monkeypatch, tmp_path):
+    from platform_core.algorithm_repository import open_retirement_mutation_store
+
+    service = _conversion_service(monkeypatch, tmp_path)
+    actor = '["local","alice"]'
+    request = _request()
+    service.v39_register_conversion_request("p1", request, actor_id=actor)
+    job_id = service._deploy_request_job_id("p1", request.request_id)
+    project = tmp_path / "projects" / "p1"
+    project.mkdir(parents=True, exist_ok=True)
+    (project / "algorithms.json").write_text(json.dumps({"algorithms": [{"id": "a1", "versions": []}]}), encoding="utf-8")
+    monkeypatch.setattr(api, "list_algorithms_internal", lambda project_id: [{"id": "a1", "versions": []}])
+    retirement, scope = open_retirement_mutation_store(project / "algorithms.json")
+    retirement.reserve(**scope, algorithm_id="a1", version_id="v1", writer="conversion",
+                       kind="conversion_admission", owner=f"conversion-admission:{job_id}",
+                       steps=["conversion"], ttl_seconds=3600)
+    with pytest.raises(HTTPException) as raised:
+        service.v39_close_conversion_request("p1", request.request_id, request, actor_id=actor)
+    assert raised.value.status_code == 409
+    assert _close_error(raised) == "CONVERSION_REQUEST_NOT_CLOSABLE"
+    # A forged non-version source_id is rejected as an identity conflict and
+    # still cannot skip the admission evidence check.
+    forged = request.model_copy(update={"source_id": "model::forged"})
+    with pytest.raises(HTTPException) as raised:
+        service.v39_close_conversion_request("p1", forged.request_id, forged, actor_id=actor)
+    assert raised.value.status_code == 409
+    assert _close_error(raised) == "CONVERSION_REQUEST_IDENTITY_CONFLICT"
 
 
 def test_remaining_conversion_management_effective_http_contract():

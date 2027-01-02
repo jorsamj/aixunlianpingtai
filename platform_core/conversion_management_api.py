@@ -85,6 +85,7 @@ def create_conversion_management_router_2(service: Callable[[], ConversionManage
 def create_conversion_management_router_3(
     service: Callable[[], ConversionManagementService],
     actor_provider: Callable[[Request, str], dict[str, Any]] | None = None,
+    request_actor: Callable[[Request, str], str] | None = None,
 ) -> APIRouter:
     router = APIRouter()
 
@@ -93,6 +94,21 @@ def create_conversion_management_router_3(
             return str(actor_provider(request, project_id).get("actor_id") or "")
         claims = getattr(request.state, "changlian_user", None) or {}
         return str(claims.get("username") or "").strip()
+
+    def conversion_actor(request: Request, project_id: str) -> str:
+        if request_actor is not None:
+            actor = str(request_actor(request, project_id) or "").strip()
+        else:
+            claims = getattr(request.state, "changlian_user", None) or {}
+            username = str(claims.get("username") or "").strip()
+            actor = (__import__("json").dumps(
+                [str(claims.get("provider") or "changlian"), username], ensure_ascii=False
+            ) if username else "")
+        if not actor:
+            raise __import__("fastapi").HTTPException(status_code=401, detail={
+                "code": "AUTH_REQUIRED", "message": "请先登录平台后操作转换申请",
+            })
+        return actor
 
     @router.post('/api/v39/projects/{project_id}/deploy/jobs/{job_id}/risk-continuation')
     def v39_confirm_sophon_risk_continuation(project_id: str, job_id: str, request: Request,
@@ -109,13 +125,27 @@ def create_conversion_management_router_3(
     def v39_resolve_conversion(project_id: str, payload: DeployJobReq):
         return service().v39_resolve_conversion(project_id, payload)
 
+    @router.post('/api/v39/projects/{project_id}/deploy/job-requests')
+    def v39_register_conversion_request(project_id: str, payload: DeployJobReq, request: Request):
+        return service().v39_register_conversion_request(
+            project_id, payload, actor_id=conversion_actor(request, project_id),
+        )
+
     @router.post('/api/v39/projects/{project_id}/deploy/jobs')
-    def v39_create_deploy_job(project_id: str, payload: DeployJobReq):
-        return service().v39_create_deploy_job(project_id, payload)
+    def v39_create_deploy_job(project_id: str, payload: DeployJobReq, request: Request):
+        return service().v39_create_deploy_job(
+            project_id, payload, actor_id=conversion_actor(request, project_id),
+        )
 
     @router.get('/api/v39/projects/{project_id}/deploy/jobs/by-request/{request_id}')
     def v39_conversion_job_by_request(project_id: str, request_id: str):
         return service().v39_conversion_job_by_request(project_id, request_id)
+
+    @router.post('/api/v39/projects/{project_id}/deploy/jobs/by-request/{request_id}/close')
+    def v39_close_conversion_request(project_id: str, request_id: str, payload: DeployJobReq, request: Request):
+        return service().v39_close_conversion_request(
+            project_id, request_id, payload, actor_id=conversion_actor(request, project_id),
+        )
 
     @router.get('/api/v39/projects/{project_id}/deploy/jobs/{job_id}/hardware-tests/preflight')
     def v39_rknn_hardware_test_preflight(project_id: str, job_id: str):

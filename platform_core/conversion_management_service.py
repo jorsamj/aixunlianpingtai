@@ -1317,17 +1317,18 @@ class ConversionManagementService:
         finally:
             self.dependencies.DEPLOY_REMOTE_THREADS().pop(job_id,None)
 
-    def v39_create_deploy_job(self, project_id: str, payload: DeployJobReq, *, diagnostic_files=None):
+    def v39_create_deploy_job(self, project_id: str, payload: DeployJobReq, *, diagnostic_files=None, actor_id: str = ""):
         if payload.sophon_quality_confirmation is not None:
             if diagnostic_files is not None:
                 raise HTTPException(status_code=422, detail="人工确认续转不接受诊断图片")
             return self._create_sophon_quality_continuation(project_id, payload)
-        return self._create_deploy_job_idempotent(project_id, payload, diagnostic_files=diagnostic_files)
+        return self._create_deploy_job_idempotent(project_id, payload, diagnostic_files=diagnostic_files, actor_id=actor_id)
 
-    def _create_deploy_job_idempotent(self, project_id: str, payload: DeployJobReq, *, diagnostic_files=None):
+    def _create_deploy_job_idempotent(self, project_id: str, payload: DeployJobReq, *, diagnostic_files=None, actor_id: str = ""):
         if not payload.request_id:
             return self._v39_create_deploy_job_with_version_fence(project_id, payload)
         job_id = self._deploy_request_job_id(project_id, payload.request_id)
+        request_identity = self._deploy_request_identity(payload)
         locks = self.dependencies.DATA_DIR() / "task_runtime" / "conversion_create_locks"
         locks.mkdir(parents=True, exist_ok=True)
         try:
@@ -1335,11 +1336,48 @@ class ConversionManagementService:
             # contend for this lock; persistent jobs remain the single source of truth.
             with FileLock(str(locks / f"{job_id}.lock"), timeout=30):
                 job_path = self._deploy_job_dir(project_id, job_id)
-                if (job_path / "job.json").exists():
+                closure = self._read_conversion_record(project_id, "request-closures", job_id)
+                if closure["state"] == "corrupt":
+                    raise HTTPException(status_code=409, detail={
+                        "code": "CONVERSION_REQUEST_CLOSURE_CORRUPT",
+                        "message": "转换申请关闭记录损坏，禁止重新创建",
+                    })
+                has_job = (job_path / "job.json").exists()
+                if closure["state"] == "valid" and has_job:
+                    raise HTTPException(status_code=409, detail={
+                        "code": "CONVERSION_REQUEST_EVIDENCE_CONFLICT",
+                        "message": "转换任务记录与关闭记录同时存在，禁止继续创建",
+                    })
+                if closure["state"] == "valid":
+                    raise HTTPException(status_code=409, detail={
+                        "code": "CONVERSION_REQUEST_CLOSED",
+                        "message": "原转换申请已正式关闭，不能继续创建",
+                    })
+                registration = self._read_conversion_record(project_id, "request-registrations", job_id)
+                if registration["state"] == "corrupt":
+                    raise HTTPException(status_code=409, detail={
+                        "code": "CONVERSION_REQUEST_REGISTRATION_CORRUPT",
+                        "message": "转换申请登记记录损坏，禁止继续提交",
+                    })
+                if registration["state"] == "valid":
+                    registered = registration["value"]
+                    if (registered.get("project_id") != project_id
+                            or registered.get("request_id") != payload.request_id
+                            or registered.get("request_identity") != request_identity):
+                        raise HTTPException(status_code=409, detail={
+                            "code": "CONVERSION_REQUEST_IDENTITY_CONFLICT",
+                            "message": "转换申请登记与原请求内容不一致",
+                        })
+                    if actor_id and registered.get("actor_id") != actor_id:
+                        raise HTTPException(status_code=409, detail={
+                            "code": "CONVERSION_REQUEST_NOT_OWNER",
+                            "message": "转换申请不属于当前登录账号",
+                        })
+                if has_job:
                     previous = self.dependencies.read_json(job_path / "job.json", {})
                     if (previous.get("project_id") != project_id or
                             previous.get("request_id") != payload.request_id or
-                            previous.get("request_identity") != self._deploy_request_identity(payload)):
+                            previous.get("request_identity") != request_identity):
                         raise HTTPException(status_code=409, detail="转换请求 ID 已绑定不同内容，不可重复提交")
                     self._reconcile_conversion_admission(project_id, previous)
                     return {"ok": True, "job": self._read_deploy_job(project_id, job_id), "idempotent": True}
@@ -1386,6 +1424,387 @@ class ConversionManagementService:
                 code="CONVERSION_CREATE_IN_PROGRESS", status_code=409,
                 message="相同转换请求正在创建，请按请求 ID 查询结果",
                 detail=payload.request_id, solution="请保留原请求 ID，不要换一个 ID 重复提交。",
+            ) from error
+
+    @staticmethod
+    def _conversion_record_path(root: Path, job_id: str, kind: str) -> Path:
+        if kind not in {"request-registrations", "request-closures"}:
+            raise ValueError("conversion record kind invalid")
+        if not re.fullmatch(r"[0-9a-f]{24}", str(job_id or "")):
+            raise ValueError("conversion job identity invalid")
+        return root / kind / f"{job_id}.json"
+
+    @staticmethod
+    def _validate_conversion_record(value: Any, *, kind: str, project_id: str, job_id: str) -> bool:
+        if not isinstance(value, Mapping):
+            return False
+        timestamp_key = "registered_at" if kind == "request-registrations" else "closed_at"
+        required = {"schema", "project_id", "request_id", "job_id", "request_identity",
+                    "source_id", "target", "resource_id", "actor_id", timestamp_key}
+        if not required <= set(value):
+            return False
+        if kind == "request-registrations" and value.get("schema") != "conversion-request-registration-v1":
+            return False
+        if kind == "request-closures" and value.get("schema") != "conversion-request-closure-v1":
+            return False
+        for field in ("project_id", "request_id", "job_id", "request_identity",
+                      "actor_id", timestamp_key):
+            if not isinstance(value.get(field), str) or not value.get(field).strip():
+                return False
+        for field in ("source_id", "target", "resource_id"):
+            if not isinstance(value.get(field), str):
+                return False
+        if value.get("project_id") != project_id or value.get("job_id") != job_id:
+            return False
+        if not re.fullmatch(r"[A-Za-z0-9_-]{12,80}", value.get("request_id", "")):
+            return False
+        if not re.fullmatch(r"[0-9a-f]{64}", value.get("request_identity", "")):
+            return False
+        return True
+
+    def _conversion_record_root(self, project_id: str, job_id: str) -> Path:
+        # Derive from the single job-directory owner so isolated overrides and
+        # the production deploy_root always resolve to the same evidence tree.
+        return self._deploy_job_dir(project_id, job_id).parent.parent
+
+    def _read_conversion_record(self, project_id: str, kind: str, job_id: str) -> Dict[str, Any]:
+        path = self._conversion_record_path(self._conversion_record_root(project_id, job_id), job_id, kind)
+        if not path.exists():
+            return {"state": "absent", "value": None, "path": path}
+        if path.is_symlink() or not path.is_file():
+            return {"state": "corrupt", "value": None, "path": path}
+        try:
+            raw = path.read_text(encoding="utf-8")
+            value = json.loads(raw)
+        except (OSError, ValueError, TypeError):
+            return {"state": "corrupt", "value": None, "path": path}
+        if not self._validate_conversion_record(value, kind=kind, project_id=project_id, job_id=job_id):
+            return {"state": "corrupt", "value": None, "path": path}
+        return {"state": "valid", "value": dict(value), "path": path}
+
+    def _write_conversion_record(self, project_id: str, kind: str, job_id: str, record: Mapping[str, Any]) -> None:
+        path = self._conversion_record_path(self._conversion_record_root(project_id, job_id), job_id, kind)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.exists() or path.is_symlink():
+            raise HTTPException(status_code=409, detail={
+                "code": "CONVERSION_REQUEST_EVIDENCE_CONFLICT",
+                "message": "转换申请证据已存在，不能覆盖",
+            })
+        temporary = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        try:
+            payload = json.dumps(dict(record), ensure_ascii=False, indent=2, sort_keys=True)
+            with temporary.open("x", encoding="utf-8") as handle:
+                handle.write(payload)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary, path)
+        except OSError as error:
+            raise HTTPException(status_code=500, detail={
+                "code": "CONVERSION_REQUEST_RECORD_WRITE_FAILED",
+                "message": "转换申请证据写入失败，原申请保持不变",
+            }) from error
+        finally:
+            try:
+                if temporary.exists():
+                    temporary.unlink()
+            except OSError:
+                pass
+
+    def _conversion_task_exists(self, job_id: str) -> bool:
+        try:
+            return self.dependencies.shared_task_repository().get(job_id) is not None
+        except Exception as error:
+            raise HTTPException(status_code=409, detail={
+                "code": "CONVERSION_REQUEST_EVIDENCE_UNREADABLE",
+                "message": "无法核实转换任务证据，暂不能继续",
+            }) from error
+
+    def _project_conversion_admission_rows(self, project_id: str, job_id: str) -> list[dict[str, Any]]:
+        from .algorithm_repository import open_retirement_mutation_store
+        path = self.dependencies.DATA_DIR() / "projects" / project_id / "algorithms.json"
+        owner = f"conversion-admission:{job_id}"
+        try:
+            algorithms = self.dependencies.list_algorithms_internal(project_id)
+            algorithm_ids = [
+                str(row.get("id") or "") for row in algorithms
+                if isinstance(row, Mapping) and str(row.get("id") or "")
+            ]
+            retirement, scope = open_retirement_mutation_store(path)
+            rows: list[dict[str, Any]] = []
+            for algorithm_id in algorithm_ids:
+                rows.extend(
+                    candidate for candidate in retirement.reservation_list(
+                        **scope, algorithm_id=algorithm_id, unresolved_only=False,
+                    )
+                    if str(candidate.get("owner") or "") == owner
+                )
+            return rows
+        except Exception as error:
+            raise HTTPException(status_code=409, detail={
+                "code": "CONVERSION_REQUEST_EVIDENCE_UNREADABLE",
+                "message": "无法核实转换受理预约证据，暂不能继续",
+            }) from error
+
+    def _ensure_conversion_registration_locked(
+        self, project_id: str, job_id: str, request_id: str, request_identity: str, actor_id: str,
+        *, job_exists: bool, job_dir_exists: bool,
+        source_id: str = "", target: str = "", resource_id: str = "",
+    ) -> Dict[str, Any]:
+        existing = self._read_conversion_record(project_id, "request-registrations", job_id)
+        if existing["state"] == "corrupt":
+            raise HTTPException(status_code=409, detail={
+                "code": "CONVERSION_REQUEST_REGISTRATION_CORRUPT",
+                "message": "转换申请登记记录损坏，禁止继续提交",
+            })
+        if existing["state"] == "valid":
+            value = existing["value"]
+            if (value.get("project_id") != project_id or value.get("request_id") != request_id
+                    or value.get("request_identity") != request_identity):
+                raise HTTPException(status_code=409, detail={
+                    "code": "CONVERSION_REQUEST_IDENTITY_CONFLICT",
+                    "message": "转换申请登记与原请求内容不一致",
+                })
+            if value.get("actor_id") != actor_id:
+                raise HTTPException(status_code=409, detail={
+                    "code": "CONVERSION_REQUEST_NOT_OWNER",
+                    "message": "转换申请不属于当前登录账号",
+                })
+            return value
+        if not actor_id:
+            return {}
+        if job_exists or job_dir_exists or self._conversion_task_exists(job_id):
+            # Historical/partial conversion evidence cannot be claimed by a new actor.
+            return {}
+        if self._project_conversion_admission_rows(project_id, job_id):
+            return {}
+        record = {
+            "schema": "conversion-request-registration-v1",
+            "project_id": project_id,
+            "request_id": request_id,
+            "job_id": job_id,
+            "request_identity": request_identity,
+            "source_id": str(source_id or ""),
+            "target": str(target or ""),
+            "resource_id": str(resource_id or ""),
+            "actor_id": actor_id,
+            "registered_at": self.dependencies.now_iso(),
+        }
+        self._write_conversion_record(project_id, "request-registrations", job_id, record)
+        return record
+
+    def v39_register_conversion_request(self, project_id: str, payload: DeployJobReq, *, actor_id: str):
+        if not str(actor_id or "").strip():
+            raise HTTPException(status_code=401, detail={
+                "code": "AUTH_REQUIRED", "message": "请先登录平台后登记转换申请",
+            })
+        if payload.sophon_quality_confirmation is not None:
+            raise HTTPException(status_code=409, detail={
+                "code": "CONVERSION_REQUEST_CLOSE_UNSUPPORTED",
+                "message": "该转换链路使用专用受理合同，不开放普通申请登记",
+            })
+        self.dependencies.get_project(project_id)
+        if not payload.request_id:
+            raise HTTPException(status_code=422, detail="转换申请登记需要请求 ID")
+        job_id = self._deploy_request_job_id(project_id, payload.request_id)
+        request_identity = self._deploy_request_identity(payload)
+        locks = self.dependencies.DATA_DIR() / "task_runtime" / "conversion_create_locks"
+        locks.mkdir(parents=True, exist_ok=True)
+        try:
+            with FileLock(str(locks / f"{job_id}.lock"), timeout=30):
+                job_path = self._deploy_job_dir(project_id, job_id)
+                closure = self._read_conversion_record(project_id, "request-closures", job_id)
+                if closure["state"] == "corrupt":
+                    raise HTTPException(status_code=409, detail={
+                        "code": "CONVERSION_REQUEST_CLOSURE_CORRUPT",
+                        "message": "转换申请关闭记录损坏，禁止继续登记",
+                    })
+                has_job = (job_path / "job.json").exists()
+                if closure["state"] == "valid" and has_job:
+                    raise HTTPException(status_code=409, detail={
+                        "code": "CONVERSION_REQUEST_EVIDENCE_CONFLICT",
+                        "message": "转换任务记录与关闭记录同时存在",
+                    })
+                if closure["state"] == "valid":
+                    raise HTTPException(status_code=409, detail={
+                        "code": "CONVERSION_REQUEST_CLOSED",
+                        "message": "原转换申请已正式关闭",
+                    })
+                existing = self._read_conversion_record(project_id, "request-registrations", job_id)
+                if existing["state"] == "corrupt":
+                    raise HTTPException(status_code=409, detail={
+                        "code": "CONVERSION_REQUEST_REGISTRATION_CORRUPT",
+                        "message": "转换申请登记记录损坏，禁止继续登记",
+                    })
+                if existing["state"] == "valid":
+                    record = self._ensure_conversion_registration_locked(
+                        project_id, job_id, payload.request_id, request_identity, actor_id,
+                        job_exists=has_job, job_dir_exists=job_path.exists(),
+                        source_id=payload.source_id, target=payload.target, resource_id=payload.resource_id,
+                    )
+                    return {"ok": True, "state": "existing", "project_id": project_id,
+                            "request_id": payload.request_id,
+                            "request_identity": record["request_identity"]}
+                if (has_job or job_path.exists() or self._conversion_task_exists(job_id)
+                        or self._project_conversion_admission_rows(project_id, job_id)):
+                    raise HTTPException(status_code=409, detail={
+                        "code": "CONVERSION_REQUEST_HISTORICAL_UNBOUND",
+                        "message": "该请求已有历史业务证据但缺少申请人登记，不能事后认领",
+                    })
+                record = {
+                    "schema": "conversion-request-registration-v1",
+                    "project_id": project_id,
+                    "request_id": payload.request_id,
+                    "job_id": job_id,
+                    "request_identity": request_identity,
+                    "source_id": str(payload.source_id or ""),
+                    "target": str(payload.target or ""),
+                    "resource_id": str(payload.resource_id or ""),
+                    "actor_id": actor_id,
+                    "registered_at": self.dependencies.now_iso(),
+                }
+                self._write_conversion_record(project_id, "request-registrations", job_id, record)
+                return {"ok": True, "state": "registered", "project_id": project_id,
+                        "request_id": payload.request_id,
+                        "request_identity": request_identity}
+        except Timeout as error:
+            raise PlatformError(
+                code="CONVERSION_CREATE_IN_PROGRESS", status_code=409,
+                message="相同转换申请正在处理，请稍后按原请求核验",
+                detail=payload.request_id, solution="请保留原请求 ID，不要更换编号。",
+            ) from error
+
+    def v39_close_conversion_request(self, project_id: str, request_id: str, payload: DeployJobReq, *, actor_id: str):
+        if not str(actor_id or "").strip():
+            raise HTTPException(status_code=401, detail={
+                "code": "AUTH_REQUIRED", "message": "请先登录平台后关闭转换申请",
+            })
+        if payload.sophon_quality_confirmation is not None:
+            raise HTTPException(status_code=409, detail={
+                "code": "CONVERSION_REQUEST_CLOSE_UNSUPPORTED",
+                "message": "该转换链路使用专用受理合同，不开放普通申请关闭",
+            })
+        if str(payload.request_id or "") != str(request_id or ""):
+            raise HTTPException(status_code=422, detail="关闭请求 ID 与请求内容不一致")
+        self.dependencies.get_project(project_id)
+        job_id = self._deploy_request_job_id(project_id, request_id)
+        request_identity = self._deploy_request_identity(payload)
+        locks = self.dependencies.DATA_DIR() / "task_runtime" / "conversion_create_locks"
+        locks.mkdir(parents=True, exist_ok=True)
+        try:
+            with FileLock(str(locks / f"{job_id}.lock"), timeout=30):
+                job_path = self._deploy_job_dir(project_id, job_id)
+                closure = self._read_conversion_record(project_id, "request-closures", job_id)
+                if closure["state"] == "corrupt":
+                    raise HTTPException(status_code=409, detail={
+                        "code": "CONVERSION_REQUEST_CLOSURE_CORRUPT",
+                        "message": "转换申请关闭记录损坏，禁止继续处理",
+                    })
+                job_file = job_path / "job.json"
+                has_job = job_file.exists()
+                if closure["state"] == "valid" and has_job:
+                    raise HTTPException(status_code=409, detail={
+                        "code": "CONVERSION_REQUEST_EVIDENCE_CONFLICT",
+                        "message": "转换任务记录与关闭记录同时存在，需人工核对",
+                    })
+                if closure["state"] == "valid":
+                    value = closure["value"]
+                    if (value.get("project_id") != project_id or value.get("request_id") != request_id
+                            or value.get("job_id") != job_id):
+                        raise HTTPException(status_code=409, detail={
+                            "code": "CONVERSION_REQUEST_IDENTITY_CONFLICT",
+                            "message": "关闭记录身份与原请求不一致",
+                        })
+                    if value.get("request_identity") != request_identity:
+                        raise HTTPException(status_code=409, detail={
+                            "code": "CONVERSION_REQUEST_IDENTITY_CONFLICT",
+                            "message": "关闭请求内容与原申请不一致",
+                        })
+                    if value.get("actor_id") != actor_id:
+                        raise HTTPException(status_code=409, detail={
+                            "code": "CONVERSION_REQUEST_NOT_OWNER",
+                            "message": "原转换申请不属于当前登录账号",
+                        })
+                    return {"ok": True, "state": "closed", "closed": True, "idempotent": True}
+                if has_job:
+                    try:
+                        previous = self.dependencies.read_json(job_file, {})
+                    except Exception as error:
+                        raise HTTPException(status_code=409, detail={
+                            "code": "CONVERSION_REQUEST_EVIDENCE_UNREADABLE",
+                            "message": "原转换任务记录不可读取",
+                        }) from error
+                    if (not isinstance(previous, Mapping) or previous.get("project_id") != project_id
+                            or previous.get("request_id") != request_id):
+                        raise HTTPException(status_code=409, detail={
+                            "code": "CONVERSION_REQUEST_IDENTITY_CONFLICT",
+                            "message": "原转换任务记录与请求身份不一致",
+                        })
+                    stored_identity = str(previous.get("request_identity") or "")
+                    if stored_identity and stored_identity != request_identity:
+                        raise HTTPException(status_code=409, detail={
+                            "code": "CONVERSION_REQUEST_IDENTITY_CONFLICT",
+                            "message": "关闭请求内容与原任务申请不一致",
+                        })
+                    self._reconcile_conversion_admission(project_id, previous)
+                    return {"ok": True, "state": "created", "closed": False, "found": True,
+                            "job": self._read_deploy_job(project_id, job_id)}
+                registration = self._read_conversion_record(project_id, "request-registrations", job_id)
+                if registration["state"] == "corrupt":
+                    raise HTTPException(status_code=409, detail={
+                        "code": "CONVERSION_REQUEST_REGISTRATION_CORRUPT",
+                        "message": "转换申请登记记录损坏，不能解除",
+                    })
+                if registration["state"] == "absent":
+                    raise HTTPException(status_code=409, detail={
+                        "code": "CONVERSION_REQUEST_UNBOUND",
+                        "message": "历史转换申请缺少正式申请人登记，只允许只读核验",
+                    })
+                registered = registration["value"]
+                if (registered.get("project_id") != project_id or registered.get("request_id") != request_id
+                        or registered.get("job_id") != job_id):
+                    raise HTTPException(status_code=409, detail={
+                        "code": "CONVERSION_REQUEST_IDENTITY_CONFLICT",
+                        "message": "申请登记身份与请求不一致",
+                    })
+                if registered.get("request_identity") != request_identity:
+                    raise HTTPException(status_code=409, detail={
+                        "code": "CONVERSION_REQUEST_IDENTITY_CONFLICT",
+                        "message": "关闭请求内容与原申请登记不一致",
+                    })
+                if registered.get("actor_id") != actor_id:
+                    raise HTTPException(status_code=409, detail={
+                        "code": "CONVERSION_REQUEST_NOT_OWNER",
+                        "message": "原转换申请不属于当前登录账号",
+                    })
+                if self._conversion_task_exists(job_id) or job_path.exists():
+                    raise HTTPException(status_code=409, detail={
+                        "code": "CONVERSION_REQUEST_NOT_CLOSABLE",
+                        "message": "存在未确认的转换准备证据或任务，不能解除原申请",
+                    })
+                if self._project_conversion_admission_rows(project_id, job_id):
+                    raise HTTPException(status_code=409, detail={
+                        "code": "CONVERSION_REQUEST_NOT_CLOSABLE",
+                        "message": "存在转换受理预约证据，不能解除原申请",
+                    })
+                record = {
+                    "schema": "conversion-request-closure-v1",
+                    "project_id": project_id,
+                    "request_id": request_id,
+                    "job_id": job_id,
+                    "request_identity": request_identity,
+                    "source_id": str(payload.source_id or ""),
+                    "target": str(payload.target or ""),
+                    "resource_id": str(payload.resource_id or ""),
+                    "actor_id": actor_id,
+                    "closed_at": self.dependencies.now_iso(),
+                }
+                self._write_conversion_record(project_id, "request-closures", job_id, record)
+                return {"ok": True, "state": "closed", "closed": True, "idempotent": False}
+        except Timeout as error:
+            raise PlatformError(
+                code="CONVERSION_CREATE_IN_PROGRESS", status_code=409,
+                message="相同转换申请正在处理，请稍后按原请求核验",
+                detail=request_id, solution="请保留原请求 ID，不要更换编号。",
             ) from error
 
     def _deploy_request_job_id(self, project_id: str, request_id: str) -> str:
@@ -2118,12 +2537,44 @@ class ConversionManagementService:
         self.dependencies.get_project(project_id)
         job_id = self._deploy_request_job_id(project_id, request_id)
         path = self._deploy_job_dir(project_id, job_id)
-        if (path / "job.json").exists():
+        closure = self._read_conversion_record(project_id, "request-closures", job_id)
+        if closure["state"] == "corrupt":
+            raise HTTPException(status_code=409, detail={
+                "code": "CONVERSION_REQUEST_CLOSURE_CORRUPT",
+                "message": "转换申请关闭记录损坏，需核对原请求",
+            })
+        has_job = (path / "job.json").exists()
+        if closure["state"] == "valid" and has_job:
+            raise HTTPException(status_code=409, detail={
+                "code": "CONVERSION_REQUEST_EVIDENCE_CONFLICT",
+                "message": "转换任务记录与关闭记录同时存在，需核对原请求",
+            })
+        if has_job:
             job = self.dependencies.read_json(path / "job.json", {})
-            if job.get("project_id") == project_id and job.get("request_id") == request_id:
+            if (isinstance(job, Mapping) and job.get("project_id") == project_id
+                    and job.get("request_id") == request_id):
                 return {"ok": True, "found": True, "pending": False,
                         "job": self._read_deploy_job(project_id, job_id)}
             raise HTTPException(status_code=409, detail="转换请求 ID 状态冲突")
+        if closure["state"] == "valid":
+            value = closure["value"]
+            if (value.get("project_id") != project_id or value.get("request_id") != request_id
+                    or value.get("job_id") != job_id):
+                raise HTTPException(status_code=409, detail={
+                    "code": "CONVERSION_REQUEST_IDENTITY_CONFLICT",
+                    "message": "转换申请关闭记录身份不一致",
+                })
+            if self._conversion_task_exists(job_id) or path.exists():
+                raise HTTPException(status_code=409, detail={
+                    "code": "CONVERSION_REQUEST_EVIDENCE_CONFLICT",
+                    "message": "转换关闭记录与任务或准备目录同时存在，需核对原请求",
+                })
+            return {"ok": True, "found": False, "pending": False, "closed": True}
+        if self._conversion_task_exists(job_id):
+            raise HTTPException(status_code=409, detail={
+                "code": "CONVERSION_REQUEST_EVIDENCE_CONFLICT",
+                "message": "转换请求存在任务记录但缺少正式任务回执，需核对原请求",
+            })
         # A submitted HTTP request may still be preparing input files before its
         # first job receipt. No-result alone is never permission to use a new ID.
         return {"ok": True, "found": False, "pending": path.exists()}
@@ -2299,7 +2750,18 @@ class ConversionManagementService:
                     params["input_height"] = defaults["input_height"]
                     params["input_width"] = defaults["input_width"]
                 if not str(params.get("input_size") or "").strip():
-                    params["input_size"] = defaults["input_size"]
+                    if str(payload.target or "").lower() == "cambricon":
+                        from platform_core.detect_contract import SUPPORTED_EXTENTS
+                        raw_default = defaults.get("input_size")
+                        inherited = (raw_default if type(raw_default) is int and raw_default in SUPPORTED_EXTENTS
+                                     else raw_default[0] if (isinstance(raw_default, (list, tuple))
+                                                             and len(raw_default) == 2
+                                                             and raw_default[0] == raw_default[1]
+                                                             and type(raw_default[0]) is int
+                                                             and raw_default[0] in SUPPORTED_EXTENTS) else None)
+                        params["input_size"] = inherited if inherited is not None else 640
+                    else:
+                        params["input_size"] = defaults["input_size"]
                 if not str(params.get("precision") or "").strip():
                     inherited = defaults.get("training_precision") or "fp16"
                     if str(payload.target or "").lower() == "rockchip":
