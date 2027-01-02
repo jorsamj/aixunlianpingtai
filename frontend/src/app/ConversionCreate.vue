@@ -31,6 +31,14 @@ const legacyCheck=ref<'idle'|'checking'|'found'|'unresolved'|'invalid'>('idle');
 const legacyJob=ref<any>(null),legacyMessage=ref('');
 interface PendingConversion {requestId:string;payload:ConversionJobRequest;createdAt:number;phase?:'registering'|'registered'|'creating'|'legacy'}
 const pending=ref<PendingConversion|null>(readPending()),verifying=ref(false),retrying=ref(false),closing=ref(false);
+const pendingCreatedJob=ref<any>(null);
+const pendingCreatedJobVisible=computed(()=>!!pendingCreatedJob.value?.id&&!!pending.value&&
+  pendingCreatedJob.value.request_id===pending.value.requestId);
+function viewPendingCreatedJob(){
+  const job=pendingCreatedJob.value;
+  if(!pendingCreatedJobVisible.value||!job?.id)return;
+  void router.push(detailLocation(job));
+}
 const query=(name:string)=>typeof route.query[name]==='string'?String(route.query[name]):'';
 const algorithmId=props.sourceAlgorithm||query('algorithm'),versionId=props.sourceVersion||query('version');
 onBeforeUnmount(()=>{
@@ -92,6 +100,11 @@ function samePending(left:PendingConversion|null,right:PendingConversion|null){
 function pendingCurrent(value:PendingConversion){
   const stored=readPersistedPendingState();
   return samePending(pending.value,value)&&stored.state==='valid'&&samePending(stored.value,value);
+}
+function receiptReplaced(value:PendingConversion){
+  if(!samePending(pending.value,value))return true;
+  const stored=readPersistedPendingState();
+  return stored.state==='valid'&&!samePending(stored.value,value);
 }
 function savePending(body:ConversionJobRequest,phase:PendingConversion['phase']='registering'){
   const existing=readPersistedPendingState();
@@ -711,19 +724,58 @@ function validateRecoveryResponse(value:any,requestId:string,payload:ConversionJ
   return value;
 }
 function anyMutationBusy(){return submitting.value||verifying.value||retrying.value||closing.value}
+const EVIDENCE_CONFLICT_CODES=new Set([
+  'CONVERSION_REQUEST_REGISTRATION_CORRUPT',
+  'CONVERSION_REQUEST_EVIDENCE_CONFLICT',
+  'CONVERSION_REQUEST_CLOSURE_CORRUPT',
+  'CONVERSION_REQUEST_IDENTITY_CONFLICT',
+]);
+function handleCreatedOutcome(value:PendingConversion,job:any){
+  const memorySame=samePending(pending.value,value);
+  const cleared=pendingCurrent(value)?clearPending(value):false;
+  if(cleared){pendingCreatedJob.value=null;return true}
+  if(memorySame){
+    pendingCreatedJob.value=job;
+    error.value=`服务器已创建原转换任务 ${job.id}，但本地回执清理失败或本地状态无法确认；已保留原任务身份，不会重复创建，请核对本地回执。`;
+    notice.value='';
+  }else{
+    notice.value='原转换任务已创建，但当前回执已变化；未覆盖或清除当前申请，请重新核对。';
+    error.value='';
+  }
+  return false;
+}
+function handleClosedOutcome(value:PendingConversion){
+  const memorySame=samePending(pending.value,value);
+  const cleared=pendingCurrent(value)?clearPending(value):false;
+  if(cleared){
+    confirmed.value=false;pendingCreatedJob.value=null;
+    notice.value='原申请已解除，请重新选择资源并确认参数。';error.value='';
+    return true;
+  }
+  if(memorySame){
+    error.value='服务器已解除原申请，但本地回执清理失败或本地状态无法确认；已保留原回执，请重新核对。';
+    notice.value='';
+  }else{
+    notice.value='服务器状态已变化，但当前回执已被替换；未清除或覆盖当前申请。';
+    error.value='';
+  }
+  return false;
+}
 async function ensureRegistered(value:PendingConversion,signal:AbortSignal){
   if(!value.phase||value.phase==='legacy'){
     notice.value='历史转换回执仅支持只读核对，不能补登记或重试创建。';
-    return false;
+    return '';
   }
-  if(value.phase==='registered'||value.phase==='creating')return true;
-  if(value.phase!=='registering')return false;
+  if(value.phase==='registered'||value.phase==='creating')return 'already';
+  if(value.phase!=='registering')return '';
   const registered=await registerConversionRequest(projectId,value.payload,signal);
-  if(controller.signal.aborted)return false;
-  if(!pendingCurrent(value)){notice.value='当前申请已变化，请重新核对待处理任务。';return false}
+  if(controller.signal.aborted)return '';
+  await verifySession(signal);
+  if(controller.signal.aborted)return '';
+  if(!pendingCurrent(value)){notice.value='当前申请已变化，请重新核对待处理任务。';return ''}
   if(!updatePendingPhase(value,'registered'))throw new Error('转换申请登记已完成，但本地回执更新失败，请核对原申请。');
   if(registered.request_identity&&value.payload.request_id!==value.requestId)throw new Error('转换申请登记身份不一致');
-  return true;
+  return 'registered';
 }
 async function closePending(){
   const value=pending.value;
@@ -739,21 +791,20 @@ async function closePending(){
     if(!pendingCurrent(value)){notice.value='当前申请已变化，请重新核对待处理任务。';return ''}
     const result=await closeConversionRequest(projectId,value.requestId,value.payload,signal);
     if(controller.signal.aborted)return '';
-    if(!pendingCurrent(value)){notice.value='当前申请已变化，请重新核对待处理任务。';return ''}
+    if(receiptReplaced(value)){notice.value='当前申请已变化，请重新核对待处理任务。';return ''}
     if(result.state==='closed'&&result.closed===true){
-      clearPending(value);
-      confirmed.value=false;
-      notice.value='原申请已解除，请重新选择资源并确认参数。';
-      return 'closed';
+      return handleClosedOutcome(value)?'closed':'cleanup_failed';
     }
     if(result.state==='created'&&result.job?.id){
       if(!validRecoveryJob(result.job,value.requestId,value.payload))throw new Error('原转换任务身份与申请不一致');
       await verifySession(signal);
       if(controller.signal.aborted)return '';
-      if(!pendingCurrent(value)){notice.value='当前申请已变化，请重新核对待处理任务。';return ''}
-      clearPending(value);
-      await router.push(detailLocation(result.job));
-      return 'created';
+      if(receiptReplaced(value)){notice.value='当前申请已变化，请重新核对待处理任务。';return ''}
+      if(handleCreatedOutcome(value,result.job)){
+        await router.push(detailLocation(result.job));
+        return 'created';
+      }
+      return 'cleanup_failed';
     }
     throw new Error('转换申请关闭响应身份不完整');
   }catch(cause){
@@ -767,8 +818,13 @@ async function resolveRejectedCreate(value:PendingConversion,cause:unknown){
     notice.value='相同转换请求正在创建：请按原请求 ID 核验结果，不要换用新的请求 ID 重复提交。';
     return;
   }
+  if(EVIDENCE_CONFLICT_CODES.has(code)){
+    error.value=`转换申请证据待核对：${browseError(cause)}。已保留原申请与证据，不会自动解除或重建。`;
+    notice.value='';
+    return;
+  }
   if(code==='CONVERSION_REQUEST_CLOSED'){
-    if(pendingCurrent(value)){clearPending(value);confirmed.value=false;notice.value='原申请已解除，请重新选择资源并确认参数。'}
+    handleClosedOutcome(value);
     return;
   }
   if(status===401||!isRejectedResponse(status)){
@@ -782,13 +838,12 @@ async function resolveRejectedCreate(value:PendingConversion,cause:unknown){
     const signal=mutationController?.signal||new AbortController().signal;
     if(!pendingCurrent(value))return;
     const result=await closeConversionRequest(projectId,value.requestId,value.payload,signal);
-    if(controller.signal.aborted||!pendingCurrent(value))return;
+    if(controller.signal.aborted||receiptReplaced(value))return;
     if(result.state==='closed'){
-      clearPending(value);confirmed.value=false;
-      notice.value='原申请已解除，请重新选择资源并确认参数。';
+      handleClosedOutcome(value);
     }else if(result.state==='created'&&result.job?.id){
       if(!validRecoveryJob(result.job,value.requestId,value.payload))throw new Error('原转换任务身份与申请不一致');
-      clearPending(value);await router.push(detailLocation(result.job));
+      if(handleCreatedOutcome(value,result.job))await router.push(detailLocation(result.job));
     }
   }catch(closeCause){
     if(!controller.signal.aborted)notice.value=`原申请尚未解除：${browseError(closeCause)}。请保留原请求并核对或手动解除。`;
@@ -803,25 +858,23 @@ async function verifyPending(){
     await verifySession(signal);
     if(!pendingCurrent(value)){notice.value='当前申请已变化，请重新核对待处理任务。';return}
     if(value.phase==='registering'){
-      await ensureRegistered(value,signal);
-      if(!controller.signal.aborted)notice.value='转换申请身份已登记；请按原请求核验或安全重试。';
+      const outcome=await ensureRegistered(value,signal);
+      if(!controller.signal.aborted&&outcome)notice.value='转换申请身份已登记；请按原请求核验或安全重试。';
       return;
     }
     const result=validateRecoveryResponse(
       await findConversionByRequest(projectId,value.requestId,signal),value.requestId,value.payload);
     if(controller.signal.aborted)return;
-    if(!pendingCurrent(value)){notice.value='当前申请已变化，请重新核对待处理任务。';return}
+    if(receiptReplaced(value)){notice.value='当前申请已变化，请重新核对待处理任务。';return}
     if(result.found){
       await verifySession(signal);
       if(controller.signal.aborted)return;
-      if(!pendingCurrent(value)){notice.value='当前申请已变化，请重新核对待处理任务。';return}
-      clearPending(value);
-      await router.push(detailLocation(result.job));
+      if(receiptReplaced(value)){notice.value='当前申请已变化，请重新核对待处理任务。';return}
+      if(handleCreatedOutcome(value,result.job))await router.push(detailLocation(result.job));
       return;
     }
     if(result.closed===true){
-      clearPending(value);confirmed.value=false;
-      notice.value='原申请已解除，请重新选择资源并确认参数。';
+      handleClosedOutcome(value);
       return;
     }
     notice.value=result.pending?'服务器正在准备该转换请求，请稍后继续核验。':'尚未查到原转换请求；可保留原请求 ID 继续核验，或按原请求安全重试。';
@@ -842,26 +895,30 @@ async function retryPending(){
     await verifySession(signal);
     if(controller.signal.aborted)return;
     if(!pendingCurrent(value)){notice.value='当前申请已变化，请重新核对待处理任务。';return}
-    if(!(await ensureRegistered(value,signal))||controller.signal.aborted)return;
-    if(!pendingCurrent(value)){notice.value='当前申请已变化，请重新核对待处理任务。';return}
+    const registration=await ensureRegistered(value,signal);
+    if(!registration||controller.signal.aborted)return;
     if(!pendingCurrent(value)){notice.value='当前申请已变化，请重新核对待处理任务。';return}
     const job=await createConversionJob(projectId,value.payload,signal);
     if(controller.signal.aborted)return;
-    if(!pendingCurrent(value)){notice.value='当前申请已变化，请重新核对待处理任务。';return}
+    if(receiptReplaced(value)){notice.value='当前申请已变化，请重新核对待处理任务。';return}
     try{await verifySession(signal);}catch(cause){
       if(controller.signal.aborted)return;
       error.value=`${browseError(cause)}。已收到原任务回执，请重新登录后从转换记录核对原任务。`;
       return;
     }
     if(controller.signal.aborted)return;
-    if(!pendingCurrent(value)){notice.value='当前申请已变化，请重新核对待处理任务。';return}
-    clearPending(value);
-    await router.push(detailLocation(job));
+    if(receiptReplaced(value)){notice.value='当前申请已变化，请重新核对待处理任务。';return}
+    if(handleCreatedOutcome(value,job))await router.push(detailLocation(job));
   }catch(cause){
     if(controller.signal.aborted)return;
     const code=responseCode(cause);
+    if(EVIDENCE_CONFLICT_CODES.has(code)){
+      error.value=`转换申请证据待核对：${browseError(cause)}。已保留原申请与证据，不会自动解除或重建。`;
+      notice.value='';
+      return;
+    }
     if(code==='CONVERSION_REQUEST_CLOSED'){
-      if(pendingCurrent(value)){clearPending(value);confirmed.value=false;notice.value='原申请已解除，请重新选择资源并确认参数。'}
+      handleClosedOutcome(value);
       return;
     }
     notice.value=`原请求仍未确认：${browseError(cause)}。已保留原请求 ID。`;
@@ -894,16 +951,15 @@ async function submit(){
     if(!updatePendingPhase(saved,'creating'))throw new Error('转换申请状态更新失败，请核对原申请。');
     const job=await createConversionJob(projectId,body,signal);
     if(controller.signal.aborted)return;
-    if(!pendingCurrent(creating)){notice.value='当前申请已变化，请重新核对待处理任务。';return}
+    if(receiptReplaced(creating)){notice.value='当前申请已变化，请重新核对待处理任务。';return}
     try{await verifySession(signal);}catch(cause){
       if(controller.signal.aborted)return;
       error.value=`${browseError(cause)}。已收到原任务回执，请重新登录后从转换记录核对原任务。`;
       return;
     }
     if(controller.signal.aborted)return;
-    if(!pendingCurrent(creating)){notice.value='当前申请已变化，请重新核对待处理任务。';return}
-    clearPending(creating);
-    await router.push(detailLocation(job));
+    if(receiptReplaced(creating)){notice.value='当前申请已变化，请重新核对待处理任务。';return}
+    if(handleCreatedOutcome(creating,job))await router.push(detailLocation(job));
   }catch(cause){
     if(controller.signal.aborted)return;
     const currentPending=pending.value as PendingConversion|null;
@@ -1004,6 +1060,7 @@ watch(targetId,()=>{vendorId.value='';chipId.value='';resourceId.value='';precis
 watch(vendorId,()=>{chipId.value='';precision.value='';precisionEdited.value=false;confirmed.value=false;resetAdvanced()});
 watch(chipId,()=>{precision.value='';precisionEdited.value=false;confirmed.value=false});
 watch(sourceId,()=>{precision.value='';precisionEdited.value=false;inputSize.value='';inputSizeEdited.value=false;confirmed.value=false;contract.value=null;resetParameterDisplay()});
+watch(()=>pending.value?.requestId??'',id=>{if(pendingCreatedJob.value&&(!id||pendingCreatedJob.value.request_id!==id))pendingCreatedJob.value=null});
 watch([cambriconChoices,vendorId,chipId,resourceId],()=>{
   if(cambriconChoices.value.length!==1)return;
   const [recommendation]=cambriconChoices.value;
@@ -1040,6 +1097,7 @@ watch(formSignature,scheduleResolve);
      <el-button size="small" :loading="verifying" :disabled="anyMutationBusy()&&!verifying" @click="verifyPending">{{ pending.phase==='registering'?'核验申请身份':'核验原请求' }}</el-button>
      <el-button v-if="pending.phase!=='legacy'" size="small" :loading="retrying" :disabled="anyMutationBusy()&&!retrying" @click="retryPending">按原请求安全重试</el-button>
      <el-button v-if="pending.phase&&!['legacy','registering'].includes(pending.phase)" size="small" type="warning" plain :loading="closing" :disabled="anyMutationBusy()&&!closing" @click="closePending">解除原申请</el-button>
+     <el-button v-if="pendingCreatedJobVisible" size="small" type="primary" plain @click="viewPendingCreatedJob">查看已创建任务</el-button>
     </div>
    </section>
    <el-alert v-if="journalError" :title="journalError" type="warning" :closable="false"/>

@@ -67,14 +67,14 @@ test('CL-R4-CONV registration failure never creates, identity verification and f
  expect(after).toBeNull();
 });
 
-async function simpleConversionRoutes(page:Page,options:{holdSession?:()=>Promise<void>;holdRegister?:()=>Promise<void>;holdCreate?:()=>Promise<void>;holdClose?:()=>Promise<void>}={}){
+async function simpleConversionRoutes(page:Page,options:{holdSession?:()=>Promise<void>;holdRegister?:()=>Promise<void>;holdCreate?:()=>Promise<void>;holdClose?:()=>Promise<void>;lookupJob?:(requestId:string)=>any;createdJobs?:Record<string,any>;provider?:()=>string;createErrorCode?:()=>string}={}){
  const root='/api/v39/projects/p/deploy',sourceId='version::a::v1';
  const counts={register:0,create:0,close:0,lookup:0},requests:any[]=[];
  await page.route('**/api/**',async route=>{
   const request=route.request(),path=new URL(request.url()).pathname,method=request.method();
   if(path==='/api/auth/session'){
    if(options.holdSession)await options.holdSession();
-   return route.fulfill({json:{authenticated:true,provider:'local',user:{username:'operator'}}});
+   return route.fulfill({json:{authenticated:true,provider:options.provider?.()??'local',user:{username:'operator'}}});
   }
   if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
   if(path==='/api/v39/deploy/catalog')return route.fulfill({json:{templates:[],vendors:[],chips:[],chip_capabilities:{}}});
@@ -89,16 +89,27 @@ async function simpleConversionRoutes(page:Page,options:{holdSession?:()=>Promis
   }
   if(path===root+'/jobs'&&method==='POST'){
    counts.create++;requests.push(request.postDataJSON());
+   const rejection=options.createErrorCode?.();
+   if(rejection)return route.fulfill({status:409,json:{detail:{code:rejection,message:'证据状态冲突'}}});
    if(options.holdCreate)await options.holdCreate();
    const body=request.postDataJSON();
-   return route.fulfill({json:{ok:true,job:{id:'job-'+body.request_id.slice(-6),project_id:'p',source_id:sourceId,request_id:body.request_id,target:'onnx',resource_id:'onnx',status:'queued',stage:'等待启动',progress:0,source_trace:{algorithm_id:'a',version_id:'v1'}}}});
+   const job={id:'job-'+body.request_id.slice(-6),project_id:'p',source_id:sourceId,request_id:body.request_id,target:'onnx',resource_id:'onnx',requested_params:body.params||{},status:'queued',stage:'等待启动',progress:0,source_trace:{algorithm_id:'a',version_id:'v1'}};
+   options.createdJobs=options.createdJobs||{};
+   options.createdJobs[body.request_id]=job;
+   return route.fulfill({json:{ok:true,job}});
   }
   if(path.includes('/jobs/by-request/')&&path.endsWith('/close')&&method==='POST'){
    counts.close++;requests.push(request.postDataJSON());
    if(options.holdClose)await options.holdClose();
    return route.fulfill({json:{ok:true,state:'closed',closed:true,idempotent:false}});
   }
-  if(path.startsWith(root+'/jobs/by-request/')){counts.lookup++;return route.fulfill({json:{ok:true,found:false,pending:false}})}
+  if(path.startsWith(root+'/jobs/by-request/')){
+   counts.lookup++;
+   const requestId=decodeURIComponent(path.split('/').slice(-1)[0]);
+   const job=options.lookupJob?.(requestId);
+   if(job)return route.fulfill({json:{ok:true,found:true,pending:false,job}});
+   return route.fulfill({json:{ok:true,found:false,pending:false}});
+  }
   if(path===root+'/jobs/'+path.split('/').at(-1))return route.fulfill({json:{id:path.split('/').at(-1),project_id:'p',source_id:sourceId,target:'onnx',resource_id:'onnx',status:'queued',stage:'等待启动',progress:0}});
   return route.fulfill({status:404,json:{detail:'unexpected '+path}});
  });
@@ -193,6 +204,64 @@ test('CL-R4-CONV A/B replacement during create and close responses preserves B',
  await expect(page.getByText(/当前申请已变化/)).toBeVisible();
  await expect(readPendingRaw(page)).resolves.toBe(JSON.stringify(receiptB));
  expect(routes2.counts.create).toBe(0);
+});
+
+test('CL-R4-CONV retry re-registration re-verifies session and context before any create POST',async({page})=>{
+ await assets(page);
+ let provider='local',holdRegister=false,releaseRegister!:()=>void,gate:Promise<void>|null=null,enteredResolve:null|(()=>void)=null;
+ const routes=await simpleConversionRoutes(page,{provider:()=>provider,
+  holdRegister:async()=>{if(holdRegister){enteredResolve?.();await gate}}});
+ const payload={source_id:'version::a::v1',target:'onnx',resource_id:'onnx',params:{},dataset_id:'default',calibration_split:'train',calibration_count:100,request_id:'conv_A_reregister_01'};
+ const receiptA={requestId:payload.request_id,payload,createdAt:Date.now(),phase:'registering'};
+ const receiptB={requestId:'conv_B_registered_9',payload:{...payload,request_id:'conv_B_registered_9'},createdAt:Date.now()+1,phase:'registered'};
+ const armGate=()=>{holdRegister=true;gate=new Promise<void>(resolve=>{releaseRegister=resolve});const entered=new Promise<void>(resolve=>{enteredResolve=resolve});return entered};
+ const disarm=()=>{holdRegister=false;enteredResolve=null};
+ await page.goto('/app/#/projects/p/conversions/new?algorithm=a&version=v1');
+ await writePendingRaw(page,receiptA);
+ // Account changes while re-registration network request is in flight.
+ await page.reload();
+ await expect(page.getByRole('button',{name:'按原请求安全重试',exact:true})).toBeVisible();
+ let entered=armGate();
+ await page.getByRole('button',{name:'按原请求安全重试',exact:true}).click();
+ await entered;
+ provider='changlian';releaseRegister();
+ await expect(page.getByText(/登录账号已变化/)).toBeVisible();
+ expect(routes.counts.register).toBe(1);expect(routes.counts.create).toBe(0);
+ await expect(readPendingRaw(page)).resolves.toBe(JSON.stringify(receiptA));
+ expect(page.url()).not.toContain('/conversions/job-');
+ // Project/component context changes (navigation unmounts) while re-registration is in flight.
+ provider='local';await page.reload();
+ await expect(page.getByRole('button',{name:'按原请求安全重试',exact:true})).toBeVisible();
+ entered=armGate();
+ await page.getByRole('button',{name:'按原请求安全重试',exact:true}).click();
+ await entered;
+ await page.goto('/app/#/projects/p/algorithms');
+ releaseRegister();
+ await page.evaluate(()=>new Promise<void>(resolve=>setTimeout(resolve,80)));
+ expect(routes.counts.create).toBe(0);
+ await page.goto('/app/#/projects/p/conversions/new?algorithm=a&version=v1');
+ await expect(readPendingRaw(page)).resolves.toBe(JSON.stringify(receiptA));
+ // Receipt replaced by B while re-registration is in flight.
+ await page.reload();
+ await expect(page.getByRole('button',{name:'按原请求安全重试',exact:true})).toBeVisible();
+ entered=armGate();
+ await page.getByRole('button',{name:'按原请求安全重试',exact:true}).click();
+ await entered;
+ await writePendingRaw(page,receiptB);
+ releaseRegister();
+ await expect(page.getByText(/当前申请已变化/)).toBeVisible();
+ expect(routes.counts.create).toBe(0);
+ await expect(readPendingRaw(page)).resolves.toBe(JSON.stringify(receiptB));
+ // Normal re-registration and create success.
+ disarm();
+ await writePendingRaw(page,receiptA);
+ await page.reload();
+ await expect(page.getByRole('button',{name:'按原请求安全重试',exact:true})).toBeVisible();
+ const beforeCreate=routes.counts.create;
+ await page.getByRole('button',{name:'按原请求安全重试',exact:true}).click();
+ await expect.poll(()=>routes.counts.create).toBe(beforeCreate+1);
+ await expect(page).toHaveURL(/\/conversions\/job-/);
+ await expect(readPendingRaw(page)).resolves.toBeNull();
 });
 
 test('CL-R4-CONV-07 conversion detail shows real timing boundaries and numeric evidence states',async({page})=>{
@@ -438,6 +507,91 @@ test('CL-R4-CONV-06 Cambricon exposes distinct MLU370 models and keeps each mode
  await page.getByRole('button',{name:'创建转换任务',exact:true}).click();
  await expect.poll(()=>created.length).toBe(1);
  expect(created[0]).toMatchObject({target:'cambricon',resource_id:'res-x4',params:{local_vendor_id:'cam',local_chip_id:'x4'}});
+});
+
+test('CL-R4-CONV cleanup failure keeps created task identity, does not navigate or repeat POST, and recovers by verification',async({page})=>{
+ await assets(page);
+ const createdJobs:Record<string,any>={};
+ const routes=await simpleConversionRoutes(page,{createdJobs,lookupJob:id=>createdJobs[id]});
+ await page.goto('/app/#/projects/p/conversions/new?algorithm=a&version=v1');
+ await page.getByRole('combobox',{name:'转换资源',exact:true}).click();
+ await page.getByRole('option',{name:/ONNX CPU 导出/}).click();
+ await expect(page.getByText('配置通过',{exact:true})).toBeVisible();
+ await page.locator('label.el-checkbox').filter({hasText:'我已核对源模型'}).click();
+ const key=await page.evaluate(()=>{const original=Storage.prototype.removeItem;Storage.prototype.removeItem=function(){throw new Error('storage blocked')};window.__clr4OriginalRemove=original;return null});
+ await page.getByRole('button',{name:'创建转换任务',exact:true}).click();
+ await expect(page.getByText(/服务器已创建原转换任务/)).toBeVisible();
+ await expect(page.getByText(/本地回执清理失败/)).toBeVisible();
+ await expect(page.getByRole('button',{name:'查看已创建任务',exact:true})).toBeVisible();
+ expect(routes.counts.create).toBe(1);
+ expect(page.url()).not.toContain('/conversions/job-');
+ expect(await readPendingRaw(page)).not.toBeNull();
+ // Restore storage and perform a read-only verification: existing task identity is reused and clears locally.
+ await page.evaluate(()=>{Storage.prototype.removeItem=window.__clr4OriginalRemove});
+ await page.getByRole('button',{name:'核验原请求',exact:true}).click();
+ await expect(page).toHaveURL(/\/conversions\/job-/);
+ expect(routes.counts.create).toBe(1);
+ await expect(readPendingRaw(page)).resolves.toBeNull();
+});
+
+test('CL-R4-CONV closed cleanup failure reports partial result, and evidence conflict codes never auto-close',async({page})=>{
+ await assets(page);
+ const routes=await simpleConversionRoutes(page);
+ const receiptRaw=JSON.stringify({requestId:'conv_A_close_fail',payload:{source_id:'version::a::v1',target:'onnx',resource_id:'onnx',params:{},dataset_id:'default',calibration_split:'train',calibration_count:100,request_id:'conv_A_close_fail'},createdAt:Date.now(),phase:'registered'});
+ await page.goto('/app/#/projects/p/conversions/new?algorithm=a&version=v1');
+ await page.evaluate(([key,raw])=>sessionStorage.setItem('native-conversion-pending:'+key,raw as string),[storageKey,receiptRaw]);
+ await page.reload();
+ await expect(page.getByRole('button',{name:'解除原申请',exact:true})).toBeVisible();
+ // removeItem leaving old value in place -> clearPending fails closed.
+ await page.evaluate(()=>{const original=Storage.prototype.removeItem;Storage.prototype.removeItem=function(){/* no-op */};window.__clr4OriginalRemove=original});
+ await page.getByRole('button',{name:'解除原申请',exact:true}).click();
+ await expect(page.getByText(/服务器已解除原申请，但本地回执清理失败/)).toBeVisible();
+ await expect(page.getByRole('button',{name:'解除原申请',exact:true})).toBeVisible();
+ expect(routes.counts.close).toBe(1);
+ expect(await readPendingRaw(page)).toBe(receiptRaw);
+ await page.evaluate(()=>{Storage.prototype.removeItem=window.__clr4OriginalRemove});
+ await page.reload();
+ await expect(page.getByRole('button',{name:'解除原申请',exact:true})).toBeVisible();
+ // Rejecting create with evidence-conflict codes must not call close automatically.
+ await page.unroute('**/api/**');
+ const conflict=await simpleConversionRoutes(page,{createErrorCode:()=>'CONVERSION_REQUEST_REGISTRATION_CORRUPT'});
+ await page.evaluate(key=>sessionStorage.removeItem('native-conversion-pending:'+key),storageKey);
+ await page.reload();
+ await page.getByRole('combobox',{name:'转换资源',exact:true}).click();
+ await page.getByRole('option',{name:/ONNX CPU 导出/}).click();
+ await expect(page.getByText('配置通过',{exact:true})).toBeVisible();
+ await page.locator('label.el-checkbox').filter({hasText:'我已核对源模型'}).click();
+ await page.getByRole('button',{name:'创建转换任务',exact:true}).click();
+ await expect(page.getByText(/转换申请证据待核对/)).toBeVisible();
+ expect(conflict.counts.create).toBe(1);
+ expect(conflict.counts.close).toBe(0);
+ expect(await readPendingRaw(page)).not.toBeNull();
+ // Storage read failure is not treated as absent: close is not sent and evidence remains.
+ await page.unroute('**/api/**');
+ const unreadable=await simpleConversionRoutes(page);
+ await page.evaluate(([key,raw])=>sessionStorage.setItem('native-conversion-pending:'+key,raw as string),[storageKey,receiptRaw]);
+ await page.reload();
+ await expect(page.getByRole('button',{name:'解除原申请',exact:true})).toBeVisible();
+ await page.evaluate(()=>{const original=Storage.prototype.getItem;Storage.prototype.getItem=function(){throw new Error('read blocked')};window.__clr4OriginalGet=original});
+ await page.getByRole('button',{name:'解除原申请',exact:true}).click();
+ await expect(page.getByText(/当前申请已变化/)).toBeVisible();
+ expect(unreadable.counts.close).toBe(0);
+ await page.evaluate(()=>{Storage.prototype.getItem=window.__clr4OriginalGet});
+ expect(await readPendingRaw(page)).toBe(receiptRaw);
+ // Storage corrupt while close is in flight: response cannot clear/overwrite corrupted record or claim unlocked.
+ await page.unroute('**/api/**');
+ let releaseClose!:()=>void;const closeGate=new Promise<void>(resolve=>{releaseClose=resolve});
+ let holdClose=true;
+ const corrupt=await simpleConversionRoutes(page,{holdClose:async()=>{if(holdClose)await closeGate}});
+ await page.reload();
+ await expect(page.getByRole('button',{name:'解除原申请',exact:true})).toBeVisible();
+ await page.getByRole('button',{name:'解除原申请',exact:true}).click();
+ await expect.poll(()=>corrupt.counts.close).toBe(1);
+ await page.evaluate(key=>sessionStorage.setItem('native-conversion-pending:'+key,'{broken'),storageKey);
+ holdClose=false;releaseClose();
+ await expect(page.getByText(/服务器已解除原申请，但本地回执清理失败/)).toBeVisible();
+ expect(await readPendingRaw(page)).toBe('{broken');
+ expect(page.getByText('原申请已解除，请重新选择资源并确认参数。',{exact:true})).toHaveCount(0);
 });
 
 test('CL-R4-CONV-03/04 params full count long redacted values and seven blocked sources in real Chrome',async({page})=>{
