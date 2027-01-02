@@ -131,22 +131,30 @@ test('R2 material library: formal positive/negative tabs, multi-label, detail ta
   await page.screenshot({path: info.outputPath('experience-r2-material-compact-business-status-1440x900.png'), animations: 'disabled'});
   await page.getByRole('button', {name: '标准', exact: true}).click();
   await expect(page.getByRole('button', {name: '标准', exact: true})).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.getByRole('tab', {name: '全部素材', exact: true})).toBeVisible();
-  for (const name of ['正样本', '负样本', '待标注', '待审核', '已标注', '未检查', '已处理']) {
+  const outerNav = page.getByRole('navigation', {name: '素材库样本分类'});
+  await expect(outerNav.getByRole('link', {name: '正样本', exact: true})).toBeVisible();
+  await expect(outerNav.getByRole('link', {name: '负样本', exact: true})).toBeVisible();
+  await expect(page.locator('.material-scope-bar')).toContainText('当前范围：全部素材');
+  for (const name of ['全部', '待标注', '待审核', '已标注', '未检查', '已处理']) {
     await expect(page.getByRole('tab', {name, exact: true})).toBeVisible();
   }
+  await expect(page.getByRole('tab', {name: '正样本', exact: true})).toHaveCount(0);
+  await expect(page.getByRole('tab', {name: '负样本', exact: true})).toHaveCount(0);
   const headerActions = page.locator('.material-library > .material-library-heading .material-top-actions');
   await expect(headerActions.getByRole('button', {name: '上传素材', exact: true})).toBeVisible();
   await expect(headerActions.getByRole('button', {name: '更多操作', exact: true})).toBeVisible();
   await expect.poll(() => page.locator('.material-card .media-scroll').first().getAttribute('aria-busy')).toBe('false');
-  await page.screenshot({path: info.outputPath('experience-r2-material-eight-tabs-1440x900.png'), animations: 'disabled'});
+  await page.screenshot({path: info.outputPath('experience-r2-material-six-tabs-1440x900.png'), animations: 'disabled'});
 
   const positiveRead = page.waitForResponse(response => {
     const url = new URL(response.url());
     return response.ok() && url.pathname === base && url.searchParams.get('sample_kind') === 'positive';
   });
-  await page.getByRole('tab', {name: '正样本', exact: true}).click();
+  await outerNav.getByRole('link', {name: '正样本', exact: true}).click();
   expect((await positiveRead).ok()).toBe(true);
+  await expect(page.locator('.material-scope-bar')).toContainText('当前范围：正样本');
+  for (const name of ['全部', '未检查', '已处理']) await expect(page.getByRole('tab', {name, exact: true})).toBeVisible();
+  await expect(page.getByRole('tab', {name: '待标注', exact: true})).toHaveCount(0);
   await expect(page.locator('.material-card')).toHaveCount(2);
   await expect(page.locator('.material-card')).toContainText(['positive-part.png', 'positive-bolt.png']);
   await expect(page.locator('.material-card')).not.toContainText(['confirmed-negative.png', 'unannotated.png']);
@@ -166,32 +174,34 @@ test('R2 material library: formal positive/negative tabs, multi-label, detail ta
   await expect(page.locator('.selection-count')).toContainText('已选 2 张');
   await page.getByRole('button', {name: '清除选择', exact: true}).click();
 
+  await outerNav.getByRole('link', {name: '负样本', exact: true}).click();
+  await expect(page).toHaveURL(/\/materials\/negative-pool/);
+  await expect(outerNav.getByRole('link', {name: '负样本', exact: true})).toHaveAttribute('aria-current', 'page');
   const negativeRead = page.waitForResponse(response => {
     const url = new URL(response.url());
     return response.ok() && url.pathname === base && url.searchParams.get('sample_kind') === 'negative';
   });
-  await page.getByRole('tab', {name: '负样本', exact: true}).click();
+  await page.getByRole('link', {name: '全部已确认负样本', exact: true}).click();
   expect((await negativeRead).ok()).toBe(true);
+  await expect(page.locator('.material-scope-bar')).toContainText('当前范围：已确认负样本');
+  await expect(outerNav.getByRole('link', {name: '负样本', exact: true})).toHaveAttribute('aria-current', 'page');
   await expect(page.locator('.material-card')).toHaveCount(1);
   await expect(page.locator('.material-card')).toContainText('confirmed-negative.png');
   await expectCardBusinessFacts(page.locator('.material-card'), {status: '已确认无目标', boxes: '0 框'});
   await expectCardActionsAvailable(page, page.locator('.material-card'), 'confirmed-negative.png');
   await page.screenshot({path: info.outputPath('experience-r2-material-negative-filter-1440x900.png'), animations: 'disabled'});
 
-  const allRead = page.waitForResponse(response => {
-    const url = new URL(response.url());
-    return response.ok() && url.pathname === base && !url.searchParams.has('sample_kind');
-  });
-  await page.getByRole('tab', {name: '全部素材', exact: true}).click();
-  expect((await allRead).ok()).toBe(true);
+  await page.locator('.material-scope-bar').getByRole('button', {name: '查看全部素材', exact: true}).click();
+  await expect(page).toHaveURL(new RegExp(`/projects/${projectId}/materials$`));
+  await expect(page.locator('.material-scope-bar')).toContainText('当前范围：全部素材');
   await expect(page.locator('.material-card')).toHaveCount(4);
   await page.getByRole('button', {name: '筛选', exact: true}).click();
   const popover = page.locator('.filter-popover');
   await expect(popover).toBeVisible();
-  await popover.locator('.label-picker .el-select__wrapper').click();
-  await page.getByRole('option', {name: '零件', exact: true}).click();
-  await page.getByRole('option', {name: '螺栓', exact: true}).click();
-  await popover.locator('h3').click();
+  await popover.getByRole('button', {name: /^零件/}).click();
+  await expect(popover).toBeVisible();
+  await popover.getByRole('button', {name: /^螺栓/}).click();
+  await expect(popover).toBeVisible();
   await expect(popover.locator('.selected-label')).toHaveCount(2);
   await page.screenshot({path: info.outputPath('experience-r2-material-multi-label-filter-1440x900.png'), animations: 'disabled'});
   const filteredRead = page.waitForResponse(response => {
@@ -210,12 +220,8 @@ test('R2 material library: formal positive/negative tabs, multi-label, detail ta
   });
   await page.getByRole('button', {name: '移除筛选 标签：零件', exact: true}).click();
   expect((await clearPart).ok()).toBe(true);
-  const clearBolt = page.waitForResponse(response => {
-    const url = new URL(response.url());
-    return response.ok() && url.pathname === base && !url.searchParams.has('label');
-  });
   await page.getByRole('button', {name: '移除筛选 标签：螺栓', exact: true}).click();
-  expect((await clearBolt).ok()).toBe(true);
+  await expect(page).not.toHaveURL(/label=/);
   await expect(page.locator('.material-card')).toHaveCount(4);
   const card = page.locator('.material-card').filter({hasText: 'positive-part.png'});
   await card.hover();

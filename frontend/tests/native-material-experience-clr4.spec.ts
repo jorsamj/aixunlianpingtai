@@ -1,5 +1,6 @@
 import {expect,test,type Page,type Route} from '@playwright/test';
 import {resolve} from 'node:path';
+import {writeFileSync} from 'node:fs';
 
 const appRoot=resolve('../static/vue-app');
 const svg='<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="#e4e4e7"/></svg>';
@@ -137,6 +138,47 @@ test('formal material library and public pool reuse valid snapshots without netw
  await expect.poll(poolCount).toBeGreaterThan(1);
  await nav.getByRole('link',{name:'正样本',exact:true}).click();
  await expect.poll(mainCount).toBeGreaterThan(before);
+});
+
+test('records cold versus cached navigation request counts and content appearance timing',async({page})=>{
+ await appAssets(page);
+ const requests:URL[]=[];
+ await materialRoutes(page,{requests,delayFirst:()=>new Promise<void>(done=>setTimeout(done,300))});
+ const count=(path:string)=>requests.filter(url=>url.pathname===path).length;
+ let started=Date.now();
+ await page.goto('/app/#/projects/p/materials?sample_kind=positive');
+ await expect(page.getByText('all-1.png',{exact:true})).toBeVisible();
+ const firstPositiveMs=Date.now()-started;
+ const firstCounts={main:count('/api/v61/projects/p/materials'),counts:count('/api/v61/projects/p/materials/annotation-counts'),labels:count('/api/v12/projects/p/labels')};
+ const nav=page.getByRole('navigation',{name:'素材库样本分类'});
+ started=Date.now();
+ await nav.getByRole('link',{name:'负样本',exact:true}).click();
+ await expect(page.getByRole('heading',{name:'项目公共负样本池',exact:true})).toBeVisible();
+ const firstNegativeMs=Date.now()-started;
+ const firstPool=count('/api/v61/projects/p/negative-pool');
+ started=Date.now();
+ await nav.getByRole('link',{name:'正样本',exact:true}).click();
+ await expect(page.getByText('all-1.png',{exact:true})).toBeVisible();
+ const revisitPositiveMs=Date.now()-started;
+ const revisitCounts={main:count('/api/v61/projects/p/materials'),counts:count('/api/v61/projects/p/materials/annotation-counts'),labels:count('/api/v12/projects/p/labels')};
+ started=Date.now();
+ await nav.getByRole('link',{name:'负样本',exact:true}).click();
+ await expect(page.getByRole('heading',{name:'项目公共负样本池',exact:true})).toBeVisible();
+ const revisitNegativeMs=Date.now()-started;
+ expect(revisitCounts).toEqual(firstCounts);
+ expect(count('/api/v61/projects/p/negative-pool')).toBe(firstPool);
+ expect(firstPositiveMs).toBeGreaterThanOrEqual(280);
+ expect(revisitPositiveMs).toBeLessThan(firstPositiveMs);
+ expect(revisitPositiveMs).toBeLessThan(1000);
+ writeFileSync('../artifacts/test-runs/CL-R4-P5/cache-performance-after.json',JSON.stringify({
+  measuredAt:new Date().toISOString(),viewport:{width:1280,height:720},
+  scenarios:{
+   firstPositive:{initialMain:firstCounts.main,initialCounts:firstCounts.counts,initialLabels:firstCounts.labels,contentMs:firstPositiveMs,networkDelayMs:300},
+   firstNegative:{initialPool:firstPool,contentMs:firstNegativeMs},
+   revisitPositiveWithin30s:{newMain:revisitCounts.main-firstCounts.main,newCounts:revisitCounts.counts-firstCounts.counts,newLabels:revisitCounts.labels-firstCounts.labels,cumulativeMain:revisitCounts.main,cumulativeCounts:revisitCounts.counts,cumulativeLabels:revisitCounts.labels,contentMs:revisitPositiveMs},
+   revisitNegativeWithin30s:{newPool:count('/api/v61/projects/p/negative-pool')-firstPool,contentMs:revisitNegativeMs},
+  },
+ },null,2));
 });
 
 test('label multi-select stays open, supports search/remove/clear, and keeps draft isolated from immediate name search',async({page})=>{

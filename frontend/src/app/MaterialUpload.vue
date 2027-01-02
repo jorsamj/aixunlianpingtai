@@ -2,6 +2,7 @@
 import {computed,nextTick,onBeforeUnmount,onMounted,reactive,ref} from 'vue';
 import {onBeforeRouteLeave,useRoute,useRouter} from 'vue-router';
 import {request} from './http';
+import {invalidateReadSnapshots} from './workspace-read-cache';
 import {useWorkspace} from './main';
 import {confirmMaterialSelection,saveMaterialSelection} from './material-selection';
 import {storageSourcesUrl,type StorageSource} from './storage-management';
@@ -231,6 +232,7 @@ async function runUpload(rows:File[],options:ImageUppyUploadOptions){
           if(ticket!==generation||!alive())return;
           observe(event);
           if(event.type==='chunk-committed'){
+            invalidateReadSnapshots(['materials','negative-pool'],projectId);
             const response=event.response||{};
             if(response.batch_id)batchIds.value=[...new Set([...batchIds.value,String(response.batch_id)])];
             for(const row of response.failed||[]){

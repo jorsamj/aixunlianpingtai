@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {readSnapshot,type ReadSnapshot} from './workspace-read-cache';
+import {readSnapshot,refreshReadSnapshot,type ReadSnapshot} from './workspace-read-cache';
 import NegativeCategorySelect from '../components/NegativeCategorySelect.vue';
 import {ElMessageBox} from 'element-plus';
 import {computed,onBeforeUnmount,ref,watch} from 'vue';
@@ -114,6 +114,7 @@ watch([rows,selected],([pageRows,ids])=>{
 });
 const totalPages=ref(1);
 const pageCurrent=ref(false);
+const loadedFromCache=ref(false);
 const selectionNote=ref(presetSelectionProblem);
 const applied=ref<{query:string;categoryIds:string[];uncategorized:boolean;review:string}>({query:'',categoryIds:[],uncategorized:false,review:''});
 const currentFilter=()=>JSON.stringify([applied.value.query,[...applied.value.categoryIds].sort(),applied.value.uncategorized,applied.value.review]);
@@ -162,20 +163,23 @@ async function run(action:()=>Promise<void>){
  try{await action()}catch(cause){if(!controller.signal.aborted)error.value=(cause as Error).message}
  finally{busy.value=false}
 }
-async function fetchCategories(signal:AbortSignal=controller.signal){
+async function fetchCategories(signal:AbortSignal=controller.signal,force=false){
  categoryBusy.value=true;
  try{
   const snapshot:ReadSnapshot={projectId,group:'negative-pool',identity:'categories-catalog',ttlMs:30_000};
-  const loaded=await readSnapshot(snapshot,requestSignal=>request<{items?:Category[];category_revision?:string;category_operations_supported?:boolean}>(base+'/categories',{signal:requestSignal}).then(result=>{
+  const read=(requestSignal:AbortSignal)=>request<{items?:Category[];category_revision?:string;category_operations_supported?:boolean}>(base+'/categories',{signal:requestSignal}).then(result=>{
    if(!Array.isArray(result.items))throw new Error('负样本分类响应格式无效');
    return result;
-  }),signal);
-  const result=loaded.value;
+  });
+  const result=force?await refreshReadSnapshot(snapshot,read,signal):(await readSnapshot(snapshot,read,signal)).value;
   if(signal.aborted)return;
   categories.value=result.items||[];categoryError.value='';
   categoryRevision.value=result.category_operations_supported ? result.category_revision||'' : '';
  }catch(error){
-  if(!signal.aborted)categoryError.value=error instanceof Error?error.message:'分类读取失败';
+  if(!signal.aborted){
+   categoryError.value=error instanceof Error?error.message:'分类读取失败';
+   if((error as {httpStatus?:number}).httpStatus===403){categories.value=[];categoryRevision.value=''}
+  }
   throw error;
  }finally{if(!signal.aborted)categoryBusy.value=false}
 }
@@ -234,14 +238,14 @@ async function readRows(signal:AbortSignal,pageNumber:number,requestedSize:numbe
  const next=typeof result.has_next==='boolean'?result.has_next:(Number(result.total_pages)>0?serverPage<totalPages:serverPage*size<serverTotal);
  return {items:result.items,total:serverTotal,page:serverPage,pageSize:size,totalPages,hasNext:next,revision:poolRevision,revisionKey};
 }
-async function loadRows(signal:AbortSignal,pageNumber=page.value,requestedSize=pageSize.value){
+async function loadRows(signal:AbortSignal,pageNumber=page.value,requestedSize=pageSize.value,force=false){
  const filter=currentFilter();
  const snapshot:ReadSnapshot={projectId,group:'negative-pool',
   identity:JSON.stringify([filter,pageNumber,requestedSize]),ttlMs:30_000};
  const read=(requestSignal:AbortSignal)=>readRows(requestSignal,pageNumber,requestedSize);
  let hasStoredSelection=false;
  if(selectionKey&&!catalog.value)try{hasStoredSelection=sessionStorage.getItem(selectionKey+':'+filter)!==null}catch{hasStoredSelection=true}
- const requiresAuthority=catalog.value||initialSelectionPending||!!activeTransferId||selected.value.length>0||hasStoredSelection||!!selectionScope?.revision||confirmation.value!==null||!!pending.value||filteredRemovalOpen.value;
+ const requiresAuthority=force||catalog.value||initialSelectionPending||!!activeTransferId||selected.value.length>0||hasStoredSelection||!!selectionScope?.revision||confirmation.value!==null||!!pending.value||filteredRemovalOpen.value;
  const loadedResult=requiresAuthority?{value:await read(signal),source:'network' as const}:await readSnapshot(snapshot,read,signal);
  const value=loadedResult.value;const fromCache=loadedResult.source==='cache';
  if(signal.aborted)return;
@@ -292,7 +296,10 @@ async function loadRows(signal:AbortSignal,pageNumber=page.value,requestedSize=p
   }catch{selectionNote.value='刷新前的选择无法读取，请重新选择素材。'}
   selected.value=nextSelection;
   selectionScope={filter,revision:value.revisionKey};
+ }else if(!catalog.value&&(!selectionScope||selectionScope.filter!==filter||selectionScope.revision!==value.revisionKey)){
+  selectionScope={filter,revision:value.revisionKey};
  }
+ loadedFromCache.value=fromCache;
  rows.value=value.items;total.value=value.total;page.value=value.page;pageSize.value=value.pageSize;
  totalPages.value=value.totalPages;hasNext.value=value.hasNext;revision.value=value.revision;loaded.value=true;pageCurrent.value=true;
 }
@@ -314,7 +321,21 @@ function changeBrowseDomain(value:unknown){
  loaded.value=false;
  void browse(1);
 }
-async function browse(pageNumber?:number,requestedSize=pageSize.value){
+function dropForbiddenPoolState(){
+ const filter=currentFilter();
+ selectionScope=undefined;selected.value=[];selectedRows.value=new Map();selectedPanel.value=false;
+ assigned.value=[];confirmation.value=null;preflight.value=null;preflightEpoch++;
+ rows.value=[];total.value=0;hasNext.value=false;pageCurrent.value=false;loaded.value=false;
+ detail.value=null;previewRow.value=null;previewError.value='';previewEpoch++;
+ categories.value=[];categoryRevision.value='';categoryError.value='';
+ try{
+  for(let index=sessionStorage.length-1;index>=0;index--){
+   const key=sessionStorage.key(index);
+   if(key&&selectionKey&&key.startsWith(selectionKey+':'+filter))sessionStorage.removeItem(key);
+  }
+ }catch{/* selection storage is cleared on the next successful scope read */}
+}
+async function browse(pageNumber?:number,requestedSize=pageSize.value,force=false){
  window.clearTimeout(searchTimer);
  if(pageNumber===undefined){
   const ids=uncategorized.value?[]:[...new Set(categoryIds.value.filter(Boolean))].sort();
@@ -327,11 +348,14 @@ async function browse(pageNumber?:number,requestedSize=pageSize.value){
  const detach=()=>local.abort();controller.signal.addEventListener('abort',detach,{once:true});
  const target=pageNumber??1;
  busy.value=true;error.value='';pageCurrent.value=false;
- try{await loadRows(local.signal,target,requestedSize)}
+ try{await loadRows(local.signal,target,requestedSize,force)}
  catch(cause){
   if(local.signal.aborted||seq!==browseSeq)return;
-  // Keep the last successful page visible but never pretend it is current.
-  error.value=(cause as Error).message;
+  const failure=cause as Error&{httpStatus?:number};
+  if(failure.httpStatus===403)dropForbiddenPoolState();
+  // Keep the last successful page visible on temporary failures, but never
+  // display protected rows after an explicit authorization failure.
+  error.value=failure.message;
  }
  finally{controller.signal.removeEventListener('abort',detach);if(seq===browseSeq)busy.value=false}
 }
@@ -358,8 +382,12 @@ function journalFilteredRemoval(plan:FilteredRemovalPlan|null){
  filteredPending.value=plan;
  filteredChecked.value=false;
 }
-function openFilteredRemoval(action:typeof filteredAction.value='remove'){
+async function openFilteredRemoval(action:typeof filteredAction.value='remove'){
  if(!canPreviewFilteredRemoval.value)return;
+ if(loadedFromCache.value){
+  await browse(page.value,pageSize.value,true);
+  if(error.value||!pageCurrent.value||!canPreviewFilteredRemoval.value)return;
+ }
  window.clearTimeout(searchTimer);
  error.value='';excludeSelected.value=false;filteredChecked.value=false;filteredPlan.value=null;
  filteredAction.value=action;
@@ -743,18 +771,18 @@ const reviewName:Record<string,string>={confirmed_empty:'已确认无目标',ann
    <el-button v-if="filteredChecked" :disabled="busy" @click="closeFilteredReadback">{{filteredPending.restoreItems?'关闭筛选恢复核对':'关闭筛选移出核对'}}</el-button>
   </div>
   <el-button v-if="poolDeletion.pending.value" class="workspace-action-secondary" @click="poolDeletion.openTask()">查看待核对的删除任务</el-button>
-  <form class="pool-query material-pool-controls" aria-label="公共池筛选" @submit.prevent="browse()">
+  <form class="pool-query material-pool-controls" aria-label="公共池筛选" @submit.prevent="browse(undefined,pageSize,true)">
    <el-input class="pool-search" v-model="query" aria-label="搜索素材" placeholder="搜索素材名称" @input="schedulePoolSearch"/>
    <div v-if="!catalog" class="pool-query-filters">
     <NegativeCategorySelect v-model="categoryIds" :categories="categories" :loading="categoryBusy" :read-error="categoryError" label="分类筛选" multiple placeholder="全部分类（可多选）"/>
-    <el-select v-model="review" aria-label="审核状态" placeholder="全部审核状态" @change="()=>browse()"><el-option value="" label="全部审核状态"/><el-option value="confirmed_empty" label="已确认无目标"/><el-option value="annotated" label="已标注"/><el-option value="unannotated" label="未标注"/><el-option value="stale" label="待复核"/></el-select>
+    <el-select v-model="review" aria-label="审核状态" placeholder="全部审核状态" @change="()=>browse(undefined,pageSize,true)"><el-option value="" label="全部审核状态"/><el-option value="confirmed_empty" label="已确认无目标"/><el-option value="annotated" label="已标注"/><el-option value="unannotated" label="未标注"/><el-option value="stale" label="待复核"/></el-select>
     <el-checkbox v-model="uncategorized" :disabled="categoryBusy||categoryIds.length>0">未分类</el-checkbox>
     <el-button v-if="categoryIds.length||uncategorized" class="workspace-action-ghost" @click="clearDraftCategories">清空已选分类</el-button>
    </div>
    <el-button class="workspace-action-secondary" native-type="submit" :disabled="busy">查询</el-button>
   </form>
   <el-alert v-if="categoryError" :title="categoryError" type="warning" :closable="false">
-   <el-button link :loading="categoryBusy" @click="fetchCategories().catch(()=>{})">重试分类</el-button>
+   <el-button link :loading="categoryBusy" @click="fetchCategories(undefined,true).catch(()=>{})">重试分类</el-button>
   </el-alert>
    <div v-if="applied.query||(!catalog&&(applied.categoryIds.length||applied.uncategorized||applied.review))" class="pool-tools pool-applied" role="group" aria-label="已应用筛选">
     <el-button v-if="applied.query" class="workspace-action-ghost filter-chip" size="small" :aria-label="`移除筛选 搜索：${applied.query}`" @click="clearFilter('query')">搜索：{{applied.query}} <span aria-hidden="true">×</span></el-button>
@@ -821,7 +849,7 @@ const reviewName:Record<string,string>={confirmed_empty:'已确认无目标',ann
    <template #footer><el-button @click="selectedPanel=false">关闭</el-button></template>
   </el-dialog>
   <el-dialog v-model="categoryManaging" title="负样本分类管理" width="min(960px,95vw)" align-center append-to-body>
-   <NegativePoolCategories :project-id="projectId" :categories="categories" :revision="categoryRevision" :loading="categoryBusy" :read-error="categoryError" @refresh="()=>void fetchCategories().catch(()=>{})"/>
+   <NegativePoolCategories :project-id="projectId" :categories="categories" :revision="categoryRevision" :loading="categoryBusy" :read-error="categoryError" @refresh="()=>void fetchCategories(undefined,true).catch(()=>{})"/>
   </el-dialog>
   <el-dialog align-center :model-value="!!previewRow" title="素材详情" width="min(920px, calc(100vw - 24px))" append-to-body @close="closePreview">
    <template v-if="previewRow">

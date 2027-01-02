@@ -2,7 +2,6 @@
 import {computed,onBeforeUnmount,onMounted,ref} from 'vue';
 import {useRoute,useRouter} from 'vue-router';
 import {request} from './http';
-import {completeReadSnapshotRevalidation} from './workspace-read-cache';
 import {useWorkspace} from './main';
 import {confirmMaterialSelection,saveMaterialSelection} from './material-selection';
 import {getUploadBatchReceipt,type UploadBatchReceipt} from '../api/upload-batches';
@@ -199,7 +198,6 @@ async function load(force=false){
     const zip=await request<{ok:boolean;items:ZipJob[]}>(`/api/v19/projects/${encodeURIComponent(projectId)}/import/jobs`,{signal:controller.signal});
     zipJobs.value=(zip.items||[]).slice(0,50);
     loadedAt.value=new Date().toLocaleTimeString();
-    if(!active.value)completeReadSnapshotRevalidation(['materials','negative-pool'],projectId);
   }catch(cause){if(alive())error.value=cause instanceof Error?cause.message:'上传任务读取失败'}
   finally{loading=false;busy.value=false}
 }

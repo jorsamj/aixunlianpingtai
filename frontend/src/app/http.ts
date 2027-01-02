@@ -1,8 +1,37 @@
 import {messageFromApiError,withRequestDeadline} from '../../../static/modules/api.js';
-import {activateReadSnapshotScope,invalidateReadSnapshots,requireReadSnapshotRevalidation} from './workspace-read-cache.ts';
+import {
+  activateReadSnapshotScope,beginReadSnapshotTask,completeReadSnapshotTask,completeReadSnapshotTasks,invalidateReadSnapshots,
+} from './workspace-read-cache.ts';
+const MATERIAL_GROUPS=['materials','negative-pool'] as const;
+const TERMINAL_STATUSES=new Set(['done','succeeded','success','completed','complete','failed','failure','cancelled','canceled','stopped','error','partial_success','partial']);
 export function login(){
   activateReadSnapshotScope('','');
   location.replace('/login?next='+encodeURIComponent(location.pathname+location.search+location.hash));
+}
+function objectRecord(value:unknown):Record<string,unknown>{
+  return value&&typeof value==='object'?value as Record<string,unknown>:{};
+}
+function parseProjectPath(path:string){
+  const match=/^\/api\/(?:v\d+\/)?projects\/([A-Za-z0-9_-]+)\/(.+)$/.exec(path);
+  return match?{projectId:match[1],operation:match[2]}:null;
+}
+function normalizedStatus(value:unknown){
+  return String(value??'').trim().toLowerCase().replace(/-/g,'_');
+}
+function isTerminalStatus(status:string){
+  return !!status&&(TERMINAL_STATUSES.has(status)||status.startsWith('blocked'));
+}
+function taskStatusOf(value:unknown){
+  const record=objectRecord(value);
+  const job=objectRecord(record.job);
+  const task=objectRecord(record.task);
+  return normalizedStatus(record.status??record.task_status??job.status??task.status);
+}
+function taskIdOf(value:unknown){
+  const record=objectRecord(value);
+  const job=objectRecord(record.job);
+  const task=objectRecord(record.task);
+  return String(record.task_id??record.id??record.job_id??job.id??job.task_id??task.task_id??task.id??'').trim();
 }
 function invalidateMutationSnapshots(url:string){
   const path=url.split('?')[0];
@@ -10,9 +39,13 @@ function invalidateMutationSnapshots(url:string){
     invalidateReadSnapshots(['conversion-resources','conversion-catalog']);
     return;
   }
-  const match=/^\/api\/(?:v\d+\/)?projects\/([A-Za-z0-9_-]+)\/(.+)$/.exec(path);
-  if(!match)return;
-  const [,projectId,operation]=match;
+  if(/^\/api\/v\d+\/storage-sources(?:\/|$)/.test(path)){
+    invalidateReadSnapshots(['materials','negative-pool']);
+    return;
+  }
+  const parsed=parseProjectPath(path);
+  if(!parsed)return;
+  const {projectId,operation}=parsed;
   if(/^algorithms(?:\/|$)/.test(operation)){
     invalidateReadSnapshots(['algorithms','versions'],projectId);
     if(/^algorithms\/[^/]+\/versions\/[^/]+\/(?:deployments|conversions)(?:\/|$)/.test(operation))
@@ -21,12 +54,77 @@ function invalidateMutationSnapshots(url:string){
   if(/^deploy\/jobs(?:\/|$)/.test(operation))invalidateReadSnapshots(['conversion-history'],projectId);
   if(/^deploy\/conversions(?:\/|$)/.test(operation))invalidateReadSnapshots(['conversion-history'],projectId);
   if(/^(?:tasks|train|training\/jobs)(?:\/|$)/.test(operation))invalidateReadSnapshots(['training-tasks'],projectId);
-  if(/^(?:images|annotations|materials|material-batches|negative-pool|uploads)(?:\/|$)/.test(operation)&&
-    !/(?:\/preflight|\/resolve|\/preview|\/operations\/[^/]+\/status)$/.test(operation))
+  if(/^(?:images|annotations|labels|datasets|materials|material-batches|negative-pool|uploads|upload-batches|import|storage-imports)(?:\/|$)/.test(operation)&&
+    !/(?:\/preflight|\/estimate|\/resolve|\/preview|\/impact-preview|\/operations\/[^/]+\/status)$/.test(operation))
     invalidateReadSnapshots(['materials','negative-pool'],projectId);
 }
-function objectRecord(value:unknown):Record<string,unknown>{
-  return value&&typeof value==='object'?value as Record<string,unknown>:{};
+function invalidateForbiddenRead(url:string){
+  const path=url.split('?')[0];
+  if(/^\/api\/v\d+\/storage-sources(?:\/|$)/.test(path)){
+    invalidateReadSnapshots(['materials','negative-pool']);
+    return;
+  }
+  const parsed=parseProjectPath(path);
+  if(!parsed)return;
+  const {projectId,operation}=parsed;
+  if(/^(?:images|annotations|labels|datasets|materials|material-batches|negative-pool|uploads|upload-batches|import|storage-imports)(?:\/|$)/.test(operation))
+    invalidateReadSnapshots(['materials','negative-pool'],projectId);
+}
+function isAsyncMaterialAcceptance(operation:string){
+  if(/^material-batches(?:\/|$)/.test(operation)&&!/(?:\/estimate|\/preview|\/preflight|\/resolve)$/.test(operation))return true;
+  if(/^import\/uploads\/[^/]+\/complete$/.test(operation))return true;
+  if(/^import\/jobs\/[^/]+\/(?:start|retry-folder-classification)$/.test(operation))return true;
+  if(/^(?:datasets\/[^/]+\/import\/jobs|import\/jobs)$/.test(operation))return true;
+  if(/^labels\/unify$/.test(operation))return true;
+  if(/^storage-imports\/(?:scan|[^/]+\/confirm)$/.test(operation))return true;
+  return false;
+}
+function observeMutationSuccess(url:string,data:unknown){
+  const parsed=parseProjectPath(url.split('?')[0]);
+  if(!parsed)return;
+  const {projectId,operation}=parsed;
+  if(!isAsyncMaterialAcceptance(operation))return;
+  const taskId=taskIdOf(data),status=taskStatusOf(data);
+  if(taskId&&status&&isTerminalStatus(status)){
+    completeReadSnapshotTask([...MATERIAL_GROUPS],projectId,taskId);
+    return;
+  }
+  // Keep a project-scoped task token. Missing ids use an auto token, which is
+  // intentionally conservative: cache reuse stays disabled until scope reset.
+  beginReadSnapshotTask([...MATERIAL_GROUPS],projectId,taskId||undefined);
+}
+function observeReadSuccess(url:string,data:unknown){
+  const parsed=parseProjectPath(url.split('?')[0]);
+  if(!parsed)return;
+  const {projectId,operation}=parsed;
+  const batch=/^material-batches\/([^/]+)$/.exec(operation);
+  if(batch){
+    const ids=[taskIdOf(data),decodeURIComponent(batch[1])];
+    const status=taskStatusOf(data);
+    if(isTerminalStatus(status))completeReadSnapshotTasks([...MATERIAL_GROUPS],projectId,ids);
+    else if(status)beginReadSnapshotTask([...MATERIAL_GROUPS],projectId,ids[0]||ids[1]);
+    return;
+  }
+  const importDetail=/^import\/jobs\/([^/]+)$/.exec(operation);
+  if(importDetail||operation==='import/jobs'){
+    const items=importDetail?[data]:Array.isArray(objectRecord(data).items)?objectRecord(data).items as unknown[]:[];
+    for(const item of items){
+      const record=objectRecord(item);
+      const id=importDetail?decodeURIComponent(importDetail[1]):String(record.id??'').trim();
+      if(!id)continue;
+      const status=taskStatusOf(record);
+      if(!status)continue;
+      if(isTerminalStatus(status))completeReadSnapshotTasks([...MATERIAL_GROUPS],projectId,[id,taskIdOf(record)]);
+      else beginReadSnapshotTask([...MATERIAL_GROUPS],projectId,id);
+    }
+    return;
+  }
+  const genericTask=/^tasks\/([^/]+)$/.exec(operation);
+  if(genericTask){
+    const id=decodeURIComponent(genericTask[1]);
+    const status=taskStatusOf(data);
+    if(isTerminalStatus(status))completeReadSnapshotTasks([...MATERIAL_GROUPS],projectId,[id,taskIdOf(data)]);
+  }
 }
 function errorText(value:unknown){
   return typeof value==='string'&&value.trim()?value:undefined;
@@ -80,7 +178,18 @@ export function request<T>(url:string,options:RequestInit={},timeoutMs?:number):
     if(!(options.body instanceof FormData)&&!headers.has('Content-Type'))headers.set('Content-Type','application/json');
     const response=await fetch(url,{...options,credentials:'same-origin',signal,headers});
     if(mutation&&response.ok)invalidateMutationSnapshots(url);
-    return readApiJson<T>(response,mutation);
+    let data:T;
+    try{data=await readApiJson<T>(response,mutation)}
+    catch(error){
+      // Parse the real 403 error first; invalidating the shared flight before
+      // response.json()/withRequestDeadline settles would replace the
+      // authoritative error with AbortError, so retire the scope next task.
+      if(!mutation&&response.status===403)setTimeout(()=>invalidateForbiddenRead(url),0);
+      throw error;
+    }
+    if(mutation&&response.ok)observeMutationSuccess(url,data);
+    else if(!mutation&&response.ok)observeReadSuccess(url,data);
+    return data;
   },{signal:options.signal||undefined,mutation,timeoutMs});
 }
 // Text responses (logs/reports) keep the same 401/deadline/cancel contract as JSON reads.
@@ -90,7 +199,11 @@ export function requestText(url:string,options:RequestInit={}):Promise<string>{
     const headers=new Headers(options.headers);
     if(!headers.has('Accept'))headers.set('Accept','text/plain');
     const response=await fetch(url,{...options,credentials:'same-origin',signal,headers});
-    if(!response.ok)throw await apiError(response,mutation,true);
+    if(!response.ok){
+      const error=await apiError(response,mutation,true);
+      if(!mutation&&response.status===403)setTimeout(()=>invalidateForbiddenRead(url),0);
+      throw error;
+    }
     return await response.text();
   },{signal:options.signal||undefined,mutation});
 }

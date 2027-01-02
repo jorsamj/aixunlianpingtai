@@ -465,6 +465,19 @@ async function goToPage(target:number){
 function skipJump(){const target=Number(jumpPage.value);goToPage(target)}
 function clearSelectionScope(){reads.cancel('selection');filteredAll.value=false;excluded.value=[];selectionRevision.value=undefined;}
 function clearSelection(){clearSelectionScope();selected.value=[];selectionPage.value=1;selectionNote.value='';selectionOpen.value=false;remember();}
+function dropForbiddenMaterialState(){
+ reads.cancel('annotationCounts');annotationCounts.value=null;countsKey='';
+ clearSelectionScope();selected.value=[];restoredExplicit=undefined;explicitRevision.value=undefined;
+ page.value=null;loadedContext.value='';loadedScope.value='';
+ resetDetail();
+ selectionNote.value='当前素材读取权限已失效，原列表、详情和选择已清除；请重新授权后刷新。';
+ remember();
+}
+watch(()=>reads.errorStatus.materials,status=>{if(status===403)dropForbiddenMaterialState()});
+watch(()=>reads.errorStatus.detail,status=>{if(status===403)resetDetail()});
+watch(()=>reads.errorStatus.labels,status=>{if(status===403)labelChoices.value=[]});
+watch(()=>reads.errorStatus.sources,status=>{if(status===403)sources.value=[]});
+watch(()=>reads.errorStatus.datasets,status=>{if(status===403)datasets.value=[]});
 function restoreUploadedSelection(ids:string[],revision:number){
   clearSelectionScope();
   selected.value=[...new Set(ids)];
@@ -823,7 +836,7 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
   </div>
   <el-checkbox v-model="showBoxes">显示标注框</el-checkbox>
   <el-popover v-model:visible="filterOpen" trigger="click" placement="bottom-end" :width="380">
-   <template #reference><el-button ref="filterTrigger" class="filter-trigger"><el-icon><Filter/></el-icon>筛选<span v-if="filterCount" class="filter-count">{{ filterCount }}</span></el-button></template>
+   <template #reference><el-button ref="filterTrigger" class="filter-trigger" aria-label="筛选" :aria-describedby="filterCount?'material-filter-count':undefined"><el-icon aria-hidden="true"><Filter/></el-icon><span aria-hidden="true">筛选</span><span v-if="filterCount" class="filter-count" aria-hidden="true">{{ filterCount }}</span><span v-if="filterCount" id="material-filter-count" class="workspace-sr-only">已应用 {{ filterCount }} 项筛选条件</span></el-button></template>
    <form class="filter-popover" aria-label="筛选条件" @submit.prevent="search" @keydown.escape.stop.prevent="closeFilters">
     <h3>筛选条件</h3>
     <div class="label-filter-field">

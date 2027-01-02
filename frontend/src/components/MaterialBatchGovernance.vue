@@ -6,7 +6,6 @@ import {getMaterialBatch,markMaterialsReady} from '../api/material-batches';
 import type {MaterialBatchEstimate,MaterialBatchSelection,MaterialBatchTask} from '../api/material-batches';
 import type {MaterialFilters} from '../types/materials';
 import {browseError} from '../api/model-browse';
-import {completeReadSnapshotRevalidation} from '../app/workspace-read-cache';
 
 const props=defineProps<{projectId:string;actorKey:string;ids:string[];filters:MaterialFilters;filterExclusions?:string[];filterRevision?:number;initialOperation?:'usage'|'ready'}>();
 const open=defineModel<boolean>('open',{required:true});
@@ -50,7 +49,7 @@ async function check(){
     const value=await getMaterialBatch(props.projectId,pending.value,signal.signal);
     if(!valid(value,pending.value))throw new Error('后台任务身份不一致');
     task.value=value;
-    if(terminal.value){completeReadSnapshotRevalidation(['materials','negative-pool'],props.projectId);emit('changed')}
+    if(terminal.value)emit('changed');
   }catch(cause){if(!signal.signal.aborted)error.value=browseError(cause)}
   finally{busy.value=false}
 }
