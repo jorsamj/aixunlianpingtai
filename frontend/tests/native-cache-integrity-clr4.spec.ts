@@ -139,6 +139,105 @@ test('a 403 material list clears visible data and cache while a temporary 500 re
  expect(listReads).toBe(5);
 });
 
+test('public pool authoritative query updates the browser snapshot and cached revisit keeps the latest revision',async({page})=>{
+ await assets(page);
+ let poolReads=0,expectedRevision='',memberWrites=0;
+ const row=(id:string)=>({id,filename:id+'.png',width:64,height:64,thumbnail_url:`/api/v61/projects/p/materials/${id}/content/thumbnail`,
+  annotation_state:'confirmed_empty',negative_pool:{review_status:'confirmed_empty',categories:[]}});
+ await commonApi(page,async(route,url,method)=>{
+  const path=url.pathname;
+  if(path==='/api/v61/projects/p/negative-pool'&&method==='GET'){
+   poolReads++;
+   const latest=poolReads>1;
+   await route.fulfill({json:{project_id:'p',page:1,page_size:48,total:1,total_pages:1,has_next:false,
+    items:[row(latest?'r2':'r1')],negative_pool_revision:latest?'4':'3',material_revision:1,annotation_revision:2}});
+   return true;
+  }
+  if(path==='/api/v61/projects/p/negative-pool/members'&&method==='POST'){
+   memberWrites++;expectedRevision=String(route.request().postDataJSON().expected_revision);
+   await route.fulfill({status:409,json:{detail:'公共池修订已变化，请重新查询'}});return true;
+  }
+  return false;
+ });
+ await page.goto('/app/#/projects/p/materials/negative-pool');
+ await expect(page.locator('.pool-grid')).toContainText('r1.png');
+ expect(poolReads).toBe(1);
+ await page.getByRole('button',{name:'查询',exact:true}).click();
+ await expect(page.locator('.pool-grid')).toContainText('r2.png');
+ expect(poolReads).toBe(2);
+ // Switching away and back inside TTL must reuse the authoritative r2/rev4 snapshot, never r1/rev3.
+ const nav=page.getByRole('navigation',{name:'素材库样本分类'});
+ await nav.getByRole('link',{name:'正样本',exact:true}).click();
+ await expect(page.getByRole('heading',{name:'素材库',exact:true}).first()).toBeVisible();
+ await nav.getByRole('link',{name:'负样本',exact:true}).click();
+ await expect(page.locator('.pool-grid')).toContainText('r2.png');
+ await expect(page.locator('.pool-grid')).not.toContainText('r1.png');
+ expect(poolReads).toBe(2);
+ // A cached snapshot still exposes the authoritative revision to member writes.
+ await page.locator('.pool-grid .el-checkbox').first().click();
+ await page.getByRole('button',{name:'移出公共池',exact:true}).click();
+ const confirm=page.getByRole('dialog',{name:'确认公共池操作',exact:true});
+ await confirm.getByRole('button',{name:'确认',exact:true}).click();
+ await expect(page.getByRole('alert').filter({hasText:'公共池修订已变化'})).toBeVisible();
+ expect(memberWrites).toBe(1);
+ expect(expectedRevision).toBe('4');
+ await expect(page.locator('.pool-grid')).toContainText('r2.png');
+});
+
+test('public pool catalog entry never overwrites ordinary snapshots and pagination or filter requests stay isolated',async({page})=>{
+ await assets(page);
+ const poolRequests:string[]=[],mainPoolRequests:string[]=[];
+ let catalogReads=0;
+ const row=(id:string)=>({id,filename:id+'.png',width:64,height:64,thumbnail_url:`/api/v61/projects/p/materials/${id}/content/thumbnail`,
+  annotation_state:'confirmed_empty',negative_pool:{review_status:'confirmed_empty',categories:[]}});
+ await commonApi(page,async(route,url,method)=>{
+  const path=url.pathname;
+  if(path==='/api/v61/projects/p/negative-pool'&&method==='GET'){
+   const query=url.searchParams.get('query')||'',pageNo=url.searchParams.get('page')||'1';
+   poolRequests.push(`${query}:${pageNo}:${url.searchParams.get('page_size')||''}`);
+   if(url.searchParams.get('page_size')==='48')mainPoolRequests.push(`${query}:${pageNo}`);
+   if(query==='alpha'){await route.fulfill({json:{project_id:'p',page:1,page_size:48,total:1,total_pages:1,has_next:false,items:[row('alpha1')],negative_pool_revision:'5',material_revision:1,annotation_revision:2}});return true}
+   if(query==='beta'){await route.fulfill({json:{project_id:'p',page:1,page_size:48,total:1,total_pages:1,has_next:false,items:[row('beta1')],negative_pool_revision:'6',material_revision:1,annotation_revision:2}});return true}
+   const second=pageNo==='2';
+   await route.fulfill({json:{project_id:'p',page:Number(pageNo),page_size:48,total:96,total_pages:2,has_next:!second,
+    items:[row(second?'r2':'r1')],negative_pool_revision:'3',material_revision:1,annotation_revision:2}});return true;
+  }
+  if(path==='/api/v61/projects/p/materials'&&method==='GET'){
+   catalogReads++;
+   await route.fulfill({json:{ok:true,project_id:'p',page:1,page_size:48,total:1,total_pages:1,has_next:false,repository_revision:7,items:[row('catalog-only')]}});return true;
+  }
+  return false;
+ });
+ await page.goto('/app/#/projects/p/materials/negative-pool');
+ await expect(page.locator('.pool-grid')).toContainText('r1.png');
+ expect(mainPoolRequests).toEqual([':1']);
+ // Item-picker mode reads /materials; returning must not replace or pollute the ordinary pool snapshot.
+ await page.getByRole('button',{name:'添加素材',exact:true}).click();
+ await expect(page.getByRole('heading',{name:'选择入池素材',exact:true})).toBeVisible();
+ await expect(page.locator('.pool-grid')).toContainText('catalog-only.png');
+ expect(catalogReads).toBe(1);
+ await page.getByRole('button',{name:'返回公共池',exact:true}).click();
+ await expect(page.getByRole('heading',{name:'项目公共负样本池',exact:true})).toBeVisible();
+ await expect(page.locator('.pool-grid')).toContainText('r1.png');
+ await expect(page.locator('.pool-grid')).not.toContainText('catalog-only.png');
+ expect(mainPoolRequests).toEqual([':1']);
+ // Pages and filters are independent identities; a prior page/filter cannot be rendered for another.
+ await page.getByRole('button',{name:'下一页',exact:true}).click();
+ await expect(page.locator('.pool-grid')).toContainText('r2.png');
+ await expect(page.locator('.pool-grid')).not.toContainText('r1.png');
+ await page.getByRole('button',{name:'上一页',exact:true}).click();
+ await expect(page.locator('.pool-grid')).toContainText('r1.png');
+ await expect(page.locator('.pool-grid')).not.toContainText('r2.png');
+ const search=page.getByRole('textbox',{name:'搜索素材',exact:true});
+ await search.fill('alpha');
+ await expect(page.locator('.pool-grid')).toContainText('alpha1.png');
+ await search.fill('beta');
+ await expect(page.locator('.pool-grid')).toContainText('beta1.png');
+ await expect(page.locator('.pool-grid')).not.toContainText('alpha1.png');
+ expect(poolRequests.some(item=>item==='alpha:1:48')).toBe(true);
+ expect(poolRequests.some(item=>item==='beta:1:48')).toBe(true);
+});
+
 test('public pool 403 clears rows and cache while 500 keeps them; cached selection uses authoritative revision and preserves legal selection on rejection',async({page})=>{
  await assets(page);
  let mode:'ok'|'500'|'403'='ok',poolReads=0,memberWrites=0,expectedRevision='';

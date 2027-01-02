@@ -117,7 +117,10 @@ const pageCurrent=ref(false);
 const loadedFromCache=ref(false);
 const selectionNote=ref(presetSelectionProblem);
 const applied=ref<{query:string;categoryIds:string[];uncategorized:boolean;review:string}>({query:'',categoryIds:[],uncategorized:false,review:''});
-const currentFilter=()=>JSON.stringify([applied.value.query,[...applied.value.categoryIds].sort(),applied.value.uncategorized,applied.value.review]);
+function filterIdentity(filter:{query:string;categoryIds:string[];uncategorized:boolean;review:string}){
+ return JSON.stringify([filter.query,[...filter.categoryIds].sort(),filter.uncategorized,filter.review]);
+}
+const currentFilter=()=>filterIdentity(applied.value);
 const categoryName=(id:string)=>categories.value.find(row=>row.id===id)?.name||id;
 let selectionScope:{filter:string;revision:string}|undefined;
 watch(selected,ids=>{
@@ -171,7 +174,7 @@ async function fetchCategories(signal:AbortSignal=controller.signal,force=false)
    if(!Array.isArray(result.items))throw new Error('负样本分类响应格式无效');
    return result;
   });
-  const result=force?await refreshReadSnapshot(snapshot,read,signal):(await readSnapshot(snapshot,read,signal)).value;
+  const result=force?await refreshReadSnapshot(snapshot,read,signal,{force:true}):(await readSnapshot(snapshot,read,signal)).value;
   if(signal.aborted)return;
   categories.value=result.items||[];categoryError.value='';
   categoryRevision.value=result.category_operations_supported ? result.category_revision||'' : '';
@@ -209,15 +212,15 @@ function clearAppliedCategories(){
 type PoolPage={project_id?:string;items?:PoolRow[];total?:number;page?:number;page_size?:number;total_pages?:number;has_next?:boolean;negative_pool_revision?:string;material_revision?:number;annotation_revision?:number};
 // A page read is pure: it validates the whole response and returns the truth, so
 // a failed or superseded read can never partially overwrite the visible gallery.
-async function readRows(signal:AbortSignal,pageNumber:number,requestedSize:number){
- const filter=applied.value;
+async function readRows(signal:AbortSignal,pageNumber:number,requestedSize:number,
+ filter:{query:string;categoryIds:string[];uncategorized:boolean;review:string},catalogMode:boolean){
  const q=new URLSearchParams({reader_view:'true',page:String(pageNumber),page_size:String(requestedSize),query:filter.query});
-  if(!catalog.value){
+  if(!catalogMode){
    for(const category of filter.categoryIds)q.append('category_id',category);
    if(filter.uncategorized)q.set('uncategorized','true');
    if(filter.review)q.set('review_status',filter.review);
   }
- const result=await request<PoolPage>((catalog.value?`/api/v61/projects/${project}/materials`:base)+'?'+q,{signal});
+ const result=await request<PoolPage>((catalogMode?`/api/v61/projects/${project}/materials`:base)+'?'+q,{signal});
  if(result.project_id!==projectId)throw new Error('素材项目不一致');
  if(!Array.isArray(result.items))throw new Error('素材列表响应格式无效');
  const serverTotal=Number(result.total);
@@ -239,14 +242,25 @@ async function readRows(signal:AbortSignal,pageNumber:number,requestedSize:numbe
  return {items:result.items,total:serverTotal,page:serverPage,pageSize:size,totalPages,hasNext:next,revision:poolRevision,revisionKey};
 }
 async function loadRows(signal:AbortSignal,pageNumber=page.value,requestedSize=pageSize.value,force=false){
- const filter=currentFilter();
+ const catalogMode=catalog.value;
+ const filterState={query:applied.value.query,categoryIds:[...applied.value.categoryIds],uncategorized:applied.value.uncategorized,review:applied.value.review};
+ const filter=filterIdentity(filterState);
  const snapshot:ReadSnapshot={projectId,group:'negative-pool',
-  identity:JSON.stringify([filter,pageNumber,requestedSize]),ttlMs:30_000};
- const read=(requestSignal:AbortSignal)=>readRows(requestSignal,pageNumber,requestedSize);
+  identity:JSON.stringify(['public-pool',filter,pageNumber,requestedSize]),ttlMs:30_000};
+ const read=(requestSignal:AbortSignal)=>readRows(requestSignal,pageNumber,requestedSize,filterState,catalogMode);
+ const cacheOptions={family:'public-pool',revisionOf:(value:Awaited<ReturnType<typeof readRows>>)=>value.revisionKey||value.revision};
  let hasStoredSelection=false;
- if(selectionKey&&!catalog.value)try{hasStoredSelection=sessionStorage.getItem(selectionKey+':'+filter)!==null}catch{hasStoredSelection=true}
- const requiresAuthority=force||catalog.value||initialSelectionPending||!!activeTransferId||selected.value.length>0||hasStoredSelection||!!selectionScope?.revision||confirmation.value!==null||!!pending.value||filteredRemovalOpen.value;
- const loadedResult=requiresAuthority?{value:await read(signal),source:'network' as const}:await readSnapshot(snapshot,read,signal);
+ if(selectionKey&&!catalogMode)try{hasStoredSelection=sessionStorage.getItem(selectionKey+':'+filter)!==null}catch{hasStoredSelection=true}
+ const requiresAuthority=force||catalogMode||initialSelectionPending||!!activeTransferId||selected.value.length>0||hasStoredSelection||!!selectionScope?.revision||confirmation.value!==null||!!pending.value||filteredRemovalOpen.value;
+ let loadedResult:{value:Awaited<ReturnType<typeof readRows>>;source:'cache'|'network'};
+ if(catalogMode){
+  // Item-picker reads are always authoritative and never enter the ordinary pool snapshot family.
+  loadedResult={value:await read(signal),source:'network'};
+ }else if(requiresAuthority){
+  loadedResult={value:await refreshReadSnapshot(snapshot,read,signal,{...cacheOptions,force:true}),source:'network'};
+ }else{
+  loadedResult=await readSnapshot(snapshot,read,signal,cacheOptions);
+ }
  const value=loadedResult.value;const fromCache=loadedResult.source==='cache';
  if(signal.aborted)return;
  if(catalog.value&&initialSelectionPending){
