@@ -77,6 +77,7 @@
 <script setup lang="ts">
 import {computed,onBeforeUnmount,reactive,ref,watch} from 'vue';
 import {request} from './http';
+import {isMaterialImportTask} from './task-identity';
 import {useWorkspace} from './main';
 import type {StorageSource} from './storage-management';
 
@@ -212,9 +213,7 @@ function maybeLoadLabels(fromGeneration=generation){
   void loadLabels(fromGeneration);
 }
 function validTask(value:any,expectedId?:string){
-  return !!value&&typeof value==='object'&&typeof value.task_id==='string'&&value.task_id.trim().length>0
-    &&value.project_id===props.projectId&&value.kind==='MATERIAL_IMPORT'
-    &&(!expectedId||value.task_id===expectedId);
+  return isMaterialImportTask(value,props.projectId,expectedId);
 }
 function applyTask(value:any,expectedId?:string){
   if(!value||typeof value!=='object')throw new Error('导入任务响应格式无效');

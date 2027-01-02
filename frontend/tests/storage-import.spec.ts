@@ -628,7 +628,7 @@ test('storage rescan separates configuration, differences, mapping and applicati
  });
  await page.addInitScript(()=>localStorage.setItem('mc_storage_rescan_p_local-1','abcdef123456'));
  let confirmWrites=0;
- const task={task_id:'abcdef123456',project_id:'p',status:'AWAITING_CONFIRMATION',accepted:null,execution_mode:'local',import_format:'yolo',
+ const task={task_id:'abcdef123456',project_id:'p',kind:'MATERIAL_IMPORT',status:'AWAITING_CONFIRMATION',accepted:null,execution_mode:'local',import_format:'yolo',
   counts:{NEW:4,CHANGED:2,MISSING:1},annotation_counts:{ANNOTATION_NEW:3,ANNOTATION_CHANGED:1,ANNOTATION_REMOVED:2,ANNOTATION_CONFLICT:1},
   examples:{NEW:['new-a.jpg','new-b.jpg']},quality:{boxes:37,issues:{low_confidence:2}},
   external_classes:[{class_id:'fire',name:'fire',image_count:3,box_count:7},{class_id:'smoke',name:'smoke',image_count:2,box_count:5}]};

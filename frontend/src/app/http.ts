@@ -3,6 +3,7 @@ import {
   activateReadSnapshotScope,beginReadSnapshotTask,completeReadSnapshotTask,completeReadSnapshotTasks,invalidateReadSnapshots,
   isReadSnapshotScopeCurrent,readSnapshotScopeVersion,
 } from './workspace-read-cache.ts';
+import {isMaterialImportTask} from './task-identity.ts';
 const MATERIAL_GROUPS=['materials','negative-pool'] as const;
 const TERMINAL_STATUSES=new Set([
   'done','succeeded','success','completed','complete','failed','failure','cancelled','canceled','stopped','error',
@@ -13,6 +14,14 @@ const TERMINAL_STATUSES=new Set([
 // would turn every abandoned scan/upload into a project-wide cache block.
 const WAITING_STATUSES=new Set(['awaiting_confirmation','selecting']);
 const IDLE_IMPORT_JOB_STATUSES=new Set(['uploading','paused']);
+const TASK_ORDER_LIMIT=512;
+type TaskOrderState={lastReadSeq:number;mutationBoundarySeq:number;lastMutationRequestSeq:number};
+let observationSequence=0;
+let taskOrderScopeVersion=-1;
+// Request-start sequence and mutation boundaries are shared by every status
+// endpoint for a project+task, cleared on scope-generation changes and bounded
+// by LRU eviction so late observations cannot grow without limit.
+const taskOrder=new Map<string,TaskOrderState>();
 export function login(){
   activateReadSnapshotScope('','');
   location.replace('/login?next='+encodeURIComponent(location.pathname+location.search+location.hash));
@@ -32,6 +41,9 @@ function isTerminalStatus(status:string){
 }
 function isCacheSettledStatus(status:string){
   return isTerminalStatus(status)||WAITING_STATUSES.has(status);
+}
+function isAbortError(error:unknown){
+  return !!error&&typeof error==='object'&&(error as {name?:string}).name==='AbortError';
 }
 function taskStatusOf(value:unknown){
   const record=objectRecord(value);
@@ -56,12 +68,77 @@ function responseMatchesProject(projectId:string,value:unknown){
   // owning project. Missing/mismatched identity cannot safely mutate cache state.
   return responseProjectId(value)===projectId;
 }
+function taskOrderState(projectId:string,taskId:string,scopeVersion:number){
+  if(taskOrderScopeVersion!==scopeVersion){
+    taskOrderScopeVersion=scopeVersion;
+    taskOrder.clear();
+  }
+  const key=`${projectId}:${taskId}`;
+  const existing=taskOrder.get(key);
+  if(existing){
+    taskOrder.delete(key);
+    taskOrder.set(key,existing);
+    return existing;
+  }
+  const state:TaskOrderState={lastReadSeq:0,mutationBoundarySeq:0,lastMutationRequestSeq:0};
+  taskOrder.set(key,state);
+  while(taskOrder.size>TASK_ORDER_LIMIT){
+    const oldest=taskOrder.keys().next().value;
+    if(oldest===undefined)break;
+    taskOrder.delete(oldest);
+  }
+  return state;
+}
 function applyTaskObservation(projectId:string,taskId:string,status:string,idleStatuses?:Set<string>){
   if(!taskId||!status)return;
   if(isCacheSettledStatus(status)||idleStatuses?.has(status))
     completeReadSnapshotTask([...MATERIAL_GROUPS],projectId,taskId);
   else
     beginReadSnapshotTask([...MATERIAL_GROUPS],projectId,taskId);
+}
+function applyOrderedTaskRead(projectId:string,taskId:string,status:string,requestSeq:number,scopeVersion:number,idleStatuses?:Set<string>){
+  if(!isReadSnapshotScopeCurrent(scopeVersion))return false;
+  const state=taskOrderState(projectId,taskId,scopeVersion);
+  if(requestSeq<state.mutationBoundarySeq||requestSeq<state.lastReadSeq)return false;
+  state.lastReadSeq=requestSeq;
+  applyTaskObservation(projectId,taskId,status,idleStatuses);
+  return true;
+}
+function noteTaskReadFailure(projectId:string,taskId:string,requestSeq:number,scopeVersion:number){
+  if(!isReadSnapshotScopeCurrent(scopeVersion))return false;
+  const state=taskOrderState(projectId,taskId,scopeVersion);
+  if(requestSeq<state.mutationBoundarySeq||requestSeq<state.lastReadSeq)return false;
+  // A failed newer read never claims a confirmed status, but it prevents an
+  // older in-flight response from being treated as the current truth.
+  state.lastReadSeq=requestSeq;
+  return true;
+}
+function applyOrderedTaskMutation(projectId:string,taskId:string,status:string,requestSeq:number,scopeVersion:number){
+  if(!isReadSnapshotScopeCurrent(scopeVersion))return false;
+  const state=taskOrderState(projectId,taskId,scopeVersion);
+  if(requestSeq<state.lastMutationRequestSeq)return false;
+  state.lastMutationRequestSeq=requestSeq;
+  // A successful confirmation/retry/create starts a new authoritative cycle:
+  // reads started before this response cannot overwrite or release it.
+  state.mutationBoundarySeq=++observationSequence;
+  state.lastReadSeq=0;
+  if(status)applyTaskObservation(projectId,taskId,status);
+  else beginReadSnapshotTask([...MATERIAL_GROUPS],projectId,taskId);
+  return true;
+}
+function knownReadTaskTarget(url:string){
+  const parsed=parseProjectPath(url.split('?')[0]);
+  if(!parsed)return null;
+  const {projectId,operation}=parsed;
+  let match=/^material-batches\/([^/]+)$/.exec(operation);
+  if(match)return {projectId,taskId:decodeURIComponent(match[1])};
+  match=/^import\/jobs\/([^/]+)$/.exec(operation);
+  if(match)return {projectId,taskId:decodeURIComponent(match[1])};
+  match=/^storage-imports\/([^/]+)$/.exec(operation);
+  if(match&&match[1]!=='scan')return {projectId,taskId:decodeURIComponent(match[1])};
+  match=/^tasks\/([^/]+)$/.exec(operation);
+  if(match)return {projectId,taskId:decodeURIComponent(match[1])};
+  return null;
 }
 function invalidateMutationSnapshots(url:string){
   const path=url.split('?')[0];
@@ -120,13 +197,16 @@ function mutationTaskIdOf(operation:string){
   if(batch)return decodeURIComponent(batch[1]);
   return '';
 }
-function observeMutationSuccess(url:string,data:unknown){
+function observeMutationSuccess(url:string,data:unknown,requestSeq:number,scopeVersion:number){
   const parsed=parseProjectPath(url.split('?')[0]);
   if(!parsed)return;
   const {projectId,operation}=parsed;
   if(!isAsyncMaterialAcceptance(operation))return;
-  if(!responseMatchesProject(projectId,data))return;
   const requestedId=mutationTaskIdOf(operation);
+  const storageOperation=/^storage-imports\/(?:scan|[^/]+\/confirm)$/.test(operation);
+  if(storageOperation){
+    if(!isMaterialImportTask(data,projectId,requestedId||undefined))return;
+  }else if(!responseMatchesProject(projectId,data))return;
   const taskId=taskIdOf(data),status=taskStatusOf(data);
   if(!taskId){
     // Only reached by a malformed/unexpected accepted response. Keep the
@@ -134,18 +214,10 @@ function observeMutationSuccess(url:string,data:unknown){
     beginReadSnapshotTask([...MATERIAL_GROUPS],projectId);
     return;
   }
-  if(requestedId&&requestedId!==taskId){
-    // Never release/associate the route identity through a mismatched receipt.
-    beginReadSnapshotTask([...MATERIAL_GROUPS],projectId,requestedId);
-    return;
-  }
-  if(status){
-    applyTaskObservation(projectId,taskId,status);
-    return;
-  }
-  beginReadSnapshotTask([...MATERIAL_GROUPS],projectId,taskId);
+  if(requestedId&&requestedId!==taskId)return;
+  applyOrderedTaskMutation(projectId,taskId,status,requestSeq,scopeVersion);
 }
-function observeBatchRecord(projectId:string,value:unknown,expectedId?:string){
+function observeBatchRecord(projectId:string,value:unknown,expectedId:string|undefined,requestSeq:number,scopeVersion:number){
   const record=objectRecord(value);
   if(String(record.project_id??'').trim()!==projectId)return;
   const taskId=String(record.task_id??record.id??'').trim();
@@ -153,26 +225,26 @@ function observeBatchRecord(projectId:string,value:unknown,expectedId?:string){
   if(record.task_id&&record.id&&String(record.task_id)!==String(record.id))return;
   if(expectedId&&taskId!==expectedId)return;
   const status=taskStatusOf(record);
-  if(status)applyTaskObservation(projectId,taskId,status);
+  if(status)applyOrderedTaskRead(projectId,taskId,status,requestSeq,scopeVersion);
 }
-function observeReadSuccess(url:string,data:unknown){
+function observeReadSuccess(url:string,data:unknown,requestSeq:number,scopeVersion:number){
   const parsed=parseProjectPath(url.split('?')[0]);
   if(!parsed)return;
   const {projectId,operation}=parsed;
   if(operation==='material-batches'){
     const record=objectRecord(data);
     const items=Array.isArray(record.items)?record.items as unknown[]:[];
-    for(const item of items)observeBatchRecord(projectId,item);
+    for(const item of items)observeBatchRecord(projectId,item,undefined,requestSeq,scopeVersion);
     return;
   }
   const batch=/^material-batches\/([^/]+)$/.exec(operation);
   if(batch){
-    observeBatchRecord(projectId,data,decodeURIComponent(batch[1]));
+    observeBatchRecord(projectId,data,decodeURIComponent(batch[1]),requestSeq,scopeVersion);
     return;
   }
   const byRequest=/^material-batches\/by-request\/([^/]+)$/.exec(operation);
   if(byRequest){
-    observeBatchRecord(projectId,data);
+    observeBatchRecord(projectId,data,undefined,requestSeq,scopeVersion);
     return;
   }
   const importDetail=/^import\/jobs\/([^/]+)$/.exec(operation);
@@ -186,18 +258,17 @@ function observeReadSuccess(url:string,data:unknown){
       if(!id||(importDetail&&responseId!==id))continue;
       const status=taskStatusOf(record);
       if(!status)continue;
-      applyTaskObservation(projectId,id,status,IDLE_IMPORT_JOB_STATUSES);
+      applyOrderedTaskRead(projectId,id,status,requestSeq,scopeVersion,IDLE_IMPORT_JOB_STATUSES);
     }
     return;
   }
   const storageImport=/^storage-imports\/([^/]+)$/.exec(operation);
   if(storageImport){
     const routeId=decodeURIComponent(storageImport[1]);
-    const record=objectRecord(data);
-    const responseId=String(record.task_id??'').trim();
-    const status=taskStatusOf(record);
-    if(responseId!==routeId||String(record.project_id??'').trim()!==projectId||!status)return;
-    applyTaskObservation(projectId,responseId,status);
+    if(!isMaterialImportTask(data,projectId,routeId))return;
+    const status=taskStatusOf(data);
+    if(!status)return;
+    applyOrderedTaskRead(projectId,routeId,status,requestSeq,scopeVersion);
     return;
   }
   if(operation==='tasks'){
@@ -210,7 +281,7 @@ function observeReadSuccess(url:string,data:unknown){
       if(kind!=='MATERIAL_BATCH'&&kind!=='MATERIAL_IMPORT')continue;
       const taskId=String(row.task_id??row.id??'').trim();
       const status=taskStatusOf(row);
-      if(taskId&&status)applyTaskObservation(projectId,taskId,status);
+      if(taskId&&status)applyOrderedTaskRead(projectId,taskId,status,requestSeq,scopeVersion);
     }
     return;
   }
@@ -222,7 +293,7 @@ function observeReadSuccess(url:string,data:unknown){
     if(kind!=='MATERIAL_BATCH'&&kind!=='MATERIAL_IMPORT')return;
     const taskId=taskIdOf(data),status=taskStatusOf(data);
     if(taskId!==urlId||responseProjectId(data)!==projectId||!status)return;
-    applyTaskObservation(projectId,taskId,status);
+    applyOrderedTaskRead(projectId,taskId,status,requestSeq,scopeVersion);
   }
 }
 function errorText(value:unknown){
@@ -273,27 +344,35 @@ export async function readApiJson<T>(response:Response,mutation=false):Promise<T
 export function request<T>(url:string,options:RequestInit={},timeoutMs?:number):Promise<T>{
   const mutation=!!options.method&&!['GET','HEAD'].includes(options.method.toUpperCase());
   const scopeVersion=readSnapshotScopeVersion();
+  const requestSeq=++observationSequence;
+  const readTarget=!mutation?knownReadTaskTarget(url):null;
   return withRequestDeadline(async signal=>{
-    const headers=new Headers(options.headers);
-    if(!(options.body instanceof FormData)&&!headers.has('Content-Type'))headers.set('Content-Type','application/json');
-    const response=await fetch(url,{...options,credentials:'same-origin',signal,headers});
-    if(mutation&&response.ok&&isReadSnapshotScopeCurrent(scopeVersion))invalidateMutationSnapshots(url);
-    let data:T;
-    try{data=await readApiJson<T>(response,mutation)}
-    catch(error){
-      // Parse the real 403 error first; invalidating the shared flight before
-      // response.json()/withRequestDeadline settles would replace the
-      // authoritative error with AbortError, so retire the scope next task.
-      if(!mutation&&response.status===403)setTimeout(()=>{
-        if(isReadSnapshotScopeCurrent(scopeVersion))invalidateForbiddenRead(url);
-      },0);
+    try{
+      const headers=new Headers(options.headers);
+      if(!(options.body instanceof FormData)&&!headers.has('Content-Type'))headers.set('Content-Type','application/json');
+      const response=await fetch(url,{...options,credentials:'same-origin',signal,headers});
+      if(mutation&&response.ok&&!signal.aborted&&isReadSnapshotScopeCurrent(scopeVersion))invalidateMutationSnapshots(url);
+      let data:T;
+      try{data=await readApiJson<T>(response,mutation)}
+      catch(error){
+        // Parse the real 403 error first; invalidating the shared flight before
+        // response.json()/withRequestDeadline settles would replace the
+        // authoritative error with AbortError, so retire the scope next task.
+        if(!mutation&&response.status===403&&!signal.aborted)setTimeout(()=>{
+          if(!signal.aborted&&isReadSnapshotScopeCurrent(scopeVersion))invalidateForbiddenRead(url);
+        },0);
+        throw error;
+      }
+      if(!signal.aborted&&isReadSnapshotScopeCurrent(scopeVersion)){
+        if(mutation&&response.ok)observeMutationSuccess(url,data,requestSeq,scopeVersion);
+        else if(!mutation&&response.ok)observeReadSuccess(url,data,requestSeq,scopeVersion);
+      }
+      return data;
+    }catch(error){
+      if(!mutation&&readTarget&&!signal.aborted&&!isAbortError(error)&&isReadSnapshotScopeCurrent(scopeVersion))
+        noteTaskReadFailure(readTarget.projectId,readTarget.taskId,requestSeq,scopeVersion);
       throw error;
     }
-    if(isReadSnapshotScopeCurrent(scopeVersion)){
-      if(mutation&&response.ok)observeMutationSuccess(url,data);
-      else if(!mutation&&response.ok)observeReadSuccess(url,data);
-    }
-    return data;
   },{signal:options.signal||undefined,mutation,timeoutMs});
 }
 // Text responses (logs/reports) keep the same 401/deadline/cancel contract as JSON reads.
@@ -306,8 +385,8 @@ export function requestText(url:string,options:RequestInit={}):Promise<string>{
     const response=await fetch(url,{...options,credentials:'same-origin',signal,headers});
     if(!response.ok){
       const error=await apiError(response,mutation,true);
-      if(!mutation&&response.status===403)setTimeout(()=>{
-        if(isReadSnapshotScopeCurrent(scopeVersion))invalidateForbiddenRead(url);
+      if(!mutation&&response.status===403&&!signal.aborted)setTimeout(()=>{
+        if(!signal.aborted&&isReadSnapshotScopeCurrent(scopeVersion))invalidateForbiddenRead(url);
       },0);
       throw error;
     }

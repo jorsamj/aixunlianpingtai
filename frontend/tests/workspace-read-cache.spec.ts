@@ -8,6 +8,14 @@ import {
 const algorithms:ReadSnapshot={projectId:'p',group:'algorithms',identity:'page:1',ttlMs:60_000};
 const tasks:ReadSnapshot={projectId:'p',group:'training-tasks',identity:'page:1',ttlMs:5_000};
 const signal=()=>new AbortController().signal;
+function deferred<T>(){let resolve!:(value:T)=>void;const promise=new Promise<T>(done=>{resolve=done});return {promise,resolve};}
+async function waitFor(predicate:()=>boolean){
+  for(let index=0;index<100;index++){
+    if(predicate())return;
+    await new Promise<void>(resolve=>setImmediate(resolve));
+  }
+  throw new Error('condition was not reached');
+}
 
 test.beforeEach(()=>activateReadSnapshotScope('actor','p'));
 test.afterEach(()=>activateReadSnapshotScope('',''));
@@ -429,9 +437,9 @@ test('concurrent storage tasks, cross-project ids, malformed auto tokens and acc
     if(scan&&method==='POST'){
       const projectId=scan[1],body=JSON.parse(String(init?.body||'{}'));
       const id=String(body.marker||'T');
-      if(id==='NO-ID')return Promise.resolve(json({project_id:projectId,status:'QUEUED'}));
+      if(id==='NO-ID')return Promise.resolve(json({project_id:projectId,kind:'MATERIAL_IMPORT',status:'QUEUED'}));
       statuses.set(`${projectId}:${id}`,'QUEUED');
-      return Promise.resolve(json({task_id:id,project_id:projectId,status:'QUEUED'}));
+      return Promise.resolve(json({task_id:id,project_id:projectId,kind:'MATERIAL_IMPORT',status:'QUEUED'}));
     }
     const detail=/^\/api\/v61\/projects\/([pq])\/storage-imports\/([^/]+)$/.exec(path);
     if(detail&&method==='GET'){
@@ -441,7 +449,10 @@ test('concurrent storage tasks, cross-project ids, malformed auto tokens and acc
         delayedSwitch=false;switchStarted();
         return new Promise<Response>(resolve=>{releaseSwitch=resolve});
       }
-      return Promise.resolve(json({task_id:id,project_id:projectId,status}));
+      return Promise.resolve(json({task_id:id,project_id:projectId,kind:'MATERIAL_IMPORT',status}));
+    }
+    if(path==='/api/v62/projects/p/material-batches'&&method==='POST'){
+      return Promise.resolve(json({project_id:'p',status:'QUEUED'}));
     }
     return Promise.resolve(json({detail:'unexpected '+method+' '+url},404));
   }) as typeof fetch;
@@ -488,10 +499,13 @@ test('concurrent storage tasks, cross-project ids, malformed auto tokens and acc
     statuses.set('p:SAME','SUCCEEDED');
     await request('/api/v61/projects/p/storage-imports/SAME',{signal:signal()});
     expect(pending('p')).toBe(false);
-    // Malformed acceptance without a task id remains conservatively blocked until account scope reset; real routes always carry ids.
+    // Invalid storage-import responses missing required task identity are rejected rather than creating pending state.
     await request('/api/v61/projects/p/storage-imports/scan',{method:'POST',body:JSON.stringify({marker:'NO-ID'})});
-    expect(pending('p')).toBe(true);
+    expect(pending('p')).toBe(false);
     await request('/api/v61/projects/p/storage-imports/arbitrary',{signal:signal()});
+    expect(pending('p')).toBe(false);
+    // A malformed non-storage-import 2xx response still keeps the defensive auto token until account scope reset.
+    await request('/api/v62/projects/p/material-batches',{method:'POST',body:'{}'});
     expect(pending('p')).toBe(true);
     activateReadSnapshotScope('other-actor','p');
     expect(pending('p')).toBe(false);
@@ -506,12 +520,343 @@ test('concurrent storage tasks, cross-project ids, malformed auto tokens and acc
     activateReadSnapshotScope('actor-2','p');
     await request('/api/v61/projects/p/storage-imports/scan',{method:'POST',body:JSON.stringify({marker:'SWITCH'})});
     expect(pending('p')).toBe(true);
-    releaseSwitch(json({task_id:'SWITCH',project_id:'p',status:'SUCCEEDED'}));
+    releaseSwitch(json({task_id:'SWITCH',project_id:'p',kind:'MATERIAL_IMPORT',status:'SUCCEEDED'}));
     await expect(stale).resolves.toMatchObject({task_id:'SWITCH',status:'SUCCEEDED'});
     expect(pending('p')).toBe(true);
     statuses.set('p:SWITCH','SUCCEEDED');
     await request('/api/v61/projects/p/storage-imports/SWITCH',{signal:signal()});
     expect(pending('p')).toBe(false);
+  }finally{globalThis.fetch=originalFetch;activateReadSnapshotScope('','')}
+});
+
+test('late storage-import RUNNING cannot reopen a confirmed SUCCEEDED task or defeat cache reuse',async()=>{
+  const originalFetch=globalThis.fetch;
+  const base='/api/v61/projects/p/storage-imports';
+  const json=(data:unknown,status=200)=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json'}});
+  const responses:Array<{promise:Promise<Response>;resolve:(value:Response)=>void}>=[];
+  let reads=0;
+  globalThis.fetch=(async(input:RequestInfo|URL,init?:RequestInit)=>{
+    const url=String(input),method=(init?.method||'GET').toUpperCase();
+    if(url===base+'/scan'&&method==='POST')return json({task_id:'T',project_id:'p',kind:'MATERIAL_IMPORT',status:'QUEUED'});
+    if(url===base+'/T'&&method==='GET'){
+      reads++;const pending=deferred<Response>();responses.push(pending);return pending.promise;
+    }
+    return json({detail:'unexpected'},404);
+  }) as typeof fetch;
+  try{
+    activateReadSnapshotScope('actor','p');
+    const {request}=await import('../src/app/http');
+    const pending=()=>hasPendingReadSnapshotTasks(['materials','negative-pool'],'p');
+    await request(base+'/scan',{method:'POST',body:'{}'});
+    expect(pending()).toBe(true);
+    const old=request(base+'/T',{signal:signal()});
+    await waitFor(()=>reads===1);
+    const fresh=request(base+'/T',{signal:signal()});
+    await waitFor(()=>reads===2);
+    responses[1].resolve(json({task_id:'T',project_id:'p',kind:'MATERIAL_IMPORT',status:'SUCCEEDED'}));
+    await fresh;
+    expect(pending()).toBe(false);
+    responses[0].resolve(json({task_id:'T',project_id:'p',kind:'MATERIAL_IMPORT',status:'RUNNING'}));
+    await old;
+    expect(pending()).toBe(false);
+    const materials:ReadSnapshot={projectId:'p',group:'materials',identity:'page:1',ttlMs:30_000};
+    let dataReads=0;const read=async()=>({rows:++dataReads});
+    expect((await readSnapshot(materials,read,signal())).source).toBe('network');
+    expect((await readSnapshot(materials,read,signal())).source).toBe('cache');
+  }finally{globalThis.fetch=originalFetch;activateReadSnapshotScope('','')}
+});
+
+test('late AWAITING_CONFIRMATION cannot release confirm RUNNING and a new confirm cycle can reopen protection',async()=>{
+  const originalFetch=globalThis.fetch;
+  const base='/api/v61/projects/p/storage-imports';
+  const json=(data:unknown,status=200)=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json'}});
+  const responses:Array<{promise:Promise<Response>;resolve:(value:Response)=>void}>=[];
+  let reads=0;
+  globalThis.fetch=(async(input:RequestInfo|URL,init?:RequestInit)=>{
+    const url=String(input),method=(init?.method||'GET').toUpperCase();
+    if(url===base+'/scan'&&method==='POST')return json({task_id:'T',project_id:'p',kind:'MATERIAL_IMPORT',status:'QUEUED'});
+    if(url===base+'/T/confirm'&&method==='POST')return json({task_id:'T',project_id:'p',kind:'MATERIAL_IMPORT',status:'RUNNING'});
+    if(url===base+'/T'&&method==='GET'){
+      reads++;const pending=deferred<Response>();responses.push(pending);return pending.promise;
+    }
+    return json({detail:'unexpected'},404);
+  }) as typeof fetch;
+  try{
+    activateReadSnapshotScope('actor','p');
+    const {request}=await import('../src/app/http');
+    const pending=()=>hasPendingReadSnapshotTasks(['materials','negative-pool'],'p');
+    await request(base+'/scan',{method:'POST',body:'{}'});
+    expect(pending()).toBe(true);
+    const oldAwaiting=request(base+'/T',{signal:signal()});
+    await waitFor(()=>reads===1);
+    await request(base+'/T/confirm',{method:'POST',body:JSON.stringify({label_mapping:{},accept_quality_report:false})});
+    expect(pending()).toBe(true);
+    responses[0].resolve(json({task_id:'T',project_id:'p',kind:'MATERIAL_IMPORT',status:'AWAITING_CONFIRMATION'}));
+    await oldAwaiting;
+    expect(pending()).toBe(true);
+    const fresh=request(base+'/T',{signal:signal()});
+    await waitFor(()=>reads===2);
+    responses[1].resolve(json({task_id:'T',project_id:'p',kind:'MATERIAL_IMPORT',status:'SUCCEEDED'}));
+    await fresh;
+    expect(pending()).toBe(false);
+    // A legitimate new confirmation cycle can reopen protection after a terminal state.
+    await request(base+'/T/confirm',{method:'POST',body:'{}'});
+    expect(pending()).toBe(true);
+    const next=request(base+'/T',{signal:signal()});
+    await waitFor(()=>reads===3);
+    responses[2].resolve(json({task_id:'T',project_id:'p',kind:'MATERIAL_IMPORT',status:'SUCCEEDED'}));
+    await next;
+    expect(pending()).toBe(false);
+  }finally{globalThis.fetch=originalFetch;activateReadSnapshotScope('','')}
+});
+
+test('old generic-task RUNNING cannot reopen storage-import SUCCEEDED across status interfaces',async()=>{
+  const originalFetch=globalThis.fetch;
+  const base='/api/v61/projects/p/storage-imports';
+  const json=(data:unknown,status=200)=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json'}});
+  const generic=deferred<Response>();let genericReads=0;
+  globalThis.fetch=(async(input:RequestInfo|URL,init?:RequestInit)=>{
+    const url=String(input),method=(init?.method||'GET').toUpperCase();
+    if(url===base+'/scan'&&method==='POST')return json({task_id:'T',project_id:'p',kind:'MATERIAL_IMPORT',status:'QUEUED'});
+    if(url===base+'/T'&&method==='GET')return json({task_id:'T',project_id:'p',kind:'MATERIAL_IMPORT',status:'SUCCEEDED'});
+    if(url==='/api/v62/projects/p/tasks/T'&&method==='GET'){genericReads++;return generic.promise}
+    return json({detail:'unexpected'},404);
+  }) as typeof fetch;
+  try{
+    activateReadSnapshotScope('actor','p');
+    const {request}=await import('../src/app/http');
+    const pending=()=>hasPendingReadSnapshotTasks(['materials','negative-pool'],'p');
+    await request(base+'/scan',{method:'POST',body:'{}'});
+    expect(pending()).toBe(true);
+    const oldGeneric=request('/api/v62/projects/p/tasks/T',{signal:signal()});
+    await waitFor(()=>genericReads===1);
+    await request(base+'/T',{signal:signal()});
+    expect(pending()).toBe(false);
+    generic.resolve(json({task_id:'T',project_id:'p',kind:'MATERIAL_IMPORT',status:'RUNNING'}));
+    await oldGeneric;
+    expect(pending()).toBe(false);
+  }finally{globalThis.fetch=originalFetch;activateReadSnapshotScope('','')}
+});
+
+test('old terminal response cannot release a legitimate retry cycle and a later retry can still reopen protection',async()=>{
+  const originalFetch=globalThis.fetch;
+  const base='/api/v62/projects/p/material-batches';
+  const json=(data:unknown,status=200)=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json'}});
+  const oldRead=deferred<Response>();let detailReads=0;
+  globalThis.fetch=(async(input:RequestInfo|URL,init?:RequestInit)=>{
+    const url=String(input),method=(init?.method||'GET').toUpperCase();
+    if(url===base&&method==='POST')return json({id:'M',task_id:'M',project_id:'p',kind:'MATERIAL_BATCH',status:'QUEUED'});
+    if(url===base+'/M/retry'&&method==='POST')return json({id:'M',task_id:'M',project_id:'p',kind:'MATERIAL_BATCH',status:'QUEUED'});
+    if(url===base+'/M'&&method==='GET'){
+      detailReads++;
+      if(detailReads===1)return oldRead.promise;
+      return json({id:'M',task_id:'M',project_id:'p',kind:'MATERIAL_BATCH',status:'SUCCEEDED'});
+    }
+    return json({detail:'unexpected'},404);
+  }) as typeof fetch;
+  try{
+    activateReadSnapshotScope('actor','p');
+    const {request}=await import('../src/app/http');
+    const pending=()=>hasPendingReadSnapshotTasks(['materials','negative-pool'],'p');
+    await request(base,{method:'POST',body:'{}'});
+    expect(pending()).toBe(true);
+    const stale=request(base+'/M',{signal:signal()});
+    await waitFor(()=>detailReads===1);
+    await request(base+'/M/retry',{method:'POST',body:'{}'});
+    expect(pending()).toBe(true);
+    oldRead.resolve(json({id:'M',task_id:'M',project_id:'p',kind:'MATERIAL_BATCH',status:'SUCCEEDED'}));
+    await stale;
+    expect(pending()).toBe(true);
+    await request(base+'/M',{signal:signal()});
+    expect(pending()).toBe(false);
+    await request(base+'/M/retry',{method:'POST',body:'{}'});
+    expect(pending()).toBe(true);
+    await request(base+'/M',{signal:signal()});
+    expect(pending()).toBe(false);
+  }finally{globalThis.fetch=originalFetch;activateReadSnapshotScope('','')}
+});
+
+test('failed newer read rejects older response while cancelled or timed-out reads never write late state',async()=>{
+  const originalFetch=globalThis.fetch;
+  const base='/api/v61/projects/p/storage-imports';
+  const json=(data:unknown,status=200)=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json'}});
+  const task=(id:string,status='SUCCEEDED')=>({task_id:id,project_id:'p',kind:'MATERIAL_IMPORT',status});
+  const pendingReads=new Map<string,Array<{promise:Promise<Response>;resolve:(value:Response)=>void}>>();
+  const readCounts=new Map<string,number>();
+  let scanCount=0;
+  globalThis.fetch=(async(input:RequestInfo|URL,init?:RequestInit)=>{
+    const url=String(input),method=(init?.method||'GET').toUpperCase();
+    if(url===base+'/scan'&&method==='POST'){
+      const body=JSON.parse(String(init?.body||'{}'));
+      const id=String(body.marker||`S${++scanCount}`);
+      return json(task(id,'QUEUED'));
+    }
+    const match=/\/storage-imports\/([^/]+)$/.exec(url);
+    if(match&&method==='GET'){
+      const id=decodeURIComponent(match[1]),count=(readCounts.get(id)||0)+1;readCounts.set(id,count);
+      if(id==='G'&&count===2)return json({detail:'temporary failure'},500);
+      if((id==='G'&&count===1)||((id==='CAN'||id==='TO')&&count===1)){
+        const pending=deferred<Response>();const list=pendingReads.get(id)||[];list.push(pending);pendingReads.set(id,list);return pending.promise;
+      }
+      return json(task(id,'SUCCEEDED'));
+    }
+    return json({detail:'unexpected'},404);
+  }) as typeof fetch;
+  try{
+    activateReadSnapshotScope('actor','p');
+    const {request}=await import('../src/app/http');
+    const pending=()=>hasPendingReadSnapshotTasks(['materials','negative-pool'],'p');
+    // A newer failed read establishes order without claiming a confirmed task state; later terminal still releases.
+    await request(base+'/scan',{method:'POST',body:JSON.stringify({marker:'G'})});
+    expect(pending()).toBe(true);
+    const older=request(base+'/G',{signal:signal()});
+    await waitFor(()=>(pendingReads.get('G')?.length||0)===1);
+    await expect(request(base+'/G',{signal:signal()})).rejects.toMatchObject({httpStatus:500});
+    pendingReads.get('G')![0].resolve(json(task('G','SUCCEEDED')));
+    await older;
+    expect(pending()).toBe(true);
+    await request(base+'/G',{signal:signal()});
+    expect(pending()).toBe(false);
+    // Caller cancellation: the late successful response cannot write observation state.
+    await request(base+'/scan',{method:'POST',body:JSON.stringify({marker:'CAN'})});
+    expect(pending()).toBe(true);
+    const controller=new AbortController();
+    const cancelled=request(base+'/CAN',{signal:controller.signal});
+    await waitFor(()=>(pendingReads.get('CAN')?.length||0)===1);
+    controller.abort();
+    await expect(cancelled).rejects.toMatchObject({name:'AbortError'});
+    pendingReads.get('CAN')![0].resolve(json(task('CAN','SUCCEEDED')));
+    await new Promise<void>(resolve=>setImmediate(resolve));
+    expect(pending()).toBe(true);
+    await request(base+'/CAN',{signal:signal()});
+    expect(pending()).toBe(false);
+    // Timeout: the late response from the aborted underlying operation cannot change state.
+    await request(base+'/scan',{method:'POST',body:JSON.stringify({marker:'TO'})});
+    expect(pending()).toBe(true);
+    const timed=request(base+'/TO',{signal:signal()},25);
+    await waitFor(()=>(pendingReads.get('TO')?.length||0)===1);
+    await expect(timed).rejects.toMatchObject({code:'REQUEST_TIMEOUT'});
+    pendingReads.get('TO')![0].resolve(json(task('TO','SUCCEEDED')));
+    await new Promise<void>(resolve=>setImmediate(resolve));
+    expect(pending()).toBe(true);
+    await request(base+'/TO',{signal:signal()});
+    expect(pending()).toBe(false);
+  }finally{globalThis.fetch=originalFetch;activateReadSnapshotScope('','')}
+});
+
+test('late response from independent task A cannot change task B protection',async()=>{
+  const originalFetch=globalThis.fetch;
+  const base='/api/v61/projects/p/storage-imports';
+  const json=(data:unknown,status=200)=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json'}});
+  const oldA=deferred<Response>();let aReads=0;
+  globalThis.fetch=(async(input:RequestInfo|URL,init?:RequestInit)=>{
+    const url=String(input),method=(init?.method||'GET').toUpperCase();
+    if(url===base+'/scan'&&method==='POST'){
+      const body=JSON.parse(String(init?.body||'{}'));
+      return json({task_id:String(body.marker),project_id:'p',kind:'MATERIAL_IMPORT',status:'QUEUED'});
+    }
+    if(url===base+'/A'&&method==='GET'){
+      aReads++;
+      if(aReads===1)return oldA.promise;
+      return json({task_id:'A',project_id:'p',kind:'MATERIAL_IMPORT',status:'SUCCEEDED'});
+    }
+    if(url===base+'/B'&&method==='GET')return json({task_id:'B',project_id:'p',kind:'MATERIAL_IMPORT',status:'SUCCEEDED'});
+    return json({detail:'unexpected'},404);
+  }) as typeof fetch;
+  try{
+    activateReadSnapshotScope('actor','p');
+    const {request}=await import('../src/app/http');
+    const pending=()=>hasPendingReadSnapshotTasks(['materials','negative-pool'],'p');
+    await request(base+'/scan',{method:'POST',body:JSON.stringify({marker:'A'})});
+    await request(base+'/scan',{method:'POST',body:JSON.stringify({marker:'B'})});
+    expect(pending()).toBe(true);
+    const staleA=request(base+'/A',{signal:signal()});
+    await waitFor(()=>aReads===1);
+    await request(base+'/A',{signal:signal()});
+    expect(pending()).toBe(true);
+    oldA.resolve(json({task_id:'A',project_id:'p',kind:'MATERIAL_IMPORT',status:'RUNNING'}));
+    await staleA;
+    expect(pending()).toBe(true);
+    await request(base+'/B',{signal:signal()});
+    expect(pending()).toBe(false);
+  }finally{globalThis.fetch=originalFetch;activateReadSnapshotScope('','')}
+});
+
+test('storage import observation requires MATERIAL_IMPORT kind and exact task and project identity',async()=>{
+  const originalFetch=globalThis.fetch;
+  const base='/api/v61/projects/p/storage-imports';
+  const json=(data:unknown,status=200)=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json'}});
+  const detailResponses=[
+    {task_id:'T',project_id:'p',kind:'UNRELATED',status:'SUCCEEDED'},
+    {task_id:'T',project_id:'p',status:'SUCCEEDED'},
+    {task_id:'T',project_id:'p',kind:'',status:'SUCCEEDED'},
+    {task_id:'T',project_id:'p',kind:'material_import',status:'SUCCEEDED'},
+    {task_id:'OTHER',project_id:'p',kind:'MATERIAL_IMPORT',status:'SUCCEEDED'},
+    {task_id:'T',project_id:'q',kind:'MATERIAL_IMPORT',status:'SUCCEEDED'},
+    {project_id:'p',kind:'MATERIAL_IMPORT',status:'SUCCEEDED'},
+    {task_id:'T',project_id:'p',kind:'MATERIAL_IMPORT',status:'SUCCEEDED'},
+  ];
+  let detailIndex=0;
+  globalThis.fetch=(async(input:RequestInfo|URL,init?:RequestInit)=>{
+    const url=String(input),method=(init?.method||'GET').toUpperCase();
+    if(url===base+'/scan'&&method==='POST'){
+      const body=JSON.parse(String(init?.body||'{}'));
+      if(body.badScan)return json({task_id:'BADSCAN',project_id:'p',kind:'UNRELATED',status:'QUEUED'});
+      return json({task_id:String(body.marker||'T'),project_id:'p',kind:'MATERIAL_IMPORT',status:'QUEUED'});
+    }
+    if(url===base+'/T'&&method==='GET'){
+      const response=detailResponses[Math.min(detailIndex++,detailResponses.length-1)];
+      return json(response);
+    }
+    if(url===base+'/GHOST'&&method==='GET'){
+      return json({task_id:'GHOST',project_id:'p',kind:'UNRELATED',status:'RUNNING'});
+    }
+    if(url===base+'/U'&&method==='GET'){
+      return json({task_id:'U',project_id:'p',kind:'MATERIAL_IMPORT',status:'SUCCEEDED'});
+    }
+    if(url==='/api/v62/projects/p/tasks/U'&&method==='GET'){
+      return json({task_id:'U',project_id:'p',kind:'TRAINING',status:'SUCCEEDED'});
+    }
+    if(url===base+'/V/confirm'&&method==='POST'){
+      return json({task_id:'V',project_id:'p',kind:'UNRELATED',status:'SUCCEEDED'});
+    }
+    if(url===base+'/V'&&method==='GET'){
+      return json({task_id:'V',project_id:'p',kind:'MATERIAL_IMPORT',status:'SUCCEEDED'});
+    }
+    return json({detail:'unexpected '+method+' '+url},404);
+  }) as typeof fetch;
+  try{
+    activateReadSnapshotScope('actor','p');
+    const {request}=await import('../src/app/http');
+    const pending=()=>hasPendingReadSnapshotTasks(['materials','negative-pool'],'p');
+    await request(base+'/scan',{method:'POST',body:'{}'});
+    expect(pending()).toBe(true);
+    for(let index=0;index<detailResponses.length-1;index++){
+      await request(base+'/T',{signal:signal()});
+      expect(pending(),`response ${index+1}`).toBe(true);
+    }
+    await request(base+'/T',{signal:signal()});
+    expect(pending()).toBe(false);
+    // Wrong kind cannot create an unrelated pending record when the task was not protected.
+    await request(base+'/GHOST',{signal:signal()});
+    expect(pending()).toBe(false);
+    // Wrong kind in an accepted scan response is not adopted as a trusted task.
+    await request(base+'/scan',{method:'POST',body:JSON.stringify({badScan:true})});
+    expect(pending()).toBe(false);
+    // A different task type with the same ID cannot release the storage-import protection.
+    await request(base+'/scan',{method:'POST',body:JSON.stringify({marker:'U'})});
+    expect(pending()).toBe(true);
+    await request('/api/v62/projects/p/tasks/U',{signal:signal()});
+    expect(pending()).toBe(true);
+    await request(base+'/U',{signal:signal()});
+    expect(pending()).toBe(false);
+    // Wrong kind in a confirmation response cannot release the original pending task.
+    await request(base+'/scan',{method:'POST',body:JSON.stringify({marker:'V'})});
+    expect(pending()).toBe(true);
+    await request(base+'/V/confirm',{method:'POST',body:'{}'});
+    expect(pending()).toBe(true);
+    await request(base+'/V',{signal:signal()});
+    expect(pending()).toBe(false);
   }finally{globalThis.fetch=originalFetch;activateReadSnapshotScope('','')}
 });
 
