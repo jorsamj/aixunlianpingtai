@@ -29,6 +29,104 @@ async function commonApi(page:Page,handler:(route:any,url:URL,method:string)=>Pr
  });
 }
 
+function materialEchoRows(count=12){
+ return Array.from({length:count},(_,index)=>materialRow(`echo-${index+1}`));
+}
+async function installMaterialEchoApi(page:Page){
+ const rows=materialEchoRows();
+ let currentHold:{start:()=>void;release:()=>void;gate:Promise<void>}|null=null;
+ const control={
+  mode:'ok' as 'ok'|'500'|'403',
+  revision:7,
+  summaryRevision:null as null|(()=>number),
+  summaryCount:null as null|((body:{image_ids?:string[]})=>number),
+  listReads:0,
+  summaryCalls:0,
+  lastSummary:null as {image_ids?:string[]}|null,
+  holdNext(){
+   let start!:()=>void,release!:()=>void;
+   const started=new Promise<void>(resolve=>{start=resolve});
+   const gate=new Promise<void>(resolve=>{release=resolve});
+   currentHold={start,release,gate};
+   return {started,release:()=>{release();return gate}};
+  },
+ };
+ await commonApi(page,async(route,url,method)=>{
+  const path=url.pathname;
+  if(path==='/api/v61/projects/p/materials'&&method==='GET'){
+   control.listReads++;
+   if(currentHold){
+    const hold=currentHold;currentHold=null;hold.start();await hold.gate;
+   }
+   if(control.mode==='500'){await route.fulfill({status:500,json:{detail:'临时读取失败'}});return true}
+   if(control.mode==='403'){await route.fulfill({status:403,json:{detail:'DENIED'}});return true}
+   await route.fulfill({json:{ok:true,project_id:'p',page:1,page_size:48,total_pages:1,has_next:false,repository_revision:control.revision,items:rows}});
+   return true;
+  }
+  if(path==='/api/v60/projects/p/annotation-selections/summary'&&method==='POST'){
+   control.summaryCalls++;
+   const body=route.request().postDataJSON() as {image_ids?:string[]};
+   control.lastSummary=body;
+   const count=control.summaryCount?control.summaryCount(body):(body.image_ids?.length||0);
+   const revision=control.summaryRevision?control.summaryRevision():control.revision;
+   await route.fulfill({json:{count,repository_revision:revision}});
+   return true;
+  }
+  if(path==='/api/v61/projects/p/negative-pool/categories'&&method==='GET'){
+   await route.fulfill({json:{items:[],category_revision:'2',category_operations_supported:true}});return true;
+  }
+  if(path==='/api/v62/projects/p/material-batches/estimate'&&method==='POST'){
+   const body=route.request().postDataJSON() as {selection_spec?:{image_ids?:string[]}};
+   const ids=body.selection_spec?.image_ids||[];
+   await route.fulfill({json:{
+    supported:true,count:ids.length,
+    selection_spec:{scope:'SELECTED',image_ids:ids,repository_revision:control.revision},
+    deletion_preview:{plan_id:'plan-echo-pending',confirmation_credential:'confirm-echo',
+     gt_count:0,current_test_count:0,historical_reference_count:0,active_reference_count:0,
+     reference_diagnostics_state:'complete'},
+   }});
+   return true;
+  }
+  if(path==='/api/v62/projects/p/material-batches'&&method==='POST'){
+   await route.fulfill({json:{id:'plan-echo-pending',task_id:'plan-echo-pending',project_id:'p',
+    operation:'DELETE_INDEX',status:'QUEUED',total:1}});
+   return true;
+  }
+  if(path==='/api/v62/projects/p/material-batches/plan-echo-pending'&&method==='GET'){
+   await route.fulfill({json:{id:'plan-echo-pending',task_id:'plan-echo-pending',project_id:'p',
+    operation:'DELETE_INDEX',status:'QUEUED',total:1}});
+   return true;
+  }
+  return false;
+ });
+ return control;
+}
+async function loadSelectedMaterialAndLeave(page:Page,query='alpha'){
+ const cards=page.locator('.material-results .material-card');
+ await page.goto(`/app/#/projects/p/materials?query=${query}`);
+ await expect(cards).toHaveCount(12);
+ const first=cards.first();
+ await first.hover();
+ await first.locator('.material-card-check').click();
+ await expect(page.locator('.material-card.is-selected')).toHaveCount(1);
+ await page.evaluate(()=>window.scrollTo(0,260));
+ const savedScroll=await page.evaluate(()=>Math.round(window.scrollY));
+ expect(savedScroll).toBeGreaterThan(100);
+ await page.getByRole('navigation',{name:'素材库样本分类'}).getByRole('link',{name:'负样本',exact:true}).evaluate(element=>(element as HTMLElement).click());
+ await expect(page).toHaveURL(/materials\/negative-pool/);
+ await expect(page.getByRole('heading',{name:'项目公共负样本池',exact:true})).toBeVisible();
+ return {cards,savedScroll};
+}
+function trackMaterialWrites(page:Page){
+ const writes:string[]=[];
+ page.on('request',request=>{
+  if(!['POST','PUT','PATCH','DELETE'].includes(request.method()))return;
+  const path=new URL(request.url()).pathname;
+  if(!/\/annotation-selections\/summary$/.test(path))writes.push(`${request.method()} ${path}`);
+ });
+ return writes;
+}
+
 test('category manual refresh always performs an authoritative GET and preserves a lost-response pending write',async({page})=>{
  await assets(page);
  let categories=[{id:'c1',name:'场景 099',enabled:true,material_count:1}],revision='1',gets=0,patches=0;
@@ -297,4 +395,157 @@ test('public pool 403 clears rows and cache while 500 keeps them; cached selecti
  mode='ok';
  await page.getByRole('button',{name:'查询',exact:true}).click();
  await expect(page.locator('.pool-grid')).toContainText('r1.png');
+});
+
+test('cached material echo stays unverified while authority is pending, blocks writes, then restores verified selection',async({page})=>{
+ await assets(page);
+ const api=await installMaterialEchoApi(page);
+ const writes=trackMaterialWrites(page);
+ await page.setViewportSize({width:1366,height:768});
+ const {cards,savedScroll}=await loadSelectedMaterialAndLeave(page);
+ const hold=api.holdNext();
+ await page.getByRole('button',{name:'返回素材库',exact:true}).click();
+ await hold.started;
+ await expect(page).toHaveURL(/materials\?query=alpha/);
+ await expect(cards).toHaveCount(12);
+ await expect.poll(()=>page.evaluate(()=>Math.round(window.scrollY))).toBe(savedScroll);
+ await expect(page.getByText('正在更新素材 · 显示上次读取结果',{exact:true})).toBeVisible();
+ expect(api.listReads).toBe(2);
+ await expect(page.locator('.material-card.is-selected')).toHaveCount(0);
+ await expect(page.locator('.material-bulk-bar')).toHaveCount(0);
+ await expect(cards.first().locator('.material-card-check')).toBeDisabled();
+ await expect(cards.first().locator('.material-card-actions .workspace-action-soft')).toBeDisabled();
+ const selectionTools=page.locator('.selection-tools');
+ for(const name of ['多选','选择本页','反选本页'])await expect(selectionTools.getByRole('button',{name,exact:true})).toBeDisabled();
+ await page.screenshot({path:'../artifacts/test-runs/CL-R4-P5/final-06-p1z02-echo-held-authority-1366x768.png',animations:'disabled'});
+ // Presentation-only layout toggle must also keep list-mode checkboxes disabled.
+ await page.getByRole('button',{name:'列表',exact:true}).click();
+ await expect(page.locator('.material-list-check').first()).toBeDisabled();
+ await page.getByRole('button',{name:'网格',exact:true}).click();
+ // A dangerous top-level action remains guarded at the business entry.
+ await page.getByRole('button',{name:'更多操作',exact:true}).click();
+ await page.getByRole('menuitem',{name:'清空项目素材库',exact:true}).click();
+ await expect(page.getByRole('dialog',{name:'清空项目素材库',exact:true})).toHaveCount(0);
+ const firstCard=cards.first();
+ await firstCard.hover();
+ await firstCard.getByRole('button',{name:'更多操作 echo-1.png',exact:true}).click();
+ await expect(page.getByRole('menuitem',{name:'AI 预标注',exact:true})).toBeDisabled();
+ await expect(page.getByRole('menuitem',{name:'改名',exact:true})).toBeDisabled();
+ await expect(page.getByRole('menuitem',{name:'删除',exact:true})).toBeDisabled();
+ await expect(page.getByRole('menuitem',{name:'查看图片',exact:true})).toBeEnabled();
+ await page.keyboard.press('Escape');
+ expect(writes).toEqual([]);
+ expect(api.summaryCalls).toBe(0);
+ hold.release();
+ await expect(page.locator('.material-results')).toHaveAttribute('aria-busy','false');
+ await expect(page.locator('.material-card.is-selected')).toHaveCount(1);
+ await expect(cards.first().locator('.material-card-check')).toBeEnabled();
+ await expect(selectionTools.getByRole('button',{name:'选择本页',exact:true})).toBeEnabled();
+ expect(api.summaryCalls).toBe(1);
+ expect(api.lastSummary?.image_ids).toEqual(['echo-1']);
+ expect(writes).toEqual([]);
+ await page.screenshot({path:'../artifacts/test-runs/CL-R4-P5/final-06-p1z02-echo-verified-selection-1366x768.png',animations:'disabled'});
+});
+
+test('cached material echo stays locked after a temporary 500, recovers on refresh, and clears on read 403',async({page})=>{
+ await assets(page);
+ const api=await installMaterialEchoApi(page);
+ const writes=trackMaterialWrites(page);
+ await page.setViewportSize({width:1366,height:768});
+ const {cards}=await loadSelectedMaterialAndLeave(page);
+ api.mode='500';
+ await page.getByRole('button',{name:'返回素材库',exact:true}).click();
+ await expect(page.getByRole('alert').filter({hasText:'临时读取失败'})).toBeVisible();
+ await expect(page.locator('.material-results')).toHaveAttribute('aria-busy','false');
+ await expect(cards).toHaveCount(12);
+ await expect(page.locator('.material-card.is-selected')).toHaveCount(0);
+ await expect(cards.first().locator('.material-card-check')).toBeDisabled();
+ await expect(page.locator('.selection-tools').getByRole('button',{name:'选择本页',exact:true})).toBeDisabled();
+ await page.screenshot({path:'../artifacts/test-runs/CL-R4-P5/final-06-p1z02-500-provisional-locked-1366x768.png',animations:'disabled'});
+ api.mode='ok';
+ await page.getByRole('button',{name:'更多操作',exact:true}).click();
+ await page.getByRole('menuitem',{name:'刷新素材',exact:true}).click();
+ await expect(page.locator('.material-results')).toHaveAttribute('aria-busy','false');
+ await expect(page.locator('.material-card.is-selected')).toHaveCount(1);
+ await expect(cards.first().locator('.material-card-check')).toBeEnabled();
+ expect(api.summaryCalls).toBe(1);
+ await page.getByRole('navigation',{name:'素材库样本分类'}).getByRole('link',{name:'负样本',exact:true}).click();
+ await expect(page).toHaveURL(/materials\/negative-pool/);
+ await expect(page.getByRole('heading',{name:'项目公共负样本池',exact:true})).toBeVisible();
+ api.mode='403';
+ await page.getByRole('button',{name:'返回素材库',exact:true}).click();
+ await expect(page.getByRole('alert').filter({hasText:'DENIED'})).toBeVisible();
+ await expect(page.locator('.material-card')).toHaveCount(0);
+ await expect(page.locator('.material-bulk-bar')).toHaveCount(0);
+ await page.screenshot({path:'../artifacts/test-runs/CL-R4-P5/final-06-p1z02-403-cleared-1366x768.png',animations:'disabled'});
+ expect(writes).toEqual([]);
+});
+
+test('revision change and failed membership confirmation reject cached selection restoration',async({page})=>{
+ await assets(page);
+ const api=await installMaterialEchoApi(page);
+ const writes=trackMaterialWrites(page);
+ await page.setViewportSize({width:1366,height:768});
+ const {cards}=await loadSelectedMaterialAndLeave(page);
+ api.revision=8;
+ await page.getByRole('button',{name:'返回素材库',exact:true}).click();
+ await expect(page.locator('.material-results')).toHaveAttribute('aria-busy','false');
+ await expect(cards).toHaveCount(12);
+ await expect(page.locator('.material-card.is-selected')).toHaveCount(0);
+ await expect(page.getByText('素材库修订已变化，请重新选择素材。',{exact:true})).toBeVisible();
+ expect(api.summaryCalls).toBe(0);
+ await expect(cards.first().locator('.material-card-check')).toBeEnabled();
+ await page.screenshot({path:'../artifacts/test-runs/CL-R4-P5/final-06-p1z02-revision-rejected-1366x768.png',animations:'disabled'});
+ // Same revision but failed membership confirmation must also refuse the old selection.
+ await cards.first().hover();
+ await cards.first().locator('.material-card-check').click();
+ await expect(page.locator('.material-card.is-selected')).toHaveCount(1);
+ await page.getByRole('navigation',{name:'素材库样本分类'}).getByRole('link',{name:'负样本',exact:true}).click();
+ await expect(page).toHaveURL(/materials\/negative-pool/);
+ await expect(page.getByRole('heading',{name:'项目公共负样本池',exact:true})).toBeVisible();
+ api.summaryCount=()=>0;
+ await page.getByRole('button',{name:'返回素材库',exact:true}).click();
+ await expect(page.locator('.material-results')).toHaveAttribute('aria-busy','false');
+ await expect(cards).toHaveCount(12);
+ await expect(page.locator('.material-card.is-selected')).toHaveCount(0);
+ expect(api.summaryCalls).toBe(1);
+ await expect(page.getByText('素材库修订已变化，请重新选择素材。',{exact:true})).toBeVisible();
+ await page.screenshot({path:'../artifacts/test-runs/CL-R4-P5/final-06-p1z02-membership-rejected-1366x768.png',animations:'disabled'});
+ expect(writes).toEqual([]);
+});
+
+test('a pending material task prevents the new provisional echo path from showing cached rows',async({page})=>{
+ await assets(page);
+ const api=await installMaterialEchoApi(page);
+ await page.setViewportSize({width:1366,height:768});
+ await page.goto('/app/#/projects/p/materials?query=alpha');
+ const cards=page.locator('.material-results .material-card');
+ await expect(cards).toHaveCount(12);
+ const first=cards.first();
+ await first.hover();
+ await first.locator('.material-card-check').click();
+ await expect(page.locator('.material-card.is-selected')).toHaveCount(1);
+ await page.getByRole('button',{name:'删除所选 1 张',exact:true}).click();
+ const deleteDialog=page.getByRole('dialog',{name:'删除素材',exact:true});
+ await expect(deleteDialog).toBeVisible();
+ await deleteDialog.getByRole('button',{name:'确认删除',exact:true}).click();
+ await expect(deleteDialog).toContainText('排队中');
+ await expect(deleteDialog.getByRole('button',{name:'取消',exact:true})).toBeEnabled();
+ await deleteDialog.getByRole('button',{name:'取消',exact:true}).click();
+ await expect(deleteDialog).toBeHidden();
+ await expect.poll(()=>api.listReads).toBe(1);
+ // Leave while the accepted task is still pending; its task token must block cache reuse.
+ await page.getByRole('navigation',{name:'素材库样本分类'}).getByRole('link',{name:'负样本',exact:true}).click();
+ await expect(page).toHaveURL(/materials\/negative-pool/);
+ await expect(page.getByRole('heading',{name:'项目公共负样本池',exact:true})).toBeVisible();
+ const hold=api.holdNext();
+ await page.getByRole('button',{name:'返回素材库',exact:true}).click();
+ await hold.started;
+ await expect(page).toHaveURL(/materials\?query=alpha/);
+ await expect(page.locator('.material-results')).toHaveCount(0);
+ await expect(page.locator('.material-card')).toHaveCount(0);
+ await page.screenshot({path:'../artifacts/test-runs/CL-R4-P5/final-06-p1z02-pending-no-cache-echo-1366x768.png',animations:'disabled'});
+ hold.release();
+ await expect(cards).toHaveCount(12);
+ expect(api.summaryCalls).toBe(1);
 });

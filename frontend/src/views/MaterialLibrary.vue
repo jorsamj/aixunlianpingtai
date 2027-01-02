@@ -7,7 +7,7 @@ import type {MaterialContext,MaterialRow,MaterialFilters,MaterialDetail,Material
 import {materialsApi,type AnnotationCounts} from '../api/materials';
 import {getReviewLabels,type ReviewLabel} from '../api/ai-review';
 import {useReadScope} from '../composables/useReadScope';
-import {readSnapshot,refreshReadSnapshot,type ReadSnapshot} from '../app/workspace-read-cache';
+import {hasPendingReadSnapshotTasks,readCachedSnapshot,readSnapshot,refreshReadSnapshot,type ReadSnapshot} from '../app/workspace-read-cache';
 import {useMaterialDelete} from '../composables/useMaterialDelete';
 import {confirmMaterialSelection,validMaterialRevision} from '../app/material-selection';
 import {storageSourcesUrl,type StorageSource} from '../app/storage-management';
@@ -104,6 +104,11 @@ function initialShowBoxes(){
   return true;
 }
 const page=ref<MaterialPage|null>(null),loadedContext=ref(''),loadedScope=ref(''),detail=ref<MaterialDetail|null>(null),drawer=ref(false),showBoxes=ref(initialShowBoxes()),history=ref<MaterialHistory|null>(null),selectionNote=ref('');
+// Display-only cache echo shown while an authority read resolves. It never
+// counts as loadedContext/loadedScope or as a verified selection.
+const provisionalEcho=ref(false);
+let provisionalEchoKey='';
+let scrollRestoreFrame=0,scrollRestoreToken=0,scrollRestoreCancel:undefined|(()=>void),scrollRestoreStopped=false;
 const annotationCounts=ref<AnnotationCounts|null>(null);
 let countsKey='';
 const filteredAll=ref(saved?.filteredAll===true),excluded=ref<string[]>(Array.isArray(saved?.excludedItems)?saved.excludedItems.filter((id:unknown)=>typeof id==='string'):[]);
@@ -266,6 +271,33 @@ function remember(){
     showBoxes:showBoxes.value,
   };
 }
+function cancelScrollRestore(){
+  scrollRestoreToken++;
+  if(scrollRestoreFrame){window.cancelAnimationFrame(scrollRestoreFrame);scrollRestoreFrame=0;}
+  scrollRestoreCancel?.();scrollRestoreCancel=undefined;
+}
+function restoreSavedScrollOnce(){
+  const top=scrollToRestore;
+  if(!(top>0))return;
+  const identity=contextKey();
+  scrollToRestore=0;
+  cancelScrollRestore();
+  const token=scrollRestoreToken;
+  let cancelled=false;
+  const cancelForUser=()=>{if(cancelled)return;cancelled=true;cancelScrollRestore();};
+  const events:Array<keyof WindowEventMap>=['wheel','touchmove','keydown'];
+  for(const event of events)window.addEventListener(event,cancelForUser,{passive:true});
+  scrollRestoreCancel=()=>{for(const event of events)window.removeEventListener(event,cancelForUser);};
+  void nextTick(()=>{
+    if(cancelled||token!==scrollRestoreToken||scrollRestoreStopped)return;
+    scrollRestoreFrame=window.requestAnimationFrame(()=>{
+      scrollRestoreFrame=0;
+      scrollRestoreCancel?.();scrollRestoreCancel=undefined;
+      if(cancelled||token!==scrollRestoreToken||scrollRestoreStopped||contextKey()!==identity)return;
+      window.scrollTo({top,behavior:'instant'});
+    });
+  });
+}
 watch(showBoxes,value=>{
   if(!props.standalone||!showBoxesKey)return;
   try{sessionStorage.setItem(showBoxesKey,value?'1':'0')}catch{/* display-only preference */}
@@ -289,7 +321,12 @@ function load(clamp=false,refreshCounts=false,verifyDeleteSurvivors=false,force=
   remember();
   const key=contextKey();
   const scope=JSON.stringify(applied);
-  if(loadedScope.value!==scope)page.value=null;
+  if(loadedScope.value!==scope&&(!provisionalEcho.value||provisionalEchoKey!==key)){
+    page.value=null;
+    provisionalEcho.value=false;
+    provisionalEchoKey='';
+    cancelScrollRestore();
+  }
   const read=clamp?api.listAtOrBefore:api.list;
   const previousSelection=restoredExplicit??selected.value;
   const filter={...applied,labels:[...(applied.labels||[])]},requestedPage=number.value;
@@ -297,6 +334,18 @@ function load(clamp=false,refreshCounts=false,verifyDeleteSurvivors=false,force=
     identity:key,ttlMs:30_000};
   const requiresAuthority=force||refreshCounts||verifyDeleteSurvivors||
     (props.standalone&&(previousSelection.length>0||filteredAll.value||!!deletePending.value));
+  const canEchoCachedPage=props.standalone&&clamp&&requiresAuthority&&!page.value&&
+    !filteredAll.value&&!deletePending.value&&!force&&!verifyDeleteSurvivors&&!refreshCounts&&
+    !hasPendingReadSnapshotTasks(['materials'],props.context.projectId);
+  if(canEchoCachedPage){
+    const cached=readCachedSnapshot<MaterialPage>(snapshot);
+    if(cached?.page===requestedPage&&Array.isArray(cached.items)){
+      page.value=cached;
+      provisionalEcho.value=true;
+      provisionalEchoKey=key;
+      restoreSavedScrollOnce();
+    }
+  }
   return reads.run('materials',async signal=>{
     const loaded=requiresAuthority
       ?await refreshReadSnapshot(snapshot,requestSignal=>read(filter,requestedPage,requestSignal),signal).then(value=>({value,source:'network' as const}))
@@ -327,6 +376,8 @@ function load(clamp=false,refreshCounts=false,verifyDeleteSurvivors=false,force=
         explicitRevision.value=revision;
       }
     }
+    provisionalEcho.value=false;
+    provisionalEchoKey='';
     page.value=value;loadedContext.value=key;loadedScope.value=scope;
     if(number.value!==value.page){number.value=value.page;loadedContext.value=contextKey()}
     if(pendingDetail.value){
@@ -335,11 +386,7 @@ function load(clamp=false,refreshCounts=false,verifyDeleteSurvivors=false,force=
       if(wanted)open(wanted.id);
     }
     remember();
-    if(scrollToRestore){
-      const top=scrollToRestore;
-      scrollToRestore=0;
-      void nextTick(()=>window.requestAnimationFrame(()=>window.scrollTo({top,behavior:'instant'})));
-    }
+    restoreSavedScrollOnce();
   });
 }
 function refresh(){return load(false,true,false,true);}
@@ -449,11 +496,13 @@ async function removeFilter(key:keyof MaterialFilters,value?:string){
   filterSearch.value?.focus();
 }
 async function turn(delta:number){
+  if(provisionalEcho.value)return;
   number.value+=delta;resetDetail();
   await load(true);
   if(reads.errors.materials&&page.value){number.value=page.value.page;remember();}
 }
 async function goToPage(target:number){
+  if(provisionalEcho.value)return;
   const total=page.value?.total_pages||0;
   if(!Number.isSafeInteger(target)||target<1||target>total){jumpError.value=`请输入 1 至 ${total} 之间的页码`;return}
   jumpError.value='';jumpPage.value='';
@@ -469,6 +518,8 @@ function dropForbiddenMaterialState(){
  reads.cancel('annotationCounts');annotationCounts.value=null;countsKey='';
  clearSelectionScope();selected.value=[];restoredExplicit=undefined;explicitRevision.value=undefined;
  page.value=null;loadedContext.value='';loadedScope.value='';
+ provisionalEcho.value=false;provisionalEchoKey='';
+ scrollToRestore=0;cancelScrollRestore();
  resetDetail();
  selectionNote.value='当前素材读取权限已失效，原列表、详情和选择已清除；请重新授权后刷新。';
  remember();
@@ -479,6 +530,7 @@ watch(()=>reads.errorStatus.labels,status=>{if(status===403)labelChoices.value=[
 watch(()=>reads.errorStatus.sources,status=>{if(status===403)sources.value=[]});
 watch(()=>reads.errorStatus.datasets,status=>{if(status===403)datasets.value=[]});
 function restoreUploadedSelection(ids:string[],revision:number){
+  if(provisionalEcho.value)return;
   clearSelectionScope();
   selected.value=[...new Set(ids)];
   selectionPage.value=1;
@@ -496,6 +548,7 @@ function batchFilters(){
     ...(labelList.length?{labels:labelList}:{}),...(storage_source_id.trim()?{storage_source_ids:[storage_source_id.trim()]}:{})};
 }
 function selectFiltered(){
+  if(provisionalEcho.value)return;
   const original=page.value,key=contextKey(),explicit=selected.value,exceptions=excluded.value;
   if(!original)return;
   const expectedRevision=original.repository_revision;
@@ -512,7 +565,7 @@ function selectFiltered(){
   });
 }
 function invertPage(){
-  if(!page.value)return;
+  if(provisionalEcho.value||!page.value)return;
   if(filteredAll.value){
     const set=new Set(excluded.value);
     for(const row of page.value.items){if(set.has(row.id))set.delete(row.id);else set.add(row.id)}
@@ -526,7 +579,7 @@ function invertPage(){
   }
 }
 function excludePageSelected(){
-  if(!page.value)return;
+  if(provisionalEcho.value||!page.value)return;
   if(filteredAll.value){
     const set=new Set(excluded.value);
     for(const row of page.value.items)set.add(row.id);
@@ -538,7 +591,7 @@ function excludePageSelected(){
   selectionNote.value='已排除当前页已选素材';remember();
 }
 function choosePage(){
-  if(!page.value)return;
+  if(provisionalEcho.value||!page.value)return;
   if(filteredAll.value){
     const ids=new Set(page.value.items.map(row=>row.id));
     excluded.value=excluded.value.filter(id=>!ids.has(id));remember();return;
@@ -546,6 +599,7 @@ function choosePage(){
   selected.value=[...new Set([...selected.value,...page.value.items.map(row=>row.id)])];remember();
 }
 function choose(id:string,value:boolean){
+  if(provisionalEcho.value)return;
   selectionNote.value='';
   if(filteredAll.value){
     excluded.value=value?excluded.value.filter(x=>x!==id):[...new Set([...excluded.value,id])];
@@ -557,7 +611,7 @@ function choose(id:string,value:boolean){
   remember();
 }
 function startDelete(){
-  if(!props.deleteEnabled)return;
+  if(provisionalEcho.value||!props.deleteEnabled)return;
   if(filteredAll.value){
     void deletion.prepareFiltered({
       scope:'FILTERED',filters:batchFilters(),excluded_image_ids:[...excluded.value],
@@ -613,16 +667,27 @@ function renamed(id:string,filename:string){
   if(applied.query.trim())void load();
 }
 function cardAction(action:CardAction|'view'|'rename'|'delete',row:MaterialRow){
+  if(provisionalEcho.value&&action!=='view')return;
   if(action==='view'){open(row.id);return}
   if(action==='rename'){renameTarget.value=row;return}
   if(action==='delete'){void deletion.prepare(row.id);return}
   emit('card',action,row.id);
 }
-function bulkMore(action:'negative'|'export'|'governance'|'classify'|'ready'){
-  if(action==='export'){exportSelection();return}
+function deleteDetailMaterial(){
+  if(provisionalEcho.value||!detail.value)return;
+  void deletion.prepare(detail.value.image.id);
+}
+function emitBulkAction(action:BulkAction){
+  if(provisionalEcho.value)return;
   emit('bulk',action);
 }
+function bulkMore(action:'negative'|'export'|'governance'|'classify'|'ready'){
+  if(provisionalEcho.value)return;
+  if(action==='export'){exportSelection();return}
+  emitBulkAction(action);
+}
 function exportSelection(){
+  if(provisionalEcho.value)return;
   const payload=filteredAll.value?{
     project_id:props.context.projectId,kind:'material_selection_manifest',scope:'filtered_scope',
     filters:batchFilters(),excluded_image_ids:[...excluded.value],estimated_count:selectedCount.value,
@@ -703,10 +768,11 @@ const detailTechnicalFacts=computed<[string,unknown][]>(()=>{
 });
 const detailRaw=computed(()=>detail.value?JSON.stringify(detail.value,null,2):'');
 function openClearProject(){
-  if(!props.standalone||!props.deleteEnabled||!props.context.projectName)return;
+  if(provisionalEcho.value||!props.standalone||!props.deleteEnabled||!props.context.projectName)return;
   clearProjectInput.value='';clearProjectError.value='';clearProjectOpen.value=true;
 }
 async function confirmClearProject(){
+  if(provisionalEcho.value)return;
   const expected=props.context.projectName||'';
   if(!expected||clearProjectInput.value!==expected){clearProjectError.value='请输入完整项目名称进行确认';return}
   clearProjectError.value='';
@@ -759,7 +825,7 @@ onMounted(()=>{
   if(detailId.value)open(detailId.value);
   void nextTick(observeBulkBar);
 });
-onBeforeUnmount(()=>{window.removeEventListener('keydown',detailShortcut,true);window.clearTimeout(queryTimer);bulkObserver?.disconnect()});
+onBeforeUnmount(()=>{scrollRestoreStopped=true;cancelScrollRestore();window.removeEventListener('keydown',detailShortcut,true);window.clearTimeout(queryTimer);bulkObserver?.disconnect()});
 function applyRouteState(next:Partial<MaterialFilters>,pageNumber:number){
   const normalized={...defaults,...next,labels:[...new Set([...(next.labels||[]),...(next.label?.trim()?[next.label.trim()]:[])])]};
   delete (normalized as {label?:string}).label;
@@ -891,14 +957,14 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
    </el-popover>
   </div>
   <div v-if="standalone" class="selection-tools" role="group" aria-label="选择工具">
-   <el-button class="workspace-action-secondary" :aria-pressed="selectMode" @click="selectMode=!selectMode">{{selectMode?'退出多选':'多选'}}</el-button>
-   <el-button class="workspace-action-soft" :disabled="!page?.items.length||reads.busy.materials" @click="choosePage">选择本页</el-button>
-   <el-button class="workspace-action-tertiary" :disabled="!page?.items.length||reads.busy.materials" @click="invertPage">反选本页</el-button>
+   <el-button class="workspace-action-secondary" :disabled="provisionalEcho" :aria-pressed="selectMode" @click="selectMode=!selectMode">{{selectMode?'退出多选':'多选'}}</el-button>
+   <el-button class="workspace-action-soft" :disabled="provisionalEcho||!page?.items.length||reads.busy.materials" @click="choosePage">选择本页</el-button>
+   <el-button class="workspace-action-tertiary" :disabled="provisionalEcho||!page?.items.length||reads.busy.materials" @click="invertPage">反选本页</el-button>
    <el-dropdown trigger="click" placement="bottom-end">
-    <el-button class="workspace-action-ghost">更多选择<el-icon class="el-icon--right"><ArrowDown/></el-icon></el-button>
+    <el-button class="workspace-action-ghost" :disabled="provisionalEcho">更多选择<el-icon class="el-icon--right"><ArrowDown/></el-icon></el-button>
     <template #dropdown><el-dropdown-menu>
-     <el-dropdown-item :disabled="reads.busy.materials||!page?.total" @click="selectFiltered">全选筛选结果</el-dropdown-item>
-     <el-dropdown-item :disabled="!hasSelection" @click="excludePageSelected">排除当前页已选</el-dropdown-item>
+     <el-dropdown-item :disabled="provisionalEcho||reads.busy.materials||!page?.total" @click="selectFiltered">全选筛选结果</el-dropdown-item>
+     <el-dropdown-item :disabled="provisionalEcho||!hasSelection" @click="excludePageSelected">排除当前页已选</el-dropdown-item>
      <el-dropdown-item :disabled="!hasSelection" @click="selectionOpen=true">查看已选摘要</el-dropdown-item>
     </el-dropdown-menu></template>
    </el-dropdown>
@@ -911,20 +977,20 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
    <article v-for="row in page.items" :key="row.id" class="material-card" :class="{'is-selected':selectedSet.has(row.id)}">
     <div class="material-image-wrap">
      <MaterialPreview framed :openable="true" :image="row" :project-id="context.projectId" :boxes="row.annotation_preview" :show-boxes="showBoxes" @open="open(row.id)"/>
-     <el-checkbox class="material-card-check" :model-value="selectedSet.has(row.id)" :aria-label="`选择 ${row.filename}`" :title="row.filename" @click.stop @change="(value:unknown)=>choose(row.id,!!value)"/>
+     <el-checkbox class="material-card-check" :model-value="selectedSet.has(row.id)" :disabled="provisionalEcho" :aria-label="`选择 ${row.filename}`" :title="row.filename" @click.stop @change="(value:unknown)=>choose(row.id,!!value)"/>
     </div>
     <div class="material-card-copy">
      <div class="material-card-head">
       <div class="material-card-name" :title="row.filename">{{ row.filename }}</div>
       <div v-if="standalone" class="material-card-actions">
-       <el-button class="workspace-action-soft" :icon="row.annotation_state==='needs_review'?undefined:Edit" @click="cardAction(primaryAction(row).action,row)">{{ primaryAction(row).label }}</el-button>
+       <el-button class="workspace-action-soft" :disabled="provisionalEcho" :icon="row.annotation_state==='needs_review'?undefined:Edit" @click="cardAction(primaryAction(row).action,row)">{{ primaryAction(row).label }}</el-button>
        <OverflowActionMenu :label="`更多操作 ${row.filename}`">
         <el-dropdown-item @click="cardAction('view',row)">查看图片</el-dropdown-item>
-        <el-dropdown-item @click="cardAction('ai',row)">AI 预标注</el-dropdown-item>
-        <el-dropdown-item @click="cardAction('quality',row)">质量检查</el-dropdown-item>
-        <el-dropdown-item @click="cardAction('negative',row)">加入负样本池</el-dropdown-item>
-        <el-dropdown-item v-if="context.renameMaterial" divided @click="cardAction('rename',row)">改名</el-dropdown-item>
-        <el-dropdown-item v-if="deleteEnabled" divided :disabled="deletion.state.busy" @click="cardAction('delete',row)">删除</el-dropdown-item>
+        <el-dropdown-item :disabled="provisionalEcho" @click="cardAction('ai',row)">AI 预标注</el-dropdown-item>
+        <el-dropdown-item :disabled="provisionalEcho" @click="cardAction('quality',row)">质量检查</el-dropdown-item>
+        <el-dropdown-item :disabled="provisionalEcho" @click="cardAction('negative',row)">加入负样本池</el-dropdown-item>
+        <el-dropdown-item v-if="context.renameMaterial" :disabled="provisionalEcho" divided @click="cardAction('rename',row)">改名</el-dropdown-item>
+        <el-dropdown-item v-if="deleteEnabled" :disabled="provisionalEcho||deletion.state.busy" divided @click="cardAction('delete',row)">删除</el-dropdown-item>
        </OverflowActionMenu>
       </div>
      </div>
@@ -937,13 +1003,13 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
   <template v-else>
    <div class="material-list-head" aria-hidden="true"><span></span><span>素材</span><span>标注状态</span><span>标签 / 框数</span><span>来源</span><span>创建时间</span><span>操作</span></div>
    <article v-for="row in page.items" :key="row.id" class="material-list-row" :class="{'is-selected':selectedSet.has(row.id)}">
-    <el-checkbox class="material-list-check" :model-value="selectedSet.has(row.id)" :aria-label="`选择 ${row.filename}`" :title="row.filename" @change="(value:unknown)=>choose(row.id,!!value)"/>
+    <el-checkbox class="material-list-check" :model-value="selectedSet.has(row.id)" :disabled="provisionalEcho" :aria-label="`选择 ${row.filename}`" :title="row.filename" @change="(value:unknown)=>choose(row.id,!!value)"/>
     <div class="list-file"><div class="list-thumb"><MaterialPreview framed :openable="true" :image="row" :project-id="context.projectId" :boxes="row.annotation_preview" :show-boxes="showBoxes" @open="open(row.id)"/></div><span class="material-list-name" :title="row.filename">{{ row.filename }}</span></div>
     <WorkspaceStatus :tone="annotationTones[row.annotation_state||'']||'unknown'" :label="stateLabel(row)"/>
     <span class="material-list-meta" :title="[row.labels?.length?row.labels.join('、'):'无标签',boxText(row)].join(' · ')">{{ row.labels?.length?row.labels.join('、'):'无标签' }} · {{ boxText(row) }}</span>
     <span class="material-list-meta" :title="row.storage_source_id">{{ sourceName(row.storage_source_id) }}</span>
     <span class="material-list-meta" :title="row.created_at">{{ dateText(row.created_at) }}</span>
-    <div v-if="standalone" class="list-actions"><el-button class="workspace-action-soft" :icon="row.annotation_state==='needs_review'?undefined:Edit" @click="cardAction(primaryAction(row).action,row)">{{ primaryAction(row).label }}</el-button><OverflowActionMenu :label="`更多操作 ${row.filename}`"><el-dropdown-item @click="cardAction('view',row)">查看图片</el-dropdown-item><el-dropdown-item @click="cardAction('ai',row)">AI 预标注</el-dropdown-item><el-dropdown-item @click="cardAction('quality',row)">质量检查</el-dropdown-item><el-dropdown-item @click="cardAction('negative',row)">加入负样本池</el-dropdown-item><el-dropdown-item v-if="context.renameMaterial" divided @click="cardAction('rename',row)">改名</el-dropdown-item><el-dropdown-item v-if="deleteEnabled" divided :disabled="deletion.state.busy" @click="cardAction('delete',row)">删除</el-dropdown-item></OverflowActionMenu></div>
+    <div v-if="standalone" class="list-actions"><el-button class="workspace-action-soft" :disabled="provisionalEcho" :icon="row.annotation_state==='needs_review'?undefined:Edit" @click="cardAction(primaryAction(row).action,row)">{{ primaryAction(row).label }}</el-button><OverflowActionMenu :label="`更多操作 ${row.filename}`"><el-dropdown-item @click="cardAction('view',row)">查看图片</el-dropdown-item><el-dropdown-item :disabled="provisionalEcho" @click="cardAction('ai',row)">AI 预标注</el-dropdown-item><el-dropdown-item :disabled="provisionalEcho" @click="cardAction('quality',row)">质量检查</el-dropdown-item><el-dropdown-item :disabled="provisionalEcho" @click="cardAction('negative',row)">加入负样本池</el-dropdown-item><el-dropdown-item v-if="context.renameMaterial" :disabled="provisionalEcho" divided @click="cardAction('rename',row)">改名</el-dropdown-item><el-dropdown-item v-if="deleteEnabled" :disabled="provisionalEcho||deletion.state.busy" divided @click="cardAction('delete',row)">删除</el-dropdown-item></OverflowActionMenu></div>
     <span v-else class="list-actions"><el-button link type="primary" @click="open(row.id)">查看图片</el-button></span>
    </article>
   </template>
@@ -952,38 +1018,38 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
   <footer v-if="page" class="preview-pagination">
   <span>第 {{ page.page }} / {{ page.total_pages }} 页 · 每页 {{ page.page_size }} 张</span>
   <nav class="page-navigation" aria-label="素材分页">
-   <el-button :disabled="number<=1||reads.busy.materials" @click="turn(-1)">上一页</el-button>
+   <el-button :disabled="provisionalEcho||number<=1||reads.busy.materials" @click="turn(-1)">上一页</el-button>
    <template v-for="(item,index) in pageButtons" :key="index">
     <span v-if="item===null" class="page-gap" aria-hidden="true">…</span>
-    <el-button v-else class="page-number" :class="{current:item===page.page}" :aria-current="item===page.page?'page':undefined" :aria-label="`第 ${item} 页`" :disabled="reads.busy.materials" @click="goToPage(item)">{{ item }}</el-button>
+    <el-button v-else class="page-number" :class="{current:item===page.page}" :aria-current="item===page.page?'page':undefined" :aria-label="`第 ${item} 页`" :disabled="provisionalEcho||reads.busy.materials" @click="goToPage(item)">{{ item }}</el-button>
    </template>
-   <el-button :disabled="!page.has_next||reads.busy.materials" @click="turn(1)">下一页</el-button>
-   <el-button :disabled="number>=page.total_pages||reads.busy.materials" @click="goToPage(page.total_pages)">末页</el-button>
+   <el-button :disabled="provisionalEcho||!page.has_next||reads.busy.materials" @click="turn(1)">下一页</el-button>
+   <el-button :disabled="provisionalEcho||number>=page.total_pages||reads.busy.materials" @click="goToPage(page.total_pages)">末页</el-button>
   </nav>
   <form class="page-jump" @submit.prevent="skipJump">
    <label for="material-jump-1">跳至</label>
-   <input id="material-jump-1" v-model="jumpPage" class="native-input" type="number" min="1" :max="page.total_pages" inputmode="numeric" aria-label="跳转页码" :aria-invalid="!!jumpError" :title="jumpError||'输入页码后按 Enter'"/>
+   <input id="material-jump-1" v-model="jumpPage" class="native-input" type="number" min="1" :max="page.total_pages" inputmode="numeric" aria-label="跳转页码" :aria-invalid="!!jumpError" :title="jumpError||'输入页码后按 Enter'" :disabled="provisionalEcho"/>
    <span>页</span>
-   <el-button native-type="submit" :disabled="reads.busy.materials">跳页</el-button>
+   <el-button native-type="submit" :disabled="provisionalEcho||reads.busy.materials">跳页</el-button>
   </form>
   </footer>
  <div v-if="standalone&&hasSelection" ref="bulkBar" class="material-bulk-bar" role="region" aria-label="已选素材操作">
   <div class="bulk-summary"><button type="button" class="bulk-count selection-count" @click="selectionOpen=true">已选 {{ selectedCount }} 张<template v-if="filteredAll&&excluded.length"> · 已排除 {{ excluded.length }} 张</template></button><span>{{ filteredAll?'筛选全选':'跨页选择' }}</span><el-button link @click="clearSelection">清除选择</el-button></div>
   <div class="bulk-actions" role="group" aria-label="批量操作">
-   <el-button type="primary" :icon="Edit" :disabled="filteredAll||!selected.length" :title="filteredAll?'筛选全选不能直接逐张标注，请保留筛选并明确勾选素材':''" @click="emit('bulk','annotate')">批量标注</el-button>
-   <el-button class="workspace-action-secondary" :disabled="selectedCount<=0" :title="selectedCount<=0?'当前已选 0 张，请取消排除或重新选择素材':''" @click="emit('bulk','ai')">AI 预标注</el-button>
-   <el-button class="workspace-action-secondary" :disabled="selectedCount<=0" :title="selectedCount<=0?'当前已选 0 张，请取消排除或重新选择素材':''" @click="emit('bulk','quality')">质量检查</el-button>
-   <el-dropdown trigger="click" placement="top-end" :disabled="selectedCount<=0">
-    <el-button class="workspace-action-tertiary" :disabled="selectedCount<=0" :title="selectedCount<=0?'当前已选 0 张，请取消排除或重新选择素材':''">更多操作<el-icon class="el-icon--right"><ArrowDown/></el-icon></el-button>
+   <el-button type="primary" :icon="Edit" :disabled="provisionalEcho||filteredAll||!selected.length" :title="filteredAll?'筛选全选不能直接逐张标注，请保留筛选并明确勾选素材':''" @click="emitBulkAction('annotate')">批量标注</el-button>
+   <el-button class="workspace-action-secondary" :disabled="provisionalEcho||selectedCount<=0" :title="selectedCount<=0?'当前已选 0 张，请取消排除或重新选择素材':''" @click="emitBulkAction('ai')">AI 预标注</el-button>
+   <el-button class="workspace-action-secondary" :disabled="provisionalEcho||selectedCount<=0" :title="selectedCount<=0?'当前已选 0 张，请取消排除或重新选择素材':''" @click="emitBulkAction('quality')">质量检查</el-button>
+   <el-dropdown trigger="click" placement="top-end" :disabled="provisionalEcho||selectedCount<=0">
+    <el-button class="workspace-action-tertiary" :disabled="provisionalEcho||selectedCount<=0" :title="selectedCount<=0?'当前已选 0 张，请取消排除或重新选择素材':''">更多操作<el-icon class="el-icon--right"><ArrowDown/></el-icon></el-button>
     <template #dropdown><el-dropdown-menu>
-     <el-dropdown-item :disabled="!negativeAvailable" @click="bulkMore('negative')">加入负样本池</el-dropdown-item>
-     <el-dropdown-item @click="bulkMore('export')">导出选择清单</el-dropdown-item>
-     <el-dropdown-item divided @click="bulkMore('governance')">批量治理</el-dropdown-item>
-     <el-dropdown-item @click="bulkMore('classify')">用途分类</el-dropdown-item>
-     <el-dropdown-item @click="bulkMore('ready')">确认无需清洗</el-dropdown-item>
+     <el-dropdown-item :disabled="provisionalEcho||!negativeAvailable" @click="bulkMore('negative')">加入负样本池</el-dropdown-item>
+     <el-dropdown-item :disabled="provisionalEcho" @click="bulkMore('export')">导出选择清单</el-dropdown-item>
+     <el-dropdown-item :disabled="provisionalEcho" divided @click="bulkMore('governance')">批量治理</el-dropdown-item>
+     <el-dropdown-item :disabled="provisionalEcho" @click="bulkMore('classify')">用途分类</el-dropdown-item>
+     <el-dropdown-item :disabled="provisionalEcho" @click="bulkMore('ready')">确认无需清洗</el-dropdown-item>
     </el-dropdown-menu></template>
    </el-dropdown>
-   <el-button type="danger" plain :disabled="deletion.state.busy||selectedCount<=0" :title="selectedCount<=0?'当前已选 0 张，请取消排除或重新选择素材':''" :aria-label="`删除所选 ${selectedCount} 张`" @click="startDelete">删除</el-button>
+   <el-button type="danger" plain :disabled="provisionalEcho||deletion.state.busy||selectedCount<=0" :title="selectedCount<=0?'当前已选 0 张，请取消排除或重新选择素材':''" :aria-label="`删除所选 ${selectedCount} 张`" @click="startDelete">删除</el-button>
   </div>
   <p v-if="selectedCount<=0" class="bulk-hint" role="status">当前已选 0 张，请取消排除或重新选择素材后再执行批量操作。</p>
   <p v-else-if="filteredAll" class="bulk-hint">筛选全选可执行批量任务；逐张人工标注请在保留筛选的情况下明确勾选素材。</p>
@@ -1048,10 +1114,10 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
      <el-button :disabled="detailPosition>=page.items.length-1&&!page.has_next" @click="browseDetail(1)">下一张</el-button>
     </nav>
     <div class="detail-footer-actions">
-     <el-button v-if="detail&&standalone&&deleteEnabled" type="danger" plain :disabled="deletion.state.busy" @click="deletion.prepare(detail.image.id)">删除该素材</el-button>
+     <el-button v-if="detail&&standalone&&deleteEnabled" type="danger" plain :disabled="provisionalEcho||deletion.state.busy" @click="deleteDetailMaterial">删除该素材</el-button>
      <el-button v-if="detail&&!standalone" tag="a" :href="nativeMaterialsHref">在素材库打开</el-button>
      <el-button @click="close">关闭</el-button>
-     <el-button v-if="detail&&standalone" class="workspace-action-soft" :icon="detail.annotation.annotation_state==='needs_review'?undefined:Edit" @click="cardAction(detail.annotation.annotation_state==='needs_review'?'review':'annotate',detail.image)">{{ detail.annotation.annotation_state==='needs_review'?'审核':'标注' }}</el-button>
+     <el-button v-if="detail&&standalone" class="workspace-action-soft" :disabled="provisionalEcho" :icon="detail.annotation.annotation_state==='needs_review'?undefined:Edit" @click="cardAction(detail.annotation.annotation_state==='needs_review'?'review':'annotate',detail.image)">{{ detail.annotation.annotation_state==='needs_review'?'审核':'标注' }}</el-button>
     </div>
    </div>
   </template>
