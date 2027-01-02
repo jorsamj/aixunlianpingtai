@@ -1673,6 +1673,44 @@ class ConversionManagementService:
                 detail=payload.request_id, solution="请保留原请求 ID，不要更换编号。",
             ) from error
 
+    def _validate_closed_conversion_evidence(
+        self, project_id: str, job_id: str, request_id: str, closure: Mapping[str, Any],
+    ) -> Dict[str, Any]:
+        registration = self._read_conversion_record(project_id, "request-registrations", job_id)
+        if registration["state"] == "corrupt":
+            raise HTTPException(status_code=409, detail={
+                "code": "CONVERSION_REQUEST_REGISTRATION_CORRUPT",
+                "message": "转换申请登记记录损坏，需核对关闭证据",
+            })
+        if registration["state"] != "valid":
+            raise HTTPException(status_code=409, detail={
+                "code": "CONVERSION_REQUEST_EVIDENCE_CONFLICT",
+                "message": "转换申请关闭记录缺少配套的申请人登记",
+            })
+        registered = registration["value"]
+        if (registered.get("project_id") != project_id
+                or closure.get("project_id") != project_id
+                or registered.get("request_id") != request_id
+                or closure.get("request_id") != request_id
+                or registered.get("job_id") != job_id
+                or closure.get("job_id") != job_id):
+            raise HTTPException(status_code=409, detail={
+                "code": "CONVERSION_REQUEST_EVIDENCE_CONFLICT",
+                "message": "转换申请登记与关闭记录身份不一致",
+            })
+        if (registered.get("request_identity") != closure.get("request_identity")
+                or registered.get("actor_id") != closure.get("actor_id")):
+            raise HTTPException(status_code=409, detail={
+                "code": "CONVERSION_REQUEST_EVIDENCE_CONFLICT",
+                "message": "转换申请登记与关闭记录摘要或申请人身份不一致",
+            })
+        if self._project_conversion_admission_rows(project_id, job_id):
+            raise HTTPException(status_code=409, detail={
+                "code": "CONVERSION_REQUEST_EVIDENCE_CONFLICT",
+                "message": "转换关闭记录与受理预约证据同时存在，需人工核对",
+            })
+        return registered
+
     def v39_close_conversion_request(self, project_id: str, request_id: str, payload: DeployJobReq, *, actor_id: str):
         if not str(actor_id or "").strip():
             raise HTTPException(status_code=401, detail={
@@ -1724,6 +1762,7 @@ class ConversionManagementService:
                             "code": "CONVERSION_REQUEST_NOT_OWNER",
                             "message": "原转换申请不属于当前登录账号",
                         })
+                    self._validate_closed_conversion_evidence(project_id, job_id, request_id, value)
                     return {"ok": True, "state": "closed", "closed": True, "idempotent": True}
                 if has_job:
                     try:
@@ -2569,6 +2608,7 @@ class ConversionManagementService:
                     "code": "CONVERSION_REQUEST_EVIDENCE_CONFLICT",
                     "message": "转换关闭记录与任务或准备目录同时存在，需核对原请求",
                 })
+            self._validate_closed_conversion_evidence(project_id, job_id, request_id, value)
             return {"ok": True, "found": False, "pending": False, "closed": True}
         if self._conversion_task_exists(job_id):
             raise HTTPException(status_code=409, detail={

@@ -283,6 +283,88 @@ def test_conversion_close_blocked_by_version_admission_regardless_of_request_sou
     assert _close_error(raised) == "CONVERSION_REQUEST_IDENTITY_CONFLICT"
 
 
+def test_conversion_closed_evidence_requires_matching_registration(monkeypatch, tmp_path):
+    service = _conversion_service(monkeypatch, tmp_path)
+    actor = '["local","alice"]'
+    request = _request()
+    service.v39_register_conversion_request("p1", request, actor_id=actor)
+    service.v39_close_conversion_request("p1", request.request_id, request, actor_id=actor)
+    job_id = service._deploy_request_job_id("p1", request.request_id)
+    registration_path = service._conversion_record_path(
+        service._conversion_record_root("p1", job_id), job_id, "request-registrations")
+    original = registration_path.read_text(encoding="utf-8")
+    # Missing accompanying registration blocks closed=true and repeated close.
+    registration_path.unlink()
+    for call in (
+        lambda: service.v39_conversion_job_by_request("p1", request.request_id),
+        lambda: service.v39_close_conversion_request("p1", request.request_id, request, actor_id=actor),
+    ):
+        with pytest.raises(HTTPException) as raised:
+            call()
+        assert raised.value.status_code == 409
+        assert _close_error(raised) == "CONVERSION_REQUEST_EVIDENCE_CONFLICT"
+    # Corrupt registration.
+    registration_path.write_text("{broken", encoding="utf-8")
+    with pytest.raises(HTTPException) as raised:
+        service.v39_conversion_job_by_request("p1", request.request_id)
+    assert _close_error(raised) == "CONVERSION_REQUEST_REGISTRATION_CORRUPT"
+    # Identity and actor mismatch between registration and closure.
+    record = json.loads(original)
+    for mutate in (
+        lambda value: {**value, "request_identity": "b" * 64},
+        lambda value: {**value, "actor_id": '["local","bob"]'},
+    ):
+        registration_path.write_text(json.dumps(mutate(record), ensure_ascii=False), encoding="utf-8")
+        with pytest.raises(HTTPException) as raised:
+            service.v39_conversion_job_by_request("p1", request.request_id)
+        assert raised.value.status_code == 409
+        assert _close_error(raised) == "CONVERSION_REQUEST_EVIDENCE_CONFLICT"
+
+
+def test_conversion_closed_evidence_conflicts_with_admission_and_survives_reinit(monkeypatch, tmp_path):
+    from platform_core.algorithm_repository import open_retirement_mutation_store
+
+    service = _conversion_service(monkeypatch, tmp_path)
+    actor = '["local","alice"]'
+    other = '["local","bob"]'
+    request = _request()
+    service.v39_register_conversion_request("p1", request, actor_id=actor)
+    service.v39_close_conversion_request("p1", request.request_id, request, actor_id=actor)
+    job_id = service._deploy_request_job_id("p1", request.request_id)
+
+    # Re-initialize the service against the same isolated data directory.
+    reinitialized = api._conversion_management_service()
+    assert reinitialized.v39_conversion_job_by_request("p1", request.request_id) == {
+        "ok": True, "found": False, "pending": False, "closed": True,
+    }
+    with pytest.raises(HTTPException) as raised:
+        reinitialized.v39_create_deploy_job("p1", request, actor_id=actor)
+    assert _close_error(raised) == "CONVERSION_REQUEST_CLOSED"
+    assert reinitialized.v39_close_conversion_request(
+        "p1", request.request_id, request, actor_id=actor)["idempotent"] is True
+    with pytest.raises(HTTPException) as raised:
+        reinitialized.v39_close_conversion_request("p1", request.request_id, request, actor_id=other)
+    assert _close_error(raised) == "CONVERSION_REQUEST_NOT_OWNER"
+
+    # A conflicting admission row makes closed evidence inconsistent.
+    project = tmp_path / "projects" / "p1"
+    project.mkdir(parents=True, exist_ok=True)
+    (project / "algorithms.json").write_text(json.dumps({"algorithms": [{"id": "a1", "versions": []}]}), encoding="utf-8")
+    monkeypatch.setattr(api, "list_algorithms_internal", lambda project_id: [{"id": "a1", "versions": []}])
+    retirement, scope = open_retirement_mutation_store(project / "algorithms.json")
+    retirement.reserve(**scope, algorithm_id="a1", version_id="v1", writer="conversion",
+                       kind="conversion_admission", owner=f"conversion-admission:{job_id}",
+                       steps=["conversion"], ttl_seconds=3600)
+    for call in (
+        lambda: reinitialized.v39_conversion_job_by_request("p1", request.request_id),
+        lambda: reinitialized.v39_close_conversion_request("p1", request.request_id, request, actor_id=actor),
+    ):
+        with pytest.raises(HTTPException) as raised:
+            call()
+        assert raised.value.status_code == 409
+        assert _close_error(raised) == "CONVERSION_REQUEST_EVIDENCE_CONFLICT"
+
+
 def test_remaining_conversion_management_effective_http_contract():
     import re
     import app as application
