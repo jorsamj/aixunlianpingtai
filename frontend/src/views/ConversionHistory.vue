@@ -498,8 +498,10 @@ onBeforeUnmount(()=>{document.removeEventListener('keydown',onDocumentKeydown);a
 .history-filters{display:flex;flex-wrap:wrap;align-items:flex-end;gap:8px;padding:10px 12px;margin-bottom:10px;border-radius:var(--ui-radius-panel)}
 .history-filter-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(108px,1fr));gap:8px;flex:1 1 520px;min-width:0}
 .history-filter-fields .el-input,.history-filter-fields .el-select{min-width:0;width:100%}
-.history-filter-dates{display:flex;align-items:center;gap:8px;grid-column:span 2;min-width:0}
+.history-filter-dates{display:flex;align-items:center;gap:8px;grid-column:1/-1;width:100%;max-width:420px;min-width:0}
 .history-filter-dates .el-input{flex:1 1 0;min-width:0}
+.history-filter-dates :deep(.el-input__wrapper){min-width:0;max-width:100%}
+.history-filter-dates :deep(.el-input__inner){width:100%;min-width:0;box-sizing:border-box}
 .history-filter-actions{display:flex;align-items:center;gap:6px;flex:0 0 auto;flex-wrap:nowrap}
 .history-filter-actions .el-button{margin:0}
 @media(max-width:760px){.history-filter-actions{flex-wrap:wrap}}

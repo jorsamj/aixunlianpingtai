@@ -26,13 +26,14 @@ test('conversion history dialog keeps filter actions together and multiple long 
  const historyPage={ok:true,project_id:'p',algorithm_id:'a',version_id:'v',version:{id:'v',version_name:version.version_name},
   total:records.length,page:1,page_size:20,complete:true,filter_options:{status:['running','queued','done','failed','candidate_ready'],target:['rknn','sophon','cambricon'],chip:['rk3588-long-chip-name'],precision:['fp16'],csc:['0']},
   diagnostics:[],items:records};
+ const historyRequests:string[]=[];
  await page.route('**/api/**',route=>{
   const req=route.request(),url=new URL(req.url()),path=url.pathname;
   if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'tester'}}});
   if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
   if(path==='/api/v12/projects/p/algorithms')return route.fulfill({json:{ok:true,project_id:'p',items:[algorithm],total:1,page:1,page_size:10,filter_options:{algorithm_type:['yolo_ultralytics'],industry:[]}}});
   if(path==='/api/v12/projects/p/algorithms/a')return route.fulfill({json:{ok:true,project_id:'p',algorithm,items:[version],total:1,page:1,page_size:20,versions_deferred:false}});
-  if(path==='/api/v42/projects/p/algorithms/a/versions/v/deployments')return route.fulfill({json:historyPage});
+  if(path==='/api/v42/projects/p/algorithms/a/versions/v/deployments'){historyRequests.push(url.search);return route.fulfill({json:historyPage})}
   return route.fulfill({json:{ok:true,items:[],total:0}});
  });
  await page.setViewportSize({width:1440,height:900});
@@ -53,13 +54,23 @@ test('conversion history dialog keeps filter actions together and multiple long 
  await expect(dateGroup).toBeVisible();
  const startDate=dateGroup.locator('input[aria-label="转换开始日期"]');
  const endDate=dateGroup.locator('input[aria-label="转换结束日期"]');
+ const dateWrappers=dateGroup.locator('.el-input__wrapper');
  const datesAt=async()=>{
-  const [start,end,group]=await Promise.all([startDate.boundingBox(),endDate.boundingBox(),dateGroup.boundingBox()]);
-  expect(start&&end&&group).toBeTruthy();
+  const [start,end,startWrap,endWrap,group]=await Promise.all([
+   startDate.boundingBox(),endDate.boundingBox(),
+   dateWrappers.nth(0).boundingBox(),dateWrappers.nth(1).boundingBox(),dateGroup.boundingBox(),
+  ]);
+  expect(start&&end&&startWrap&&endWrap&&group).toBeTruthy();
   expect(Math.abs(start!.y-end!.y)).toBeLessThanOrEqual(1);
   expect(start!.x).toBeLessThan(end!.x);
   expect(group!.x).toBeLessThanOrEqual(start!.x+2);
   expect(end!.x+end!.width-group!.x-group!.width).toBeLessThanOrEqual(2);
+  expect(startWrap!.x).toBeGreaterThanOrEqual(group!.x-2);
+  expect(endWrap!.x+endWrap!.width-group!.x-group!.width).toBeLessThanOrEqual(2);
+  const groupRight=group!.x+group!.width;
+  const ownsContent=await dateGroup.locator('.el-input').evaluateAll((nodes,right)=>
+   nodes.map(node=>node.scrollWidth<=node.clientWidth+2&&node.getBoundingClientRect().right<=right+2),groupRight);
+  expect(ownsContent).toEqual([true,true]);
  };
  await datesAt();
  // Risk and long errors are real clickable text, not title-only.
@@ -72,10 +83,32 @@ test('conversion history dialog keeps filter actions together and multiple long 
  const overflow=await dialog.locator('.conversion-records-table').evaluate(node=>node.scrollWidth<=node.clientWidth+2);
  expect(overflow).toBe(true);
  await expect(errorButton).toBeEnabled();
- await page.screenshot({path:'../artifacts/test-runs/CL-R4-P5/final-02-conversion-multiple-records-1440x900.png',animations:'disabled'});
+ await page.screenshot({path:'../artifacts/test-runs/CL-R4-P5/final-04-conversion-multiple-records-1440x900.png',animations:'disabled'});
  // Narrower width may push the date group to another row, but it must wrap as one unit.
  await page.setViewportSize({width:760,height:720});
  await expect(dialog).toBeVisible();
  await datesAt();
- await page.screenshot({path:'../artifacts/test-runs/CL-R4-P5/final-02-conversion-dates-760x720.png',animations:'disabled'});
+ await page.screenshot({path:'../artifacts/test-runs/CL-R4-P5/final-04-conversion-dates-760x720.png',animations:'disabled'});
+ // Both date inputs, their native calendar affordance, query and reset stay operable.
+ await expect(startDate).toHaveAttribute('type','date');
+ await expect(endDate).toHaveAttribute('type','date');
+ await expect(startDate).toBeEnabled();
+ await expect(endDate).toBeEnabled();
+ const startBox=await startDate.boundingBox();
+ expect(startBox).toBeTruthy();
+ await startDate.click({position:{x:startBox!.width-8,y:startBox!.height/2}});
+ await startDate.press('Escape');
+ await expect(startDate).toBeFocused();
+ await startDate.fill('2026-11-01');
+ await endDate.fill('2026-11-30');
+ await dialog.getByRole('button',{name:'查询记录',exact:true}).click();
+ await expect.poll(()=>historyRequests.at(-1)||'').toContain('created_from=2026-11-01');
+ const submitted=new URLSearchParams(historyRequests.at(-1)||'');
+ expect(submitted.get('created_to')).toBe('2026-11-30');
+ await expect(startDate).toHaveValue('2026-11-01');
+ await dialog.getByRole('button',{name:'清空筛选',exact:true}).click();
+ await expect(startDate).toHaveValue('');
+ await expect(endDate).toHaveValue('');
+ await expect.poll(()=>new URLSearchParams(historyRequests.at(-1)||'').get('created_from')||'').toBe('');
+ await expect.poll(()=>new URLSearchParams(historyRequests.at(-1)||'').get('created_to')||'').toBe('');
 });
